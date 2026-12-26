@@ -3,12 +3,12 @@
 #
 # Runs service/api, service/mcp, and the knowledge-manager webapp directly on
 # the host (Node + tsx) with SQLite state, a JSON-file graph, and filesystem
-# CAS under ./data. Seeds the blessed demo pack with the operator CLI.
+# CAS under ./data. Seeds the recommended demo pack with the operator CLI.
 #
 # Usage:
 #   scripts/demo-local.sh demo    reset state, start services, seed the demo
 #   scripts/demo-local.sh up      start the three services (keep existing state)
-#   scripts/demo-local.sh seed    seed the blessed demo (catalog + transparency sample) against running services
+#   scripts/demo-local.sh seed    seed the recommended demo (catalog + transparency sample) against running services
 #   scripts/demo-local.sh down    stop the services
 #   scripts/demo-local.sh status  show service health
 #

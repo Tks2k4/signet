@@ -803,7 +803,7 @@ describe('registry-operator bootstrap test command', () => {
     }
   });
 
-  it('prints blessed demo handoff details and writes token-safe run artifacts', async () => {
+  it('prints recommended demo handoff details and writes token-safe run artifacts', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'registry-operator-demo-output-'));
     const previousEnv = {
       API_ORIGIN: process.env.API_ORIGIN,
@@ -856,7 +856,7 @@ describe('registry-operator bootstrap test command', () => {
         JSON.stringify(
           {
             pack: {
-              pack_id: 'blessed-first-user-demo',
+              pack_id: 'recommended-first-user-demo',
               version: '0.1.0',
               tags: ['demo'],
             },

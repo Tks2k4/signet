@@ -3237,7 +3237,7 @@ function buildCursorMcpConfig(env: Env, mcpToken: string) {
 }
 
 function buildNextPrompts(resolved: ResolvedBootstrapManifest) {
-  if (resolved.pack?.pack_id === 'blessed-first-user-demo') {
+  if (resolved.pack?.pack_id === 'recommended-first-user-demo') {
     return [
       'Use registry.list_agents to find the registry demo agent.',
       'Use registry.get_agent to load cursor:registry-agent and summarize its linked skills.',

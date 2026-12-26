@@ -22,7 +22,7 @@ scripts/demo-local.sh demo
 ```
 
 `demo` resets local state, starts api (:3100), mcp (:3000), and the webapp
-(:3200), then seeds the blessed demo pack with `registry-operator`:
+(:3200), then seeds the recommended demo pack with `registry-operator`:
 
 - 1 agent: `cursor:registry-agent`
 - 2 skills: `skill:registry-mcp`, `skill:tame-llama` (published, with

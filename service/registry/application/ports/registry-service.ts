@@ -552,6 +552,14 @@ export type RegistryRecertificationQueue = {
   approaching_count: number;
 };
 
+export type RegistryRevalidationJobMode = 'revalidate' | 'recertify';
+
+export type RegistryRevalidationJobAuthority = {
+  actor: string;
+  namespace_enforcement: boolean;
+  allowed_namespaces: string[];
+};
+
 export type RegistryRevalidationJobSummary = {
   urn: string;
   properties: Record<string, unknown>;
@@ -2532,11 +2540,17 @@ export interface RegistryService {
   createRevalidationJob(input: {
     job_id: string;
     author: string;
+    created_by?: string;
     scope?: RegistryRecertificationState | 'all';
     entity_type?: 'skill' | 'agent' | 'all';
     limit?: number;
+    mode?: RegistryRevalidationJobMode;
   }): Promise<CreateResult<RegistryRevalidationJobSummary>>;
-  executeRevalidationJob(input: { job_id: string; author: string }): Promise<RegistryRevalidationJobSummary>;
+  executeRevalidationJob(input: {
+    job_id: string;
+    author: string;
+    authority?: RegistryRevalidationJobAuthority;
+  }): Promise<RegistryRevalidationJobSummary>;
   getRevalidationJob(input: { job_id: string }): Promise<RegistryRevalidationJobSummary | null>;
   listRevalidationJobs(input?: { limit?: number; offset?: number }): Promise<{ jobs: RegistryRevalidationJobSummary[] }>;
 

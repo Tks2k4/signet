@@ -239,12 +239,18 @@ create→execute flow the k8s CronJob drives over HTTP — but **in-process**
 against the same `RevalidationUseCase`, so there is no API key to seed and no
 loopback request:
 
-- scope/limit come from `REVALIDATION_SCOPE` / `REVALIDATION_LIMIT` (chart
-  defaults: `due` / `25`).
-- Non-destructive by design: re-validation records fresh validation runs and
-  never changes lifecycle status. The failure mode is the platform's: a
-  failed run rejects the scheduled invocation (recorded, retried per cron
-  semantics) instead of a swallowed log line.
+- mode/scope/limit come from `REVALIDATION_MODE` (default `revalidate`;
+  `recertify` opts into automatic certification renewal through the same
+  validation/review/trust gates) / `REVALIDATION_SCOPE` / `REVALIDATION_LIMIT` (chart
+  defaults: `due` / `25`). The in-process scheduled runner has deployment-wide
+  authority over configured namespaces (or all namespaces when namespace
+  enforcement is disabled).
+- Default `revalidate` mode is non-destructive: it records fresh validation
+  runs and never changes lifecycle status. `recertify` mode renews certified
+  queue candidates only (validation failures never renew). The failure mode is
+  the platform's: a failed run or invalid `REVALIDATION_MODE` rejects the
+  scheduled invocation (recorded, retried per cron semantics) instead of a
+  swallowed log line.
 - Disable by removing the `[triggers]` block on a deployment.
 
 ## Observability

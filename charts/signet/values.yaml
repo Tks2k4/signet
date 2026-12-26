@@ -160,15 +160,22 @@ fusekiBackup:
   enabled: false
   schedule: "17 3 * * *"
 
-# Scheduled re-validation (build plan 2.1): a CronJob that creates and
-# executes a bounded revalidation job over the recertification queue
-# (default scope: due). Non-destructive — it records the outcome of fresh
-# validation runs and never changes lifecycle status. Disabled by default;
-# when enabled, apiKeySecretRef must name a Secret (in this namespace)
-# holding a lifecycle-scoped operator API key under `revalidation-api-key`.
+# Scheduled re-validation/recertification (build plan 2.1): a CronJob that
+# creates and executes a bounded job over the recertification queue
+# (default scope: due). `mode: revalidate` (default) is non-destructive — it
+# records fresh validation evidence and never changes lifecycle status.
+# `mode: recertify` opts into automatic certification renewal for certified
+# queue candidates through the same validation, human-review, and publication
+# trust gates (validation failures do not renew; non-certified rows are
+# excluded before the job limit). Disabled by default; when enabled,
+# apiKeySecretRef must name a Secret (in this namespace) holding an API key
+# with `revalidation:write` (or legacy write/lifecycle full access) under
+# `revalidation-api-key`. Execution is namespace-authorized and
+# principal-attributed when namespace enforcement is enabled.
 revalidation:
   enabled: false
   schedule: "23 4 * * *"
+  mode: revalidate
   scope: due
   limit: 25
   apiKeySecretRef: ""

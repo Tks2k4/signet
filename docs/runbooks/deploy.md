@@ -17,7 +17,7 @@ that owns Terraform state and applies them.
   Terraform module (which calls `helm_release`) into the `signet` namespace.
 - Workloads: `api`, `mcp`, `webapp`, `tessera-sidecar` (Deployments), optional
   `shacl-runtime` (Deployment, `shaclRuntime.enabled`) + `fuseki`
-  (StatefulSet). Optional CronJobs: `revalidation` (scheduled re-validation),
+  (StatefulSet). Optional CronJobs: `revalidation` (scheduled re-validation; `revalidation.mode: recertify` opts into automatic renewal),
   `sidecarWatchdog` (health metric), `fusekiBackup` (graph backup),
   `witnessGossip` (peer checkpoint gossip transport — needs
   `witness-gossip-api-key` seeded). Backing stores: RDS Postgres, ElastiCache
@@ -37,6 +37,14 @@ that owns Terraform state and applies them.
 - CAS read integrity: `artifacts.integrityMode` (`warn` default, `enforce` to
   fail reads on a digest mismatch). Start on `warn`, review findings, then
   move prod to `enforce`.
+- Scheduled jobs: `revalidation.mode` is `revalidate` (default, validation-only)
+  or `recertify` (opt-in automatic renewal through the same validation, review,
+  and publication trust gates; failures never renew and non-certified queue
+  rows are excluded before the limit). The `revalidation-api-key` secret should
+  carry `revalidation:write` (legacy `write`/`lifecycle` keys also work) and is
+  namespace-scoped when namespace enforcement is enabled; API execution records
+  the principal-derived actor on recertification evidence and claims each job
+  atomically.
 - MCP read gates: `mcp.readGates.denyRevoked` (**true by default**: revoked
   publications are refused on the MCP read path; set false only for legacy
   fail-open) and `mcp.readGates.requireVerified` (opt-in: also refuse

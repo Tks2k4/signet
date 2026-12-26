@@ -1,0 +1,8 @@
+name: REVALIDATION_JOB_CLAIM
+doc: One-shot atomic execution claim for a legacy revalidation/recertification job node without a revision counter.
+urn_template: "urn:sg:revalidation-job:{job_id}:claim"
+key_fields:
+  - job_id
+aspects:
+  - RevalidationJobProperties
+  - Ownership

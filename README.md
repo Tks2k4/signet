@@ -115,7 +115,8 @@ For the readiness battery and safe-to-use read surfaces, see
 - Capability-claim ontology binding, disjoint-combination checks, de facto
   vocabulary mining with human-reviewed promotion, advisory LLM validation,
   human review workflow, pending-review queue, tags, freshness signals, and
-  recertification/revalidation jobs.
+  recertification/revalidation jobs (opt-in automatic recertification via
+  job `mode=recertify`).
 - Read-only operator attention inbox (`GET /v1/attention`) aggregating trust
   posture, recertification, ontology governance, reviews, advisories, and
   transparency signals.
@@ -251,10 +252,12 @@ for the AWS/EKS path. Deploy runbook:
 - SHACL-AF execution stays out-of-process on the optional pyshacl runtime
   sidecar; `sh:js`, unsupported node-expression forms, and unsafe SPARQL are
   refused at registration rather than silently skipped.
-- Automatic recertification, corpus-wide latest-report inference, mutable
-  report pointers, legacy Trillian backend support, and full TUF updater
-  interoperability/authenticated client-state custody remain deferred; each
-  surface states its precise implemented bounds in the docs above.
+- Automatic ontology-change-driven recertification, corpus-wide latest-report
+  inference, mutable report pointers, legacy Trillian backend support, and full
+  TUF updater interoperability/authenticated client-state custody remain
+  deferred; opt-in scheduled recertification jobs (`mode=recertify`) are
+  available, and each surface states its precise implemented bounds in the
+  docs above.
 - The webapp's real Okta-backed ontology access via VocBench / Semantic
   Turkey remains externalized and deferred.
 - External warehouse/Okta connections may run in MOCK mode for early phases;

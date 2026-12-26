@@ -2,10 +2,14 @@
 {{- if not .Values.revalidation.apiKeySecretRef }}
 {{- fail "revalidation.enabled requires revalidation.apiKeySecretRef (Secret name holding key 'revalidation-api-key')" }}
 {{- end }}
-# Scheduled re-validation (build plan 2.1): creates + executes a bounded
-# revalidation job over the recertification queue (scope: due by default).
-# Non-destructive: re-validation records fresh validation runs and never
-# changes lifecycle status. Requires a lifecycle-scoped API key in
+# Scheduled re-validation/recertification (build plan 2.1): creates + executes
+# a bounded job over the recertification queue (scope: due by default).
+# `mode: revalidate` (default) records fresh validation runs and never changes
+# lifecycle status. `mode: recertify` opts into automatic certification renewal
+# through the same validation, human-review, and publication trust gates
+# (non-certified rows are excluded before the limit; execution is
+# namespace-authorized and principal-attributed). Requires an API key with
+# `revalidation:write` (or legacy write/lifecycle full access) in
 # revalidation.apiKeySecretRef (key: revalidation-api-key).
 apiVersion: batch/v1
 kind: CronJob
@@ -56,7 +60,9 @@ spec:
                     console.error('REVALIDATION_API_KEY is empty; refusing to run.');
                     process.exit(1);
                   }
-                  const jobId = 'revalidate-cron-' + new Date().toISOString().replace(/[:.]/g, '-');
+                  const mode = process.env.REVALIDATION_MODE || 'revalidate';
+                  const jobId = (mode === 'recertify' ? 'recertify-cron-' : 'revalidate-cron-') +
+                    new Date().toISOString().replace(/[:.]/g, '-');
                   const headers = {
                     authorization: 'Bearer ' + key,
                     'content-type': 'application/json',
@@ -68,6 +74,7 @@ spec:
                     body: JSON.stringify({
                       job_id: jobId,
                       author: 'revalidation-cron',
+                      mode,
                       scope: process.env.REVALIDATION_SCOPE || 'due',
                       limit: Number(process.env.REVALIDATION_LIMIT || '25'),
                     }),
@@ -96,6 +103,8 @@ spec:
                     secretKeyRef:
                       name: {{ .Values.revalidation.apiKeySecretRef | quote }}
                       key: revalidation-api-key
+                - name: REVALIDATION_MODE
+                  value: {{ .Values.revalidation.mode | quote }}
                 - name: REVALIDATION_SCOPE
                   value: {{ .Values.revalidation.scope | quote }}
                 - name: REVALIDATION_LIMIT

@@ -211,9 +211,9 @@ Its first job is local-first bootstrap:
 - `registry-operator recertification queue [--state due|approaching|all] [--entity-type skill|agent|all] [--limit 1..200] [--offset >=0]`
   — read-only freshness-derived recertification queue (`GET /v1/recertification/queue`)
 - `registry-operator revalidation jobs`
-  — read-only list of durable revalidation jobs (`GET /v1/revalidation-jobs`)
+  — read-only list of durable revalidation/recertification jobs (`GET /v1/revalidation-jobs`)
 - `registry-operator revalidation job --job-id <id>`
-  — read-only inspection of one revalidation job (`GET /v1/revalidation-jobs/{jobId}`)
+  — read-only inspection of one revalidation/recertification job (`GET /v1/revalidation-jobs/{jobId}`)
 - `registry-operator trust-root keys [--limit 1..500] [--offset >=0]`
   — read-only list of trusted public keys (`GET /v1/public-keys`)
 - `registry-operator trust-root key --key-ref <ref>`

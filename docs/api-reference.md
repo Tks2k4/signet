@@ -946,7 +946,8 @@ The read-only MCP tool `registry.get_ontology_drift` and the typed SDK clients
 (`RegistryClient.getOntologyDrift` in TypeScript,
 `RegistryClient.get_ontology_drift` in Python) expose the same advisory
 comparison (explicit target or operator-current; non-comparison postures never
-fall back to latest). Automatic recertification remains deferred.
+fall back to latest). Automatic ontology-drift-driven recertification remains
+deferred (opt-in scheduled recertification jobs are available separately).
 
 Policy packages come in two authoring formats, selected with
 `shapes_format`:
@@ -1339,10 +1340,10 @@ CAS + graph data and is excluded from canonical publication/RDF signatures.
 | GET | `/v1/recertification/queue` | Versions due/approaching certification expiry |
 | GET | `/v1/recertification/ontology-impact` | Read-only certified/deprecated-version impact against operator-current skill-area or registry-shape ontology |
 | GET | `/v1/recertification/published-ontology-impact` | Read-only impact for an operator-selected exact published or deprecated validation report |
-| GET | `/v1/revalidation-jobs` | List scheduled revalidation jobs |
-| POST | `/v1/revalidation-jobs` | Create a revalidation job |
-| GET | `/v1/revalidation-jobs/{jobId}` | Get a revalidation job |
-| POST | `/v1/revalidation-jobs/{jobId}/execute` | Execute a revalidation job |
+| GET | `/v1/revalidation-jobs` | List scheduled revalidation/recertification jobs |
+| POST | `/v1/revalidation-jobs` | Create a bounded job (`revalidation:write`; `mode=revalidate|recertify`) |
+| GET | `/v1/revalidation-jobs/{jobId}` | Get a revalidation/recertification job |
+| POST | `/v1/revalidation-jobs/{jobId}/execute` | Execute a job (`revalidation:write`; idempotent on replay) |
 
 The read-only recertification/revalidation reads (`GET /v1/recertification/queue`,
 `GET /v1/revalidation-jobs`, `GET /v1/revalidation-jobs/{jobId}`) are also
@@ -1358,6 +1359,51 @@ controls; the `/recertification` page links to `/revalidation`). Missing jobs
 fail explicitly (`REVALIDATION_JOB_NOT_FOUND`); queue defaults are
 `state=all`, `entity_type=all`; none of these read surfaces writes jobs or
 runs revalidation.
+
+Job creation body: `{ job_id, author, scope?, entity_type?, limit?, mode? }`.
+`scope` defaults to `due`, `entity_type` to `all`, `limit` is clamped to
+1..200, and `mode` defaults to `revalidate`:
+
+- `mode: "revalidate"` records fresh validation outcomes only; lifecycle status
+  is unchanged (the existing non-destructive scheduled re-validation path).
+- `mode: "recertify"` opts into **automatic recertification**: eligible
+  certified queue candidates are run through `recertify` (validation first;
+  the same human-review and publication trust gates apply; a validation
+  failure records a failed revalidation and never renews certification).
+  Successful renewal follows manual recertify semantics: certification
+  timestamps refresh and any previous `certification_expires_at` is cleared
+  because the job supplies no new deadline; the job does not create a fresh
+  human review approval (an existing approved review is required only when the
+  policy requires human review, per the normal recertify gate semantics).
+  Non-certified and deprecated queue rows are not selected for recertify jobs
+  and therefore cannot consume the job limit or starve renewable candidates;
+  only lifecycle-`certified` snapshots are automatically renewed (deprecated /
+  other rows remain eligible for manual recertify or `mode: "revalidate"`). Other per-candidate recertify exceptions
+  are recorded as `skipped` with the message and structured `error_code`.
+
+Candidate selection is authorized and filtered **before** the job limit is
+applied: when namespace enforcement is enabled, execution only considers
+candidates whose logical entity namespace is in the executing principal's
+allowed namespaces (caller-supplied `author` cannot widen authority). For API
+execution the lifecycle actor is derived from the authenticated principal
+(`certified_by`, task author, `created_by`/`executed_by`) instead of the
+free-text request author, so certification evidence cannot be attributed to an
+arbitrary author. Execution claims the job durably (`planned -> running`) via
+a revisioned compare-and-swap (or an atomic claim node for legacy planned jobs
+without a revision) before any side effects; a concurrent execute receives
+`409 REVALIDATION_JOB_EXECUTE_CONFLICT`, while replay after completion returns
+the recorded run idempotently.
+
+Job idempotency/conflict checks include `mode` and the principal-derived
+creator; the planned job records `mode`, `created_by`, and `revision`, and
+completed jobs record `execution_mode` (plus `results_sha256` and
+`results_artifact_urn` for the execution evidence artifact, which also records
+the mode and per-candidate outcomes). Both write routes require the
+`revalidation:write` API-key scope (legacy `write`/`lifecycle` keys retain full
+access). The Helm CronJob (`revalidation.mode: recertify`) and the Cloudflare
+scheduled runner (`REVALIDATION_MODE=recertify`) expose the same opt-in
+(default `revalidate`). Read job records remain read-only and never execute or
+renew anything.
 
 #### Advisory ontology recertification impact
 
@@ -1425,8 +1471,9 @@ form), the typed SDK clients (`RegistryClient.getOntologyImpact` in TypeScript,
 `RegistryClient.get_ontology_impact` in Python; each defaults to `skill_area`
 and accepts `registry_shape`), and the read-only MCP tool
 `registry.get_ontology_impact` (same default/optional kind) wrap this GET as
-read-only advisory surfaces; automatic recertification and corpus-wide
-latest-report inference remain deferred; the attention inbox surfaces
+read-only advisory surfaces; automatic ontology-driven recertification and
+corpus-wide latest-report inference remain deferred (opt-in scheduled
+recertification job mode is delivered separately); the attention inbox surfaces
 operator-current posture, certified impact rows for every declared current
 kind, and for each declared current a per-kind bounded scan of every strict
 validation report linked to a lifecycle-published version — evaluated against
@@ -1782,7 +1829,8 @@ returned once.
 **Write scopes** are fine-grained per area: `skills:write`, `agents:write`,
 `advisories:write`, `attestations:write`, `public-keys:write`,
 `transparency-logs:write`, `time-aware:write`, `ontologies:write`,
-`policies:write`, `webhooks:write`, `usage-feedback:write`. A write requires the scope for
+`policies:write`, `webhooks:write`, `usage-feedback:write`,
+`revalidation:write`. A write requires the scope for
 its area; the legacy coarse scopes `write`/`lifecycle` (and keys stored
 without any scopes) grant full write access. Reads are not scope-gated by
 default; **webhook subscription and delivery reads are the exception** and

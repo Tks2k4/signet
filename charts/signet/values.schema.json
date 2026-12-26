@@ -735,6 +735,13 @@
         "schedule": {
           "type": "string"
         },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "revalidate",
+            "recertify"
+          ]
+        },
         "scope": {
           "type": "string",
           "enum": [

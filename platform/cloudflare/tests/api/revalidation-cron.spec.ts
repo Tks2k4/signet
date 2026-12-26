@@ -25,11 +25,37 @@ it('runs the scheduled revalidation in-process over D1', async () => {
   expect(job).toBeDefined();
   expect(job?.properties).toMatchObject({
     author: 'revalidation-cron',
+    created_by: 'revalidation-cron',
+    mode: 'revalidate',
+    execution_mode: 'revalidate',
     scope: 'due',
     entity_type: 'all',
     limit: 25,
     status: 'completed',
   });
+});
+
+it('supports the opt-in scheduled recertify mode over D1', async () => {
+  const recertifyEnv = { ...env, REVALIDATION_MODE: 'recertify' };
+  const result = await runScheduledRevalidation(recertifyEnv as never);
+
+  expect(result.job_id).toMatch(/^recertify-cron-/);
+  expect(result.status).toBe('completed');
+
+  const graph = new D1GraphStore(createD1BindingClient(env.DB));
+  const jobs = await graph.listNodesByType('REVALIDATION_JOB');
+  const job = jobs.find((node) => node.properties['job_id'] === result.job_id);
+  expect(job?.properties).toMatchObject({
+    mode: 'recertify',
+    execution_mode: 'recertify',
+    status: 'completed',
+  });
+});
+
+it('fails closed on an invalid scheduled revalidation mode', async () => {
+  await expect(
+    runScheduledRevalidation({ ...env, REVALIDATION_MODE: 'bad' } as never),
+  ).rejects.toThrow('invalid REVALIDATION_MODE: bad');
 });
 
 it('runs the scheduled webhook drain in-process over D1 (disabled by default)', async () => {

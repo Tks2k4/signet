@@ -36,9 +36,11 @@ class_name = "RateLimiterDO"
 tag = "v1"
 new_sqlite_classes = ["RateLimiterDO"]
 
-# Scheduled re-validation (mirrors the k8s CronJob; chart default schedule).
-# Non-destructive: records fresh validation runs, never changes lifecycle
-# status. Remove this block to disable the trigger on a deployment.
+# Scheduled re-validation/recertification (mirrors the k8s CronJob; chart
+# default schedule). Mode comes from REVALIDATION_MODE: `revalidate` (default)
+# records fresh validation runs and never changes lifecycle status;
+# `recertify` opts into automatic certification renewal through the same
+# validation/review/trust gates. Remove this block to disable the trigger.
 [triggers]
 crons = ["23 4 * * *"]
 

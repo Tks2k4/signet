@@ -1432,6 +1432,78 @@ describe('local TUF verification CLI commands', () => {
         state: '/tmp/state.json',
       },
     });
+    expect(
+      parseArgs([
+        'tuf',
+        'client-state',
+        'get',
+        '--repository-id',
+        'signet-demo',
+        '--api-token',
+        'agk_test',
+        '--output',
+        '/tmp/state.json',
+      ]),
+    ).toEqual({
+      group: 'tuf',
+      action: 'client-state-get',
+      args: {
+        'repository-id': 'signet-demo',
+        'api-token': 'agk_test',
+        output: '/tmp/state.json',
+      },
+    });
+    expect(
+      parseArgs([
+        'tuf',
+        'client-state',
+        'put',
+        '--repository-id',
+        'signet-demo',
+        '--api-token',
+        'agk_test',
+        '--state',
+        '/tmp/state.json',
+        '--expected-revision',
+        '2',
+      ]),
+    ).toEqual({
+      group: 'tuf',
+      action: 'client-state-put',
+      args: {
+        'repository-id': 'signet-demo',
+        'api-token': 'agk_test',
+        state: '/tmp/state.json',
+        'expected-revision': '2',
+      },
+    });
+    expect(
+      parseArgs([
+        'tuf',
+        'client-state',
+        'clear',
+        '--repository-id',
+        'signet-demo',
+        '--api-token',
+        'agk_test',
+        '--expected-revision',
+        '2',
+      ]),
+    ).toEqual({
+      group: 'tuf',
+      action: 'client-state-clear',
+      args: {
+        'repository-id': 'signet-demo',
+        'api-token': 'agk_test',
+        'expected-revision': '2',
+      },
+    });
+    expect(() => parseArgs(['tuf', 'client-state', 'bogus'])).toThrow(
+      /Usage: registry-operator tuf client-state get\|put\|clear/,
+    );
+    expect(() => parseArgs(['tuf', 'client-state'])).toThrow(
+      /Usage: registry-operator tuf client-state get\|put\|clear/,
+    );
   });
 
   it('runs verify tuf-root with pin or previous root and prints pretty verdict JSON', async () => {
@@ -3606,6 +3678,623 @@ describe('TUF sync-metadata CLI command', () => {
     ).rejects.toThrow(/--state cannot be combined with --previous-targets/);
   });
 
+  it('manages remote client-state custody via tuf client-state commands', async () => {
+    const repo = createSyncCliRepository();
+    const files = await localSyncFiles({
+      'root.json': repo.root.text,
+      'mirrors.json': repo.mirrors.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-custody-'));
+    tempDirs.push(outDir);
+    const seedOutputDir = path.join(outDir, 'seed');
+    const statePath = path.join(outDir, 'state.json');
+    const mirrorBase = 'https://mirror.example.test/meta/';
+    const mirrorRoutes: Record<string, string> = {
+      [`${mirrorBase}timestamp.json`]: repo.timestamp.text,
+      [`${mirrorBase}1.snapshot.json`]: repo.snapshot.text,
+      [`${mirrorBase}1.targets.json`]: repo.targets.text,
+    };
+    const mirrorFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = mirrorRoutes[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    await runTufCommand(
+      syncEnv,
+      'sync-metadata',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'output-dir': seedOutputDir,
+        state: statePath,
+        now: NOW,
+      },
+      { fetchFn: mirrorFetch, log: () => {} },
+    );
+    const stateText = await readFile(statePath, 'utf8');
+    const stateObject = JSON.parse(stateText) as Record<string, unknown>;
+    const canonicalState = canonicalJsonString(stateObject);
+    const stateSha = sha256Hex(Buffer.from(canonicalState, 'utf8'));
+    const stateLength = Buffer.byteLength(canonicalState, 'utf8');
+    const recordFor = (revision: number, extra: Record<string, unknown> = {}) => ({
+      repository_id: REPOSITORY_ID,
+      revision,
+      state_sha256: stateSha,
+      length: stateLength,
+      state: stateObject,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:01:00.000Z',
+      ...extra,
+    });
+    const remoteUrl = `https://api.example.test/v1/tuf-client-state/${REPOSITORY_ID}`;
+    const calls: Array<{ method: string; url: string; auth: string | null; body?: unknown }> = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const headers = new Headers(init?.headers);
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : undefined;
+      calls.push({
+        method,
+        url,
+        auth: headers.get('authorization'),
+        ...(body !== undefined ? { body } : {}),
+      });
+      if (url === remoteUrl && method === 'GET') {
+        return new Response(JSON.stringify(recordFor(2)), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === remoteUrl && method === 'PUT') {
+        return new Response(JSON.stringify(recordFor(2, { created: true })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (
+        url === `${remoteUrl}?expected_revision=2` &&
+        method === 'DELETE'
+      ) {
+        return new Response(
+          JSON.stringify({
+            repository_id: REPOSITORY_ID,
+            cleared: true,
+            revision: 3,
+            cleared_at: '2026-01-01T00:02:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('missing', { status: 404 });
+    };
+    const logs: string[] = [];
+    const putResult = await runTufCommand(
+      syncEnv,
+      'client-state-put',
+      {
+        'repository-id': REPOSITORY_ID,
+        'api-token': 'agk_custody',
+        state: statePath,
+        'expected-revision': '1',
+      },
+      { fetchFn, log: (line) => logs.push(line) },
+    );
+    expect(putResult).toMatchObject({
+      repository_id: REPOSITORY_ID,
+      revision: 2,
+      state_sha256: stateSha,
+      length: stateLength,
+      created: true,
+      state_file: statePath,
+    });
+    expect(putResult).not.toHaveProperty('state');
+    expect(JSON.parse(logs[logs.length - 1]!)).toEqual(putResult);
+    expect(calls[0]).toMatchObject({
+      method: 'PUT',
+      url: remoteUrl,
+      auth: 'Bearer agk_custody',
+    });
+    expect(calls[0]!.body).toEqual({ state: stateObject, expected_revision: 1 });
+
+    const downloadedStatePath = path.join(outDir, 'downloaded.json');
+    const getResult = await runTufCommand(
+      syncEnv,
+      'client-state-get',
+      {
+        'repository-id': REPOSITORY_ID,
+        'api-token': 'agk_custody',
+        output: downloadedStatePath,
+      },
+      { fetchFn, log: () => {} },
+    );
+    expect(getResult).toMatchObject({
+      repository_id: REPOSITORY_ID,
+      revision: 2,
+      state_file: downloadedStatePath,
+    });
+    expect(getResult).not.toHaveProperty('state');
+    expect(calls[1]).toMatchObject({
+      method: 'GET',
+      url: remoteUrl,
+      auth: 'Bearer agk_custody',
+    });
+    expect(await readFile(downloadedStatePath, 'utf8')).toBe(stateText);
+
+    const clearResult = await runTufCommand(
+      syncEnv,
+      'client-state-clear',
+      {
+        'repository-id': REPOSITORY_ID,
+        'api-token': 'agk_custody',
+        'expected-revision': '2',
+      },
+      { fetchFn, log: () => {} },
+    );
+    expect(clearResult).toEqual({
+      repository_id: REPOSITORY_ID,
+      cleared: true,
+      revision: 3,
+      cleared_at: '2026-01-01T00:02:00.000Z',
+    });
+    expect(calls[2]).toMatchObject({
+      method: 'DELETE',
+      url: `${remoteUrl}?expected_revision=2`,
+      auth: 'Bearer agk_custody',
+    });
+
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-put',
+        { 'repository-id': REPOSITORY_ID, state: statePath },
+        { fetchFn, log: () => {} },
+      ),
+    ).rejects.toThrow(/missing required --api-token/);
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-clear',
+        { 'repository-id': REPOSITORY_ID, 'api-token': 'agk_custody' },
+        { fetchFn, log: () => {} },
+      ),
+    ).rejects.toThrow(/missing required --expected-revision/);
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-put',
+        {
+          'repository-id': REPOSITORY_ID,
+          'api-token': 'agk_custody',
+          state: statePath,
+          'expected-revision': '0',
+        },
+        { fetchFn, log: () => {} },
+      ),
+    ).rejects.toThrow(/between 1 and 2147483647/);
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-put',
+        {
+          'repository-id': 'other-repo',
+          'api-token': 'agk_custody',
+          state: statePath,
+        },
+        { fetchFn, log: () => {} },
+      ),
+    ).rejects.toThrow(/repository_id does not match --repository-id/);
+    const badOutputPath = path.join(outDir, 'bad-download.json');
+    const badDigestFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({ ...recordFor(2), state_sha256: '0'.repeat(64) }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-get',
+        {
+          'repository-id': REPOSITORY_ID,
+          'api-token': 'agk_custody',
+          output: badOutputPath,
+        },
+        { fetchFn: badDigestFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/state_sha256 or length does not match/);
+    await expect(readFile(badOutputPath, 'utf8')).rejects.toThrow();
+
+    const badLocalStatePath = path.join(outDir, 'bad-state.json');
+    await writeFile(badLocalStatePath, '{"state_version":1}', 'utf8');
+    const neverCalled: typeof fetch = async () => {
+      throw new Error('API must not be called for invalid local state');
+    };
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-put',
+        {
+          'repository-id': REPOSITORY_ID,
+          'api-token': 'agk_custody',
+          state: badLocalStatePath,
+        },
+        { fetchFn: neverCalled, log: () => {} },
+      ),
+    ).rejects.toThrow(/Invalid TUF client state file/);
+
+    const alteredState = { ...stateObject, root_version: 999 };
+    const alteredCanonical = canonicalJsonString(alteredState);
+    const mismatchFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          ...recordFor(2, { created: false }),
+          state: alteredState,
+          state_sha256: sha256Hex(Buffer.from(alteredCanonical, 'utf8')),
+          length: Buffer.byteLength(alteredCanonical, 'utf8'),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-put',
+        {
+          'repository-id': REPOSITORY_ID,
+          'api-token': 'agk_custody',
+          state: statePath,
+          'expected-revision': '1',
+        },
+        { fetchFn: mismatchFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/stored state does not match the uploaded state snapshot/);
+
+    const conflictClearFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'TUF_CLIENT_STATE_CONFLICT',
+            message: 'TUF client state revision conflict.',
+          },
+        }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      );
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'client-state-clear',
+        {
+          'repository-id': REPOSITORY_ID,
+          'api-token': 'agk_custody',
+          'expected-revision': '2',
+        },
+        { fetchFn: conflictClearFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/Unable to clear remote TUF client state: TUF_CLIENT_STATE_CONFLICT/);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('uses remote client state for progression and updates it with expected_revision', async () => {
+    const repo = createSyncCliRepository();
+    const files = await localSyncFiles({
+      'root.json': repo.root.text,
+      'mirrors.json': repo.mirrors.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-remote-state-'));
+    tempDirs.push(outDir);
+    const seedOutputDir = path.join(outDir, 'seed');
+    const seedStatePath = path.join(outDir, 'seed-state.json');
+    const base = 'https://mirror.example.test/meta/';
+    const v1Routes: Record<string, string> = {
+      [`${base}timestamp.json`]: repo.timestamp.text,
+      [`${base}1.snapshot.json`]: repo.snapshot.text,
+      [`${base}1.targets.json`]: repo.targets.text,
+    };
+    const v1Fetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = v1Routes[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    await runTufCommand(
+      syncEnv,
+      'sync-metadata',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'output-dir': seedOutputDir,
+        state: seedStatePath,
+        now: NOW,
+      },
+      { fetchFn: v1Fetch, log: () => {} },
+    );
+    const v1State = JSON.parse(await readFile(seedStatePath, 'utf8')) as Record<string, unknown>;
+    const v1Canonical = canonicalJsonString(v1State);
+    const remoteRecord = {
+      repository_id: REPOSITORY_ID,
+      revision: 1,
+      state_sha256: sha256Hex(Buffer.from(v1Canonical, 'utf8')),
+      length: Buffer.byteLength(v1Canonical, 'utf8'),
+      state: v1State,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:01:00.000Z',
+    };
+    const targetsV2 = createTargetsDocument({
+      root: repo.root,
+      targetsKeys: [repo.targetsKey],
+      version: 2,
+    });
+    const snapshotV2 = createSnapshotDocument({
+      root: repo.root,
+      targets: targetsV2,
+      version: 2,
+      snapshotKeys: [repo.snapshotKey],
+    });
+    const timestampV2 = createTimestampDocument({
+      root: repo.root,
+      snapshot: snapshotV2,
+      version: 2,
+      timestampKeys: [repo.timestampKey],
+    });
+    const v2Routes: Record<string, string> = {
+      [`${base}timestamp.json`]: timestampV2.text,
+      [`${base}2.snapshot.json`]: snapshotV2.text,
+      [`${base}2.targets.json`]: targetsV2.text,
+    };
+    const remoteUrl = `https://api.example.test/v1/tuf-client-state/${REPOSITORY_ID}`;
+    const calls: Array<{ method: string; url: string; auth: string | null; body?: unknown }> = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (url === remoteUrl) {
+        const headers = new Headers(init?.headers);
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) as {
+          state: Record<string, unknown>;
+          expected_revision?: number;
+        } : undefined;
+        calls.push({
+          method,
+          url,
+          auth: headers.get('authorization'),
+          ...(body !== undefined ? { body } : {}),
+        });
+        if (method === 'GET') {
+          return new Response(JSON.stringify(remoteRecord), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (method === 'PUT' && body !== undefined) {
+          const canonical = canonicalJsonString(body.state);
+          return new Response(
+            JSON.stringify({
+              repository_id: REPOSITORY_ID,
+              revision: 2,
+              state_sha256: sha256Hex(Buffer.from(canonical, 'utf8')),
+              length: Buffer.byteLength(canonical, 'utf8'),
+              state: body.state,
+              created_at: '2026-01-01T00:00:00.000Z',
+              updated_at: '2026-01-01T00:02:00.000Z',
+              created: false,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+      }
+      const responseBody = v2Routes[url];
+      if (responseBody === undefined) return new Response('missing', { status: 404 });
+      return new Response(responseBody, { status: 200 });
+    };
+    const outputDir = path.join(outDir, 'v2-metadata');
+    const result = await runTufCommand(
+      syncEnv,
+      'sync-metadata',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'output-dir': outputDir,
+        'repository-id': REPOSITORY_ID,
+        'remote-state': true,
+        'api-token': 'agk_remote',
+        now: NOW,
+      },
+      { fetchFn, log: () => {} },
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      remote_state: {
+        repository_id: REPOSITORY_ID,
+        previous_revision: 1,
+        revision: 2,
+      },
+    });
+    expect(result).not.toHaveProperty('state_file');
+    expect(await readFile(path.join(outputDir, '2.targets.json'), 'utf8')).toBe(targetsV2.text);
+    expect(calls.map((call) => call.method)).toEqual(['GET', 'PUT']);
+    expect(calls[0]).toMatchObject({ url: remoteUrl, auth: 'Bearer agk_remote' });
+    expect(calls[1]).toMatchObject({ url: remoteUrl, auth: 'Bearer agk_remote' });
+    const putBody = calls[1]!.body as {
+      expected_revision: number;
+      state: { targets: { version: number } };
+    };
+    expect(putBody.expected_revision).toBe(1);
+    expect(putBody.state.targets.version).toBe(2);
+
+    const networkReject: typeof fetch = async () => {
+      throw new Error('network must not be reached');
+    };
+    const baseRemoteArgs = {
+      root: files['root.json']!,
+      'root-sha256': repo.root.document_sha256,
+      mirrors: files['mirrors.json']!,
+      'remote-state': true,
+      'api-token': 'agk_remote',
+      now: NOW,
+    };
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'sync-metadata',
+        { ...baseRemoteArgs, 'output-dir': path.join(outDir, 'bad1') },
+        { fetchFn: networkReject, log: () => {} },
+      ),
+    ).rejects.toThrow(/--remote-state requires --repository-id/);
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'sync-metadata',
+        {
+          ...baseRemoteArgs,
+          'output-dir': path.join(outDir, 'bad2'),
+          'repository-id': REPOSITORY_ID,
+          state: seedStatePath,
+        } as Record<string, string | boolean>,
+        { fetchFn: networkReject, log: () => {} },
+      ),
+    ).rejects.toThrow(/--remote-state cannot be combined with --state/);
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'sync-metadata',
+        {
+          ...baseRemoteArgs,
+          'output-dir': path.join(outDir, 'bad3'),
+          'repository-id': REPOSITORY_ID,
+          'previous-targets': files['root.json']!,
+        },
+        { fetchFn: networkReject, log: () => {} },
+      ),
+    ).rejects.toThrow(/--remote-state cannot be combined with --previous-targets/);
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'status',
+        { 'repository-id': REPOSITORY_ID, 'remote-state': true },
+        { fetchFn: networkReject, log: () => {} },
+      ),
+    ).rejects.toThrow(/--remote-state is only supported/);
+
+    const conflictCalls: Array<{ method: string; body?: unknown }> = [];
+    const conflictFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (url === remoteUrl) {
+        if (method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'TUF_CLIENT_STATE_NOT_FOUND',
+                message: 'TUF client state not found.',
+              },
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : undefined;
+        conflictCalls.push({ method, ...(body !== undefined ? { body } : {}) });
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'TUF_CLIENT_STATE_CONFLICT',
+              message: 'TUF client state revision conflict.',
+            },
+          }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const responseBody = v2Routes[url];
+      if (responseBody === undefined) return new Response('missing', { status: 404 });
+      return new Response(responseBody, { status: 200 });
+    };
+    const conflictOutputDir = path.join(outDir, 'conflict');
+    const logs: string[] = [];
+    let conflictError: unknown;
+    try {
+      await runTufCommand(
+        syncEnv,
+        'sync-metadata',
+        {
+          ...baseRemoteArgs,
+          'output-dir': conflictOutputDir,
+          'repository-id': REPOSITORY_ID,
+        },
+        { fetchFn: conflictFetch, log: (line) => logs.push(line) },
+      );
+    } catch (error) {
+      conflictError = error;
+    }
+    expect(conflictError).toBeInstanceOf(Error);
+    expect((conflictError as Error).message).toMatch(
+      /Unable to store remote TUF client state: TUF_CLIENT_STATE_CONFLICT/,
+    );
+    expect((conflictError as Error).message).not.toContain('agk_remote');
+    expect(logs.join('\n')).not.toContain('agk_remote');
+    expect(await readFile(path.join(conflictOutputDir, '2.targets.json'), 'utf8')).toBe(
+      targetsV2.text,
+    );
+    expect(conflictCalls).toHaveLength(1);
+    expect(conflictCalls[0]!.method).toBe('PUT');
+    expect(conflictCalls[0]!.body).not.toHaveProperty('expected_revision');
+    expect(JSON.parse(logs[logs.length - 1]!)).toMatchObject({
+      remote_state_write_error: expect.stringContaining('TUF_CLIENT_STATE_CONFLICT'),
+    });
+
+    const wrong404OutputDir = path.join(outDir, 'wrong-404');
+    const wrong404Calls: string[] = [];
+    const wrong404Fetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      wrong404Calls.push(url);
+      if (url === remoteUrl) {
+        return new Response('not found', { status: 404 });
+      }
+      return new Response('mirror must not be reached', { status: 500 });
+    };
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'sync-metadata',
+        {
+          ...baseRemoteArgs,
+          'output-dir': wrong404OutputDir,
+          'repository-id': REPOSITORY_ID,
+        },
+        { fetchFn: wrong404Fetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/Unable to read remote TUF client state/);
+    expect(wrong404Calls).toEqual([remoteUrl]);
+    await expect(readFile(path.join(wrong404OutputDir, 'timestamp.json'), 'utf8')).rejects.toThrow();
+
+    const wrongCodeOutputDir = path.join(outDir, 'wrong-code-404');
+    const wrongCodeCalls: string[] = [];
+    const wrongCodeFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      wrongCodeCalls.push(url);
+      if (url === remoteUrl) {
+        return new Response(
+          JSON.stringify({ error: { code: 'SOME_OTHER_404', message: 'Wrong route' } }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('mirror must not be reached', { status: 500 });
+    };
+    await expect(
+      runTufCommand(
+        syncEnv,
+        'sync-metadata',
+        {
+          ...baseRemoteArgs,
+          'output-dir': wrongCodeOutputDir,
+          'repository-id': REPOSITORY_ID,
+        },
+        { fetchFn: wrongCodeFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/Unable to read remote TUF client state/);
+    expect(wrongCodeCalls).toEqual([remoteUrl]);
+    await expect(readFile(path.join(wrongCodeOutputDir, 'timestamp.json'), 'utf8')).rejects.toThrow();
+  });
+
   it('authenticates persisted client state against the pinned root', async () => {
     const repo = createSyncCliRepository(true);
     const files = await localSyncFiles({
@@ -4547,6 +5236,104 @@ describe('TUF fetch-target CLI command', () => {
     });
   });
 
+  it('creates remote client state with --remote-state on target fetch', async () => {
+    const repo = createTargetCliRepository();
+    const files = await localTargetFiles({
+      'root.json': repo.root.text,
+      'mirrors.json': repo.mirrors.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-target-remote-'));
+    tempDirs.push(outDir);
+    const outputPath = path.join(outDir, 'target.json');
+    const remoteUrl = `https://api.example.test/v1/tuf-client-state/${REPOSITORY_ID}`;
+    const routes: Record<string, string> = {
+      'https://mirror.example.test/meta/timestamp.json': repo.timestamp.text,
+      'https://mirror.example.test/meta/1.snapshot.json': repo.snapshot.text,
+      'https://mirror.example.test/meta/1.targets.json': repo.targets.text,
+      [`https://mirror.example.test/targets/${repo.targetFilename}`]: repo.targetContent,
+    };
+    const apiCalls: Array<{ method: string; url: string; auth: string | null }> = [];
+    let putBody: Record<string, unknown> | undefined;
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (url === remoteUrl) {
+        const headers = new Headers(init?.headers);
+        apiCalls.push({ method, url, auth: headers.get('authorization') });
+        if (method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'TUF_CLIENT_STATE_NOT_FOUND',
+                message: 'TUF client state not found.',
+              },
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        putBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const stateObject = putBody['state'] as Record<string, unknown>;
+        const canonical = canonicalJsonString(stateObject);
+        return new Response(
+          JSON.stringify({
+            repository_id: REPOSITORY_ID,
+            revision: 1,
+            state_sha256: sha256Hex(Buffer.from(canonical, 'utf8')),
+            length: Buffer.byteLength(canonical, 'utf8'),
+            state: stateObject,
+            created_at: '2026-01-01T00:00:00.000Z',
+            updated_at: '2026-01-01T00:00:00.000Z',
+            created: true,
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const body = routes[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    const logs: string[] = [];
+    const result = await runTufCommand(
+      targetEnv,
+      'fetch-target',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'target-path': repo.targetPath,
+        output: outputPath,
+        'repository-id': REPOSITORY_ID,
+        'remote-state': true,
+        'api-token': 'agk_remote',
+        now: NOW,
+      },
+      { fetchFn, log: (line) => logs.push(line) },
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      target_path: repo.targetPath,
+      remote_state: {
+        repository_id: REPOSITORY_ID,
+        previous_revision: null,
+        revision: 1,
+        created: true,
+      },
+    });
+    expect(result).not.toHaveProperty('state_file');
+    expect(JSON.parse(logs[logs.length - 1]!)).toEqual(result);
+    expect(await readFile(outputPath, 'utf8')).toBe(repo.targetContent);
+    expect(apiCalls).toEqual([
+      { method: 'GET', url: remoteUrl, auth: 'Bearer agk_remote' },
+      { method: 'PUT', url: remoteUrl, auth: 'Bearer agk_remote' },
+    ]);
+    expect(putBody).not.toHaveProperty('expected_revision');
+    expect(putBody?.['state']).toMatchObject({
+      state_version: 1,
+      repository_id: REPOSITORY_ID,
+      targets: { version: 1 },
+    });
+  });
+
   it('rejects invalid, root-mismatched, or conflicting fetch-target state before fetching', async () => {
     const repo = createTargetCliRepository();
     const files = await localTargetFiles({
@@ -5004,6 +5791,109 @@ describe('TUF fetch-targets CLI command', () => {
     expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({
       state_version: 1,
       repository_id: 'signet-local-test',
+      targets: { version: 1 },
+    });
+  });
+
+  it('creates remote client state with --remote-state alongside local install state', async () => {
+    const repo = createBatchCliRepository();
+    const files = await writeBatchFiles({
+      'root.json': repo.root.text,
+      'mirrors.json': repo.mirrors.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-targets-remote-'));
+    tempDirs.push(outDir);
+    const outputDir = path.join(outDir, 'installed');
+    const installStatePath = path.join(outDir, 'install-state.json');
+    const remoteUrl = `https://api.example.test/v1/tuf-client-state/${REPOSITORY_ID}`;
+    const apiCalls: Array<{ method: string; auth: string | null }> = [];
+    let putBody: Record<string, unknown> | undefined;
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (url === remoteUrl) {
+        const headers = new Headers(init?.headers);
+        apiCalls.push({ method, auth: headers.get('authorization') });
+        if (method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'TUF_CLIENT_STATE_NOT_FOUND',
+                message: 'TUF client state not found.',
+              },
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        putBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const stateObject = putBody['state'] as Record<string, unknown>;
+        const canonical = canonicalJsonString(stateObject);
+        return new Response(
+          JSON.stringify({
+            repository_id: REPOSITORY_ID,
+            revision: 1,
+            state_sha256: sha256Hex(Buffer.from(canonical, 'utf8')),
+            length: Buffer.byteLength(canonical, 'utf8'),
+            state: stateObject,
+            created_at: '2026-01-01T00:00:00.000Z',
+            updated_at: '2026-01-01T00:00:00.000Z',
+            created: true,
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const body = repo.routes[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    const result = await runTufCommand(
+      batchEnv,
+      'fetch-targets',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'target-path': [repo.alphaPath, repo.betaPath],
+        'output-dir': outputDir,
+        'install-state': installStatePath,
+        'repository-id': REPOSITORY_ID,
+        'remote-state': true,
+        'api-token': 'agk_remote',
+        now: NOW,
+      },
+      { fetchFn, log: () => {} },
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      output_dir: outputDir,
+      install_state_file: installStatePath,
+      install_state_targets: [repo.alphaPath, repo.betaPath],
+      remote_state: {
+        repository_id: REPOSITORY_ID,
+        previous_revision: null,
+        revision: 1,
+        created: true,
+      },
+    });
+    expect(result).not.toHaveProperty('state_file');
+    expect(await readFile(path.join(outputDir, repo.alphaPath), 'utf8')).toBe(repo.alphaContent);
+    expect(await readFile(path.join(outputDir, repo.betaPath), 'utf8')).toBe(repo.betaContent);
+    expect(JSON.parse(await readFile(installStatePath, 'utf8'))).toMatchObject({
+      state_version: 1,
+      repository_id: REPOSITORY_ID,
+      targets: {
+        [repo.alphaPath]: { sha256: repo.alphaSha },
+        [repo.betaPath]: { sha256: repo.betaSha },
+      },
+    });
+    expect(apiCalls).toEqual([
+      { method: 'GET', auth: 'Bearer agk_remote' },
+      { method: 'PUT', auth: 'Bearer agk_remote' },
+    ]);
+    expect(putBody).not.toHaveProperty('expected_revision');
+    expect(putBody?.['state']).toMatchObject({
+      state_version: 1,
+      repository_id: REPOSITORY_ID,
       targets: { version: 1 },
     });
   });

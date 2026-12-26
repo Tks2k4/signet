@@ -351,15 +351,17 @@ re-authentication against a pinned root (SDK `verifyTufClientState`/
 `verify_tuf_client_state`, CLI `verify tuf-client-state`), and authenticated
 owner-scoped client-state custody (`GET|PUT|DELETE /v1/tuf-client-state/{repositoryId}`
 plus SDK `getTufClientState`/`putTufClientState`/`deleteTufClientState` and
-Python equivalents; revisioned CAS-backed pointer storage, 1 MiB canonical /
-2 MiB raw-body cap, clear tombstones; not a cryptographic authenticator, and
-snapshot bytes live in the shared public-by-digest CAS so custody is not a
-secret store). TUF repository-metadata writes remain API-only. Raw
+Python equivalents, CLI `tuf client-state get|put|clear` and `--remote-state`
+on sync/fetch/refresh; revisioned CAS-backed pointer storage, 1 MiB canonical /
+2 MiB raw-body cap, clear tombstones, optimistic concurrency; not a
+cryptographic authenticator, and snapshot bytes live in the shared
+public-by-digest CAS so custody is not a secret store). TUF
+repository-metadata writes remain API-only. Raw
 reads re-hash exact bytes locally and fail closed without a matching
 `Content-Digest`. Existing `PUBLIC_KEY` and publication verification semantics
-are unchanged. A complete install/update client protocol, CLI remote-state
-integration, online timestamp scheduling, automatic/unattended pruning or
-deletion, crash-atomic multi-file prune transactions, and full updater
+are unchanged. A complete install/update client protocol, online timestamp
+scheduling, automatic/unattended pruning or deletion, crash-atomic multi-file
+prune transactions, and full updater
 interoperability remain follow-up work.
 See `docs/tuf-metadata.md`.
 

@@ -4,9 +4,10 @@ import { lstat, mkdir, open, opendir, readFile, readlink, realpath, rename, rm, 
 import { basename, dirname, join, resolve } from 'node:path';
 
 import { cfAccessHeaders, type Env } from './config/env.js';
-import { HttpRegistryOperatorApiClient } from './clients/api.js';
+import { HttpRegistryOperatorApiClient, RegistryOperatorApiError } from './clients/api.js';
 import { sha256Hex } from './clients/verify.js';
 import {
+  canonicalJsonString,
   createTufClientState,
   createTufInstallState,
   fetchTufMirrorResource,
@@ -52,7 +53,10 @@ export type TufAction =
   | 'refresh'
   | 'sync-metadata'
   | 'fetch-target'
-  | 'fetch-targets';
+  | 'fetch-targets'
+  | 'client-state-get'
+  | 'client-state-put'
+  | 'client-state-clear';
 
 export type TufCliArgs = Record<string, string | boolean | string[] | undefined>;
 
@@ -82,6 +86,12 @@ const TUF_MIRROR_FETCH_DEFAULT_MAX_BYTES = 1024 * 1024;
 const TUF_MIRROR_FETCH_MAX_TIMEOUT_MS = 60_000;
 const TUF_INSTALL_DIRECTORY_MAX_ENTRIES = 4096;
 const TUF_INSTALL_DIRECTORY_DEFAULT_MAX_ENTRIES = 1024;
+const REMOTE_STATE_ACTIONS: readonly TufAction[] = [
+  'sync-metadata',
+  'fetch-target',
+  'fetch-targets',
+  'refresh',
+];
 
 const USAGE = {
   status: 'registry-operator tuf status --repository-id <id>',
@@ -106,13 +116,19 @@ const USAGE = {
   'update-root':
     'registry-operator tuf update-root --root <file> --root-sha256 <hex> --mirrors <file> --output <file> [--previous-mirrors <file>] [--max-updates <n>] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
   refresh:
-    'registry-operator tuf refresh --root <file> --root-sha256 <hex> --mirrors <file> --root-output <file> --mirrors-output <file> --output-dir <dir> [--updated-mirrors <file>] [--state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-updates <n>] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
+    'registry-operator tuf refresh --root <file> --root-sha256 <hex> --mirrors <file> --root-output <file> --mirrors-output <file> --output-dir <dir> [--updated-mirrors <file>] [--state <file>] [--remote-state --api-token <token>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-updates <n>] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
   'sync-metadata':
-    'registry-operator tuf sync-metadata --root <file> --root-sha256 <hex> --mirrors <file> --output-dir <dir> [--state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
+    'registry-operator tuf sync-metadata --root <file> --root-sha256 <hex> --mirrors <file> --output-dir <dir> [--state <file>] [--remote-state --api-token <token>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
   'fetch-target':
-    'registry-operator tuf fetch-target --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> --output <file> [--state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
+    'registry-operator tuf fetch-target --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> --output <file> [--state <file>] [--remote-state --api-token <token>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
   'fetch-targets':
-    'registry-operator tuf fetch-targets --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> [--target-path <path> ...] --output-dir <dir> [--state <file>] [--install-state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
+    'registry-operator tuf fetch-targets --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> [--target-path <path> ...] --output-dir <dir> [--state <file>] [--remote-state --api-token <token>] [--install-state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]',
+  'client-state-get':
+    'registry-operator tuf client-state get --repository-id <id> --api-token <token> [--output <file>]',
+  'client-state-put':
+    'registry-operator tuf client-state put --repository-id <id> --api-token <token> --state <file> [--expected-revision <n>]',
+  'client-state-clear':
+    'registry-operator tuf client-state clear --repository-id <id> --api-token <token> --expected-revision <n>',
 } as const;
 
 function readOptionalStringArg(
@@ -489,14 +505,11 @@ async function readOptionalTufInstallStateFile(
   }
 }
 
-async function readTufStatePreviousInputs(
-  statePath: string | undefined,
+function assertTufStatePreviousFlagsCompatible(
   args: TufCliArgs,
   usage: string,
-  expectedRootSha256: string,
-  expectedRepositoryId?: string,
-): Promise<TufClientStatePreviousInputs | undefined> {
-  if (statePath === undefined) return undefined;
+  sourceFlag: '--state' | '--remote-state',
+): void {
   const conflicting = [
     'previous-mirrors',
     'previous-targets',
@@ -505,8 +518,19 @@ async function readTufStatePreviousInputs(
     'previous-delegated-role',
   ].find((key) => args[key] !== undefined);
   if (conflicting !== undefined) {
-    throw new Error(`Usage: ${usage} (--state cannot be combined with --${conflicting})`);
+    throw new Error(`Usage: ${usage} (${sourceFlag} cannot be combined with --${conflicting})`);
   }
+}
+
+async function readTufStatePreviousInputs(
+  statePath: string | undefined,
+  args: TufCliArgs,
+  usage: string,
+  expectedRootSha256: string,
+  expectedRepositoryId?: string,
+): Promise<TufClientStatePreviousInputs | undefined> {
+  if (statePath === undefined) return undefined;
+  assertTufStatePreviousFlagsCompatible(args, usage, '--state');
   const state = await readOptionalTufStateFile(statePath);
   if (state === undefined) return undefined;
   if (state.root_sha256 !== expectedRootSha256) {
@@ -520,6 +544,307 @@ async function readTufStatePreviousInputs(
     );
   }
   return tufClientStatePreviousInputs(state);
+}
+
+type RemoteTufClientStateRecord = {
+  repository_id: string;
+  revision: number;
+  state_sha256: string;
+  length: number;
+  state: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  created?: boolean;
+};
+
+type RemoteTufClientStateClearResult = {
+  repository_id: string;
+  cleared: true;
+  revision: number;
+  cleared_at: string;
+};
+
+type TufRemoteStateContext = {
+  repositoryId: string;
+  apiToken: string;
+  revision: number | null;
+};
+
+type TufStateContext = {
+  previousInputs?: TufClientStatePreviousInputs;
+  remote?: TufRemoteStateContext;
+};
+
+function isTufPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function invalidRemoteTufClientState(message: string): never {
+  throw new Error(`Invalid remote TUF client state: ${message}`);
+}
+
+function parseRemoteTufClientStateRecord(
+  raw: unknown,
+  repositoryId: string,
+): RemoteTufClientStateRecord {
+  if (!isTufPlainObject(raw)) {
+    return invalidRemoteTufClientState('response must be a JSON object.');
+  }
+  if (raw['repository_id'] !== repositoryId) {
+    return invalidRemoteTufClientState('repository_id does not match --repository-id.');
+  }
+  const revision = raw['revision'];
+  if (
+    !Number.isSafeInteger(revision) ||
+    (revision as number) < 1 ||
+    (revision as number) > 2_147_483_647
+  ) {
+    return invalidRemoteTufClientState('revision is invalid.');
+  }
+  const stateSha256 = raw['state_sha256'];
+  if (typeof stateSha256 !== 'string' || !SHA256_HEX.test(stateSha256)) {
+    return invalidRemoteTufClientState('state_sha256 is invalid.');
+  }
+  const length = raw['length'];
+  if (!Number.isSafeInteger(length) || (length as number) < 0) {
+    return invalidRemoteTufClientState('length is invalid.');
+  }
+  if (!isTufPlainObject(raw['state'])) {
+    return invalidRemoteTufClientState('state must be a JSON object.');
+  }
+  if (typeof raw['created_at'] !== 'string' || typeof raw['updated_at'] !== 'string') {
+    return invalidRemoteTufClientState('timestamps are invalid.');
+  }
+  const created = raw['created'];
+  if (created !== undefined && typeof created !== 'boolean') {
+    return invalidRemoteTufClientState('created flag is invalid.');
+  }
+  return {
+    repository_id: repositoryId,
+    revision: revision as number,
+    state_sha256: stateSha256,
+    length: length as number,
+    state: raw['state'],
+    created_at: raw['created_at'],
+    updated_at: raw['updated_at'],
+    ...(created !== undefined ? { created } : {}),
+  };
+}
+
+function canonicalTufClientStateSnapshot(state: unknown): { canonical: string; length: number; sha256: string } {
+  let canonical: string;
+  try {
+    canonical = canonicalJsonString(state);
+  } catch (error) {
+    return invalidRemoteTufClientState(
+      `state could not be canonicalized: ${formatTufCliError(error)}`,
+    );
+  }
+  const bytes = Buffer.from(canonical, 'utf8');
+  return {
+    canonical,
+    length: bytes.byteLength,
+    sha256: sha256Hex(bytes),
+  };
+}
+
+function assertRemoteTufClientStateDigest(record: RemoteTufClientStateRecord): void {
+  if (record.length > 1024 * 1024) {
+    invalidRemoteTufClientState('state exceeds the 1 MiB limit.');
+  }
+  const snapshot = canonicalTufClientStateSnapshot(record.state);
+  if (
+    snapshot.length !== record.length ||
+    snapshot.sha256 !== record.state_sha256
+  ) {
+    invalidRemoteTufClientState(
+      'state_sha256 or length does not match the canonical state snapshot.',
+    );
+  }
+}
+
+function assertUploadedTufClientStateMatches(
+  state: TufClientState,
+  record: RemoteTufClientStateRecord,
+  expectedRevision?: number,
+): void {
+  const snapshot = canonicalTufClientStateSnapshot(tufClientStateAsRecord(state));
+  if (
+    snapshot.length !== record.length ||
+    snapshot.sha256 !== record.state_sha256
+  ) {
+    invalidRemoteTufClientState(
+      'stored state does not match the uploaded state snapshot.',
+    );
+  }
+  if (expectedRevision !== undefined && record.revision !== expectedRevision + 1) {
+    invalidRemoteTufClientState(
+      'stored revision does not match expected_revision progression.',
+    );
+  }
+}
+
+function parseRemoteTufClientStateClearResult(
+  raw: unknown,
+  repositoryId: string,
+): RemoteTufClientStateClearResult {
+  if (!isTufPlainObject(raw)) {
+    return invalidRemoteTufClientState('clear response must be a JSON object.');
+  }
+  if (raw['repository_id'] !== repositoryId) {
+    return invalidRemoteTufClientState('repository_id does not match --repository-id.');
+  }
+  const revision = raw['revision'];
+  if (
+    raw['cleared'] !== true ||
+    !Number.isSafeInteger(revision) ||
+    (revision as number) < 1 ||
+    (revision as number) > 2_147_483_647 ||
+    typeof raw['cleared_at'] !== 'string'
+  ) {
+    return invalidRemoteTufClientState('clear response is malformed.');
+  }
+  return {
+    repository_id: repositoryId,
+    cleared: true,
+    revision: revision as number,
+    cleared_at: raw['cleared_at'],
+  };
+}
+
+function summarizeRemoteTufClientState(
+  record: RemoteTufClientStateRecord,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    repository_id: record.repository_id,
+    revision: record.revision,
+    state_sha256: record.state_sha256,
+    length: record.length,
+    created_at: record.created_at,
+    updated_at: record.updated_at,
+    ...(record.created !== undefined ? { created: record.created } : {}),
+    ...extra,
+  };
+}
+
+function tufClientStateAsRecord(state: TufClientState): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
+}
+
+async function loadTufStateContext(input: {
+  api: HttpRegistryOperatorApiClient;
+  args: TufCliArgs;
+  usage: string;
+  statePath: string | undefined;
+  remoteState: boolean;
+  expectedRootSha256: string;
+  repositoryId: string | undefined;
+}): Promise<TufStateContext> {
+  if (!input.remoteState) {
+    return {
+      previousInputs: await readTufStatePreviousInputs(
+        input.statePath,
+        input.args,
+        input.usage,
+        input.expectedRootSha256,
+        input.repositoryId,
+      ),
+    };
+  }
+  if (input.statePath !== undefined) {
+    throw new Error(
+      `Usage: ${input.usage} (--remote-state cannot be combined with --state)`,
+    );
+  }
+  if (input.repositoryId === undefined) {
+    throw new Error(`Usage: ${input.usage} (--remote-state requires --repository-id)`);
+  }
+  const apiToken = requireStringArg(input.args, 'api-token', input.usage);
+  assertTufStatePreviousFlagsCompatible(input.args, input.usage, '--remote-state');
+  const repositoryId = input.repositoryId;
+  let raw: Record<string, unknown>;
+  try {
+    raw = await input.api.getTufClientState(repositoryId, apiToken);
+  } catch (error) {
+    if (
+      error instanceof RegistryOperatorApiError &&
+      error.status === 404 &&
+      error.code === 'TUF_CLIENT_STATE_NOT_FOUND'
+    ) {
+      return { remote: { repositoryId, apiToken, revision: null } };
+    }
+    throw new Error(
+      `Unable to read remote TUF client state: ${formatTufCliError(error)}`,
+      { cause: error },
+    );
+  }
+  const record = parseRemoteTufClientStateRecord(raw, repositoryId);
+  assertRemoteTufClientStateDigest(record);
+  let state: TufClientState;
+  try {
+    state = parseTufClientState(JSON.stringify(record.state));
+  } catch (error) {
+    throw new Error(
+      `Invalid remote TUF client state: ${formatTufCliError(error)}`,
+      { cause: error },
+    );
+  }
+  if (state.repository_id !== repositoryId) {
+    invalidRemoteTufClientState('repository_id does not match --repository-id.');
+  }
+  if (state.root_sha256 !== input.expectedRootSha256) {
+    invalidRemoteTufClientState('root_sha256 does not match --root-sha256.');
+  }
+  return {
+    remote: { repositoryId, apiToken, revision: record.revision },
+    previousInputs: tufClientStatePreviousInputs(state),
+  };
+}
+
+async function putRemoteTufClientState(input: {
+  api: HttpRegistryOperatorApiClient;
+  remote: TufRemoteStateContext;
+  state: TufClientState;
+  log: (line: string) => void;
+  summary: Record<string, unknown>;
+}): Promise<Record<string, unknown>> {
+  try {
+    const raw = await input.api.putTufClientState(
+      {
+        repositoryId: input.remote.repositoryId,
+        state: tufClientStateAsRecord(input.state),
+        ...(input.remote.revision !== null
+          ? { expectedRevision: input.remote.revision }
+          : {}),
+      },
+      input.remote.apiToken,
+    );
+    const record = parseRemoteTufClientStateRecord(raw, input.remote.repositoryId);
+    assertRemoteTufClientStateDigest(record);
+    assertUploadedTufClientStateMatches(
+      input.state,
+      record,
+      input.remote.revision ?? undefined,
+    );
+    return {
+      ...input.summary,
+      remote_state: summarizeRemoteTufClientState(record, {
+        previous_revision: input.remote.revision,
+      }),
+    };
+  } catch (error) {
+    const detail = formatTufCliError(error);
+    input.log(
+      redactTufSummary({
+        ...input.summary,
+        remote_state_write_error: detail,
+      }),
+    );
+    throw new Error(`Unable to store remote TUF client state: ${detail}`, {
+      cause: error,
+    });
+  }
 }
 
 async function writeTufOutputFile(outputPath: string, bytes: Uint8Array): Promise<void> {
@@ -1231,6 +1556,11 @@ export async function runTufCommand(
   options: RunTufOptions = {},
 ): Promise<Record<string, unknown>> {
   const log = options.log ?? console.log;
+  const api = new HttpRegistryOperatorApiClient({
+    apiOrigin: env.API_ORIGIN,
+    extraHeaders: cfAccessHeaders(env),
+    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+  });
 
   if (
     action !== 'fetch-targets' &&
@@ -1248,6 +1578,20 @@ export async function runTufCommand(
   if (action !== 'refresh' && args['mirrors-output'] !== undefined) {
     throw new Error(
       `Usage: ${USAGE[action]} (--mirrors-output is only supported by tuf refresh)`,
+    );
+  }
+  if (args['remote-state'] !== undefined && !REMOTE_STATE_ACTIONS.includes(action)) {
+    throw new Error(
+      `Usage: ${USAGE[action]} (--remote-state is only supported by tuf sync-metadata, tuf fetch-target, tuf fetch-targets, and tuf refresh)`,
+    );
+  }
+  if (
+    args['expected-revision'] !== undefined &&
+    action !== 'client-state-put' &&
+    action !== 'client-state-clear'
+  ) {
+    throw new Error(
+      `Usage: ${USAGE[action]} (--expected-revision is only supported by tuf client-state put and tuf client-state clear)`,
     );
   }
 
@@ -2381,16 +2725,21 @@ export async function runTufCommand(
     const targetPath = requireStringArg(args, 'target-path', usage);
     const outputPath = requireStringArg(args, 'output', usage);
     const statePath = readOptionalStringArg(args, 'state', usage);
+    const remoteState = readOptionalBooleanFlag(args, 'remote-state', usage);
     const previousMirrorsPath = readOptionalStringArg(args, 'previous-mirrors', usage);
     const previousTargetsPath = readOptionalStringArg(args, 'previous-targets', usage);
     const previousSnapshotPath = readOptionalStringArg(args, 'previous-snapshot', usage);
     const previousTimestampPath = readOptionalStringArg(args, 'previous-timestamp', usage);
-    const statePreviousInputs = await readTufStatePreviousInputs(
-      statePath,
+    const repositoryId = readOptionalRepositoryId(args, usage);
+    const stateContext = await loadTufStateContext({
+      api,
       args,
       usage,
+      statePath,
+      remoteState,
       expectedRootSha256,
-    );
+      repositoryId,
+    });
     const previousDelegatedRoles = await readPreviousDelegatedRoleArgs(args, usage);
     const maxBytes = readOptionalIntegerArg(args, 'max-bytes', usage, {
       min: 1,
@@ -2400,7 +2749,6 @@ export async function runTufCommand(
       min: 1,
       max: TUF_MIRROR_FETCH_MAX_TIMEOUT_MS,
     });
-    const repositoryId = readOptionalRepositoryId(args, usage);
     const now = readOptionalNowArg(args, usage);
     const requirePqc = readTufRequirePqcFlag(args, usage);
     const root = await readTufFetchInputFile(rootPath, 'root');
@@ -2410,22 +2758,22 @@ export async function runTufCommand(
         ? await readTufFetchInputFile(previousMirrorsPath, 'previous-mirrors')
         : undefined;
     const previousTargets =
-      statePreviousInputs?.previousTargets ??
+      stateContext.previousInputs?.previousTargets ??
       (previousTargetsPath !== undefined
         ? await readTufFetchInputFile(previousTargetsPath, 'previous-targets')
         : undefined);
     const previousSnapshot =
-      statePreviousInputs?.previousSnapshot ??
+      stateContext.previousInputs?.previousSnapshot ??
       (previousSnapshotPath !== undefined
         ? await readTufFetchInputFile(previousSnapshotPath, 'previous-snapshot')
         : undefined);
     const previousTimestamp =
-      statePreviousInputs?.previousTimestamp ??
+      stateContext.previousInputs?.previousTimestamp ??
       (previousTimestampPath !== undefined
         ? await readTufFetchInputFile(previousTimestampPath, 'previous-timestamp')
         : undefined);
     const effectivePreviousDelegatedRoles =
-      statePreviousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
+      stateContext.previousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
 
     const result = await fetchTufVerifiedTarget({
       root,
@@ -2452,16 +2800,18 @@ export async function runTufCommand(
       log(redactTufSummary(summary));
       throw new Error(`TUF verified target fetch failed: ${result.reason}`);
     }
+    const nextState =
+      statePath !== undefined || stateContext.remote !== undefined
+        ? createTufClientState(result.metadata)
+        : undefined;
     try {
       const files: Array<{ path: string; bytes: Uint8Array }> = [
         { path: outputPath, bytes: result.document.bytes },
       ];
-      if (statePath !== undefined) {
+      if (statePath !== undefined && nextState !== undefined) {
         files.push({
           path: statePath,
-          bytes: new TextEncoder().encode(
-            serializeTufClientState(createTufClientState(result.metadata)),
-          ),
+          bytes: new TextEncoder().encode(serializeTufClientState(nextState)),
         });
       }
       await writeTufFilesAtomically(files);
@@ -2470,8 +2820,18 @@ export async function runTufCommand(
       log(redactTufSummary({ ...summary, write_error: detail }));
       throw new Error(detail, { cause: error });
     }
-    log(redactTufSummary(summary));
-    return summary;
+    const finalSummary =
+      stateContext.remote !== undefined && nextState !== undefined
+        ? await putRemoteTufClientState({
+            api,
+            remote: stateContext.remote,
+            state: nextState,
+            log,
+            summary,
+          })
+        : summary;
+    log(redactTufSummary(finalSummary));
+    return finalSummary;
   }
 
   if (action === 'fetch-targets') {
@@ -2485,6 +2845,7 @@ export async function runTufCommand(
     const targetPaths = requireTargetPaths(args, usage);
     const outputDir = requireStringArg(args, 'output-dir', usage);
     const statePath = readOptionalStringArg(args, 'state', usage);
+    const remoteState = readOptionalBooleanFlag(args, 'remote-state', usage);
     const installStatePath = readOptionalStringArg(args, 'install-state', usage);
     const previousMirrorsPath = readOptionalStringArg(args, 'previous-mirrors', usage);
     const previousTargetsPath = readOptionalStringArg(args, 'previous-targets', usage);
@@ -2547,12 +2908,16 @@ export async function runTufCommand(
         throw new Error(`Usage: ${usage} (--install-state must not resolve to --state path)`);
       }
     }
-    const statePreviousInputs = await readTufStatePreviousInputs(
-      statePath,
+    const repositoryId = readOptionalRepositoryId(args, usage);
+    const stateContext = await loadTufStateContext({
+      api,
       args,
       usage,
+      statePath,
+      remoteState,
       expectedRootSha256,
-    );
+      repositoryId,
+    });
     const previousDelegatedRoles = await readPreviousDelegatedRoleArgs(args, usage);
     const previousInstallState = await readOptionalTufInstallStateFile(installStatePath);
     const maxBytes = readOptionalIntegerArg(args, 'max-bytes', usage, {
@@ -2563,7 +2928,6 @@ export async function runTufCommand(
       min: 1,
       max: TUF_MIRROR_FETCH_MAX_TIMEOUT_MS,
     });
-    const repositoryId = readOptionalRepositoryId(args, usage);
     if (
       installStatePath !== undefined &&
       previousInstallState !== undefined &&
@@ -2583,22 +2947,22 @@ export async function runTufCommand(
         ? await readTufFetchInputFile(previousMirrorsPath, 'previous-mirrors')
         : undefined;
     const previousTargets =
-      statePreviousInputs?.previousTargets ??
+      stateContext.previousInputs?.previousTargets ??
       (previousTargetsPath !== undefined
         ? await readTufFetchInputFile(previousTargetsPath, 'previous-targets')
         : undefined);
     const previousSnapshot =
-      statePreviousInputs?.previousSnapshot ??
+      stateContext.previousInputs?.previousSnapshot ??
       (previousSnapshotPath !== undefined
         ? await readTufFetchInputFile(previousSnapshotPath, 'previous-snapshot')
         : undefined);
     const previousTimestamp =
-      statePreviousInputs?.previousTimestamp ??
+      stateContext.previousInputs?.previousTimestamp ??
       (previousTimestampPath !== undefined
         ? await readTufFetchInputFile(previousTimestampPath, 'previous-timestamp')
         : undefined);
     const effectivePreviousDelegatedRoles =
-      statePreviousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
+      stateContext.previousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
 
     const result = await fetchTufVerifiedTargets({
       root,
@@ -2630,14 +2994,16 @@ export async function runTufCommand(
       log(redactTufSummary(summary));
       throw new Error(`TUF verified target batch fetch failed: ${result.reason}`);
     }
+    const nextState =
+      statePath !== undefined || stateContext.remote !== undefined
+        ? createTufClientState(result.metadata)
+        : undefined;
     try {
       const extraFiles: Array<{ path: string; bytes: Uint8Array }> = [];
-      if (statePath !== undefined) {
+      if (statePath !== undefined && nextState !== undefined) {
         extraFiles.push({
           path: statePath,
-          bytes: new TextEncoder().encode(
-            serializeTufClientState(createTufClientState(result.metadata)),
-          ),
+          bytes: new TextEncoder().encode(serializeTufClientState(nextState)),
         });
       }
       let installStateTargets: string[] | undefined;
@@ -2658,8 +3024,18 @@ export async function runTufCommand(
       log(redactTufSummary({ ...summary, write_error: detail }));
       throw new Error(`Unable to write TUF targets/state: ${detail}`, { cause: error });
     }
-    log(redactTufSummary(summary));
-    return summary;
+    const finalSummary =
+      stateContext.remote !== undefined && nextState !== undefined
+        ? await putRemoteTufClientState({
+            api,
+            remote: stateContext.remote,
+            state: nextState,
+            log,
+            summary,
+          })
+        : summary;
+    log(redactTufSummary(finalSummary));
+    return finalSummary;
   }
 
   if (action === 'refresh') {
@@ -2675,6 +3051,7 @@ export async function runTufCommand(
     const outputDir = requireStringArg(args, 'output-dir', usage);
     const updatedMirrorsPath = readOptionalStringArg(args, 'updated-mirrors', usage);
     const statePath = readOptionalStringArg(args, 'state', usage);
+    const remoteState = readOptionalBooleanFlag(args, 'remote-state', usage);
     const previousMirrorsPath = readOptionalStringArg(args, 'previous-mirrors', usage);
     const previousTargetsPath = readOptionalStringArg(args, 'previous-targets', usage);
     const previousSnapshotPath = readOptionalStringArg(args, 'previous-snapshot', usage);
@@ -2725,13 +3102,15 @@ export async function runTufCommand(
       }
     }
     const repositoryId = readOptionalRepositoryId(args, usage);
-    const statePreviousInputs = await readTufStatePreviousInputs(
-      statePath,
+    const stateContext = await loadTufStateContext({
+      api,
       args,
       usage,
+      statePath,
+      remoteState,
       expectedRootSha256,
       repositoryId,
-    );
+    });
     const previousDelegatedRoles = await readPreviousDelegatedRoleArgs(args, usage);
     const maxUpdates = readOptionalIntegerArg(args, 'max-updates', usage, {
       min: 1,
@@ -2758,22 +3137,22 @@ export async function runTufCommand(
         ? await readTufFetchInputFile(previousMirrorsPath, 'previous-mirrors')
         : undefined;
     const previousTargets =
-      statePreviousInputs?.previousTargets ??
+      stateContext.previousInputs?.previousTargets ??
       (previousTargetsPath !== undefined
         ? await readTufFetchInputFile(previousTargetsPath, 'previous-targets')
         : undefined);
     const previousSnapshot =
-      statePreviousInputs?.previousSnapshot ??
+      stateContext.previousInputs?.previousSnapshot ??
       (previousSnapshotPath !== undefined
         ? await readTufFetchInputFile(previousSnapshotPath, 'previous-snapshot')
         : undefined);
     const previousTimestamp =
-      statePreviousInputs?.previousTimestamp ??
+      stateContext.previousInputs?.previousTimestamp ??
       (previousTimestampPath !== undefined
         ? await readTufFetchInputFile(previousTimestampPath, 'previous-timestamp')
         : undefined);
     const effectivePreviousDelegatedRoles =
-      statePreviousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
+      stateContext.previousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
     const result = await refreshTufClient({
       root,
       mirrors,
@@ -2870,8 +3249,18 @@ export async function runTufCommand(
       log(redactTufSummary({ ...summary, write_error: detail }));
       throw new Error(`Unable to write TUF refresh outputs: ${detail}`, { cause: error });
     }
-    log(redactTufSummary(summary));
-    return summary;
+    const finalSummary =
+      stateContext.remote !== undefined
+        ? await putRemoteTufClientState({
+            api,
+            remote: stateContext.remote,
+            state: result.state,
+            log,
+            summary,
+          })
+        : summary;
+    log(redactTufSummary(finalSummary));
+    return finalSummary;
   }
 
   if (action === 'sync-metadata') {
@@ -2884,16 +3273,21 @@ export async function runTufCommand(
     const mirrorsPath = requireStringArg(args, 'mirrors', usage);
     const outputDir = requireStringArg(args, 'output-dir', usage);
     const statePath = readOptionalStringArg(args, 'state', usage);
+    const remoteState = readOptionalBooleanFlag(args, 'remote-state', usage);
     const previousMirrorsPath = readOptionalStringArg(args, 'previous-mirrors', usage);
     const previousTargetsPath = readOptionalStringArg(args, 'previous-targets', usage);
     const previousSnapshotPath = readOptionalStringArg(args, 'previous-snapshot', usage);
     const previousTimestampPath = readOptionalStringArg(args, 'previous-timestamp', usage);
-    const statePreviousInputs = await readTufStatePreviousInputs(
-      statePath,
+    const repositoryId = readOptionalRepositoryId(args, usage);
+    const stateContext = await loadTufStateContext({
+      api,
       args,
       usage,
+      statePath,
+      remoteState,
       expectedRootSha256,
-    );
+      repositoryId,
+    });
     const previousDelegatedRoles = await readPreviousDelegatedRoleArgs(args, usage);
     const maxBytes = readOptionalIntegerArg(args, 'max-bytes', usage, {
       min: 1,
@@ -2903,7 +3297,6 @@ export async function runTufCommand(
       min: 1,
       max: TUF_MIRROR_FETCH_MAX_TIMEOUT_MS,
     });
-    const repositoryId = readOptionalRepositoryId(args, usage);
     const now = readOptionalNowArg(args, usage);
     const requirePqc = readTufRequirePqcFlag(args, usage);
     const root = await readTufFetchInputFile(rootPath, 'root');
@@ -2913,22 +3306,22 @@ export async function runTufCommand(
         ? await readTufFetchInputFile(previousMirrorsPath, 'previous-mirrors')
         : undefined;
     const previousTargets =
-      statePreviousInputs?.previousTargets ??
+      stateContext.previousInputs?.previousTargets ??
       (previousTargetsPath !== undefined
         ? await readTufFetchInputFile(previousTargetsPath, 'previous-targets')
         : undefined);
     const previousSnapshot =
-      statePreviousInputs?.previousSnapshot ??
+      stateContext.previousInputs?.previousSnapshot ??
       (previousSnapshotPath !== undefined
         ? await readTufFetchInputFile(previousSnapshotPath, 'previous-snapshot')
         : undefined);
     const previousTimestamp =
-      statePreviousInputs?.previousTimestamp ??
+      stateContext.previousInputs?.previousTimestamp ??
       (previousTimestampPath !== undefined
         ? await readTufFetchInputFile(previousTimestampPath, 'previous-timestamp')
         : undefined);
     const effectivePreviousDelegatedRoles =
-      statePreviousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
+      stateContext.previousInputs?.previousDelegatedRoles ?? previousDelegatedRoles;
 
     const result = await fetchTufVerifiedMetadata({
       root,
@@ -2963,14 +3356,16 @@ export async function runTufCommand(
         documents.push(document);
       }
     }
+    const nextState =
+      statePath !== undefined || stateContext.remote !== undefined
+        ? createTufClientState(result)
+        : undefined;
     try {
       const stateFile =
-        statePath !== undefined
+        statePath !== undefined && nextState !== undefined
           ? {
               path: statePath,
-              bytes: new TextEncoder().encode(
-                serializeTufClientState(createTufClientState(result)),
-              ),
+              bytes: new TextEncoder().encode(serializeTufClientState(nextState)),
             }
           : undefined;
       await writeTufMetadataBundle(outputDir, documents, stateFile);
@@ -2979,15 +3374,134 @@ export async function runTufCommand(
       log(redactTufSummary({ ...summary, write_error: detail }));
       throw new Error(`Unable to write TUF metadata/state: ${detail}`, { cause: error });
     }
+    const finalSummary =
+      stateContext.remote !== undefined && nextState !== undefined
+        ? await putRemoteTufClientState({
+            api,
+            remote: stateContext.remote,
+            state: nextState,
+            log,
+            summary,
+          })
+        : summary;
+    log(redactTufSummary(finalSummary));
+    return finalSummary;
+  }
+
+  if (action === 'client-state-get') {
+    const usage = USAGE['client-state-get'];
+    const repositoryId = requireRepositoryId(args, usage);
+    const apiToken = requireStringArg(args, 'api-token', usage);
+    const outputPath = readOptionalStringArg(args, 'output', usage);
+    let raw: Record<string, unknown>;
+    try {
+      raw = await api.getTufClientState(repositoryId, apiToken);
+    } catch (error) {
+      throw new Error(
+        `Unable to read remote TUF client state: ${formatTufCliError(error)}`,
+        { cause: error },
+      );
+    }
+    const record = parseRemoteTufClientStateRecord(raw, repositoryId);
+    assertRemoteTufClientStateDigest(record);
+    let state: TufClientState;
+    try {
+      state = parseTufClientState(JSON.stringify(record.state));
+    } catch (error) {
+      throw new Error(
+        `Invalid remote TUF client state: ${formatTufCliError(error)}`,
+        { cause: error },
+      );
+    }
+    if (state.repository_id !== repositoryId) {
+      invalidRemoteTufClientState('repository_id does not match --repository-id.');
+    }
+    if (outputPath !== undefined) {
+      await writeTufOutputFile(
+        outputPath,
+        new TextEncoder().encode(serializeTufClientState(state)),
+      );
+    }
+    const summary = summarizeRemoteTufClientState(
+      record,
+      outputPath !== undefined ? { state_file: outputPath } : {},
+    );
     log(redactTufSummary(summary));
     return summary;
   }
 
-  const api = new HttpRegistryOperatorApiClient({
-    apiOrigin: env.API_ORIGIN,
-    extraHeaders: cfAccessHeaders(env),
-    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
-  });
+  if (action === 'client-state-put') {
+    const usage = USAGE['client-state-put'];
+    const repositoryId = requireRepositoryId(args, usage);
+    const apiToken = requireStringArg(args, 'api-token', usage);
+    const statePath = requireStringArg(args, 'state', usage);
+    const expectedRevision = readOptionalIntegerArg(args, 'expected-revision', usage, {
+      min: 1,
+      max: 2_147_483_647,
+    });
+    const state = await readOptionalTufStateFile(statePath);
+    if (state === undefined) {
+      throw new Error(
+        `Unable to read TUF client state file ${statePath}: file does not exist`,
+      );
+    }
+    if (state.repository_id !== repositoryId) {
+      throw new Error(
+        `Invalid TUF client state file ${statePath}: repository_id does not match --repository-id`,
+      );
+    }
+    let summary: Record<string, unknown>;
+    try {
+      const raw = await api.putTufClientState(
+        {
+          repositoryId,
+          state: tufClientStateAsRecord(state),
+          ...(expectedRevision !== undefined
+            ? { expectedRevision }
+            : {}),
+        },
+        apiToken,
+      );
+      const record = parseRemoteTufClientStateRecord(raw, repositoryId);
+      assertRemoteTufClientStateDigest(record);
+      assertUploadedTufClientStateMatches(state, record, expectedRevision);
+      summary = summarizeRemoteTufClientState(record, {
+        state_file: statePath,
+      });
+    } catch (error) {
+      throw new Error(
+        `Unable to store remote TUF client state: ${formatTufCliError(error)}`,
+        { cause: error },
+      );
+    }
+    log(redactTufSummary(summary));
+    return summary;
+  }
+
+  if (action === 'client-state-clear') {
+    const usage = USAGE['client-state-clear'];
+    const repositoryId = requireRepositoryId(args, usage);
+    const apiToken = requireStringArg(args, 'api-token', usage);
+    const expectedRevision = readOptionalIntegerArg(args, 'expected-revision', usage, {
+      min: 1,
+      max: 2_147_483_647,
+    });
+    if (expectedRevision === undefined) {
+      throw new Error(`Usage: ${usage} (missing required --expected-revision)`);
+    }
+    let raw: Record<string, unknown>;
+    try {
+      raw = await api.deleteTufClientState(repositoryId, expectedRevision, apiToken);
+    } catch (error) {
+      throw new Error(
+        `Unable to clear remote TUF client state: ${formatTufCliError(error)}`,
+        { cause: error },
+      );
+    }
+    const result = parseRemoteTufClientStateClearResult(raw, repositoryId);
+    log(redactTufSummary(result));
+    return result;
+  }
 
   if (action === 'status') {
     const usage = USAGE.status;

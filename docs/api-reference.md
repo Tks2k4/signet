@@ -300,14 +300,16 @@ while a failure draining older pending revocations before a newer write returns
 Public reads require no principal. Raw metadata responses are
 digest-verified and carry `Content-Digest`. See
 `docs/tuf-metadata.md` for profile fields, configuration, consistent-snapshot
-layout and delegated-target rules, and explicit limitations (authenticated
-client state custody, and a complete install/update protocol, online timestamp
-scheduling, and full updater compatibility remain follow-up; bounded
-multi-target verified fetch and atomic directory installation, bounded target
-install inventory with read-only installed-target verification and bounded
-explicit-target pruning, and bounded client refresh across root rotation are
-available). Offline CLI/SDK verification covers root, snapshot, timestamp, targets, and
-mirrors metadata, including standalone snapshot/timestamp verification
+layout and delegated-target rules, and explicit limitations (remote
+authenticated client state custody, and a complete install/update protocol,
+online timestamp scheduling, and full updater compatibility remain follow-up;
+bounded multi-target verified fetch and atomic directory installation, bounded
+target install inventory with read-only installed-target verification and
+bounded explicit-target pruning, bounded client refresh across root rotation,
+and offline re-authentication of persisted local client state against a pinned
+root via `verifyTufClientState`/`verify_tuf_client_state` and CLI
+`verify tuf-client-state` are available). Offline CLI/SDK verification covers root, snapshot, timestamp, targets,
+mirrors, and persisted client-state metadata, including standalone snapshot/timestamp verification
 (`registry-operator verify tuf-snapshot|tuf-timestamp`,
 `verifyTufSnapshotMetadata`/`verify_tuf_snapshot_metadata`,
 `verifyTufTimestampMetadata`/`verify_tuf_timestamp_metadata` with optional

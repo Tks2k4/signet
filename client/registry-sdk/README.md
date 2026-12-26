@@ -173,6 +173,7 @@ import {
   verifyEnvelopeSignatures,
   verifyRfc6962InclusionProof,
   selectTufMirrorCandidates,
+  verifyTufClientState,
   verifyTufMirrorsMetadata,
   verifyTufRootMetadata,
   verifyTufTargetsMetadata,
@@ -511,10 +512,25 @@ Non-boolean values fail with `TUF_OPTION_INVALID`.
   `{ previousTargets, previousSnapshot?, previousTimestamp?,
   previousDelegatedRoles? }` suitable for passing to
   `fetchTufVerifiedMetadata`/`fetchTufVerifiedTarget`. State is caller-managed
-  local cache (not cryptographically authenticated): parsing is structural
-  and does not re-verify metadata signatures or root trust, and previous
-  inputs remain caller-trusted progression hints. It does not include mirrors
-  metadata, target install inventory, or root rotation state.
+  local cache, not server-custodied trust state: parsing is structural and does
+  not re-verify metadata signatures or root trust, and previous inputs remain
+  caller-trusted progression hints. It does not include mirrors metadata,
+  target install inventory, or root rotation state. Use `verifyTufClientState`
+  (below) to re-authenticate persisted state offline against a pinned root.
+- `verifyTufClientState({ state, root, expectedRootSha256, repositoryId?, now?, requirePqc? })`
+  parses/validates `state` (object, UTF-8 text, or bytes), requires the pinned
+  root digest, matches the state root context (`root_sha256`, `root_version`,
+  `repository_id`, `consistent_snapshot`) against the pinned root metadata, and
+  runs full TUF chain verification over the embedded timestamp/snapshot/
+  targets/delegated metadata. Returns `{ valid, reason, state_version,
+  repository_id, root_sha256, root_version, consistent_snapshot, checks:
+  { state_valid, root_sha256_matches_pin, state_root_sha256_matches,
+  state_root_version_matches, state_repository_id_matches,
+  state_consistent_snapshot_matches, metadata_verified }, chain? }`; failures
+  return `valid: false` with an explicit reason and no writes/network calls.
+  This is offline local-state re-authentication, not remote state custody; it
+  does not enforce a trusted version high-water mark, so rollback/freshness
+  protection requires caller-maintained progression state.
 - `verifyTufTargetsMetadata({ root, targets, snapshot?, timestamp?, delegatedRoles?, previousDelegatedRoles?, expectedRootSha256, previousTargets?, previousSnapshot?, previousTimestamp?, repositoryId?, now? })`
   verifies local targets offline against the required pinned root digest:
   root threshold/expiry, targets threshold under the root's targets role/keys,

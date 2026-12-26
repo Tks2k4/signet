@@ -20,6 +20,8 @@ from signet_registry import (
     TufClientStateEntry,
     TufClientRefreshResult,
     TufClientStateError,
+    TufClientStateVerification,
+    TufClientStateVerificationChecks,
     TufInstallPruneError,
     TufInstallState,
     TufInstallStateError,
@@ -59,6 +61,7 @@ from signet_registry import (
     select_tuf_mirror_candidates,
     serialize_tuf_client_state,
     serialize_tuf_install_state,
+    verify_tuf_client_state,
     verify_tuf_install_state,
     tuf_client_state_previous_inputs,
     verify_tuf_mirrors_metadata,
@@ -80,6 +83,7 @@ from signet_registry import (
     verify_tuf_mirrors_metadata as _raw_verify_tuf_mirrors_metadata,
     verify_tuf_root_metadata as _raw_verify_tuf_root_metadata,
     verify_tuf_snapshot_metadata as _raw_verify_tuf_snapshot_metadata,
+    verify_tuf_client_state as _raw_verify_tuf_client_state,
     verify_tuf_targets_metadata as _raw_verify_tuf_targets_metadata,
     verify_tuf_timestamp_metadata as _raw_verify_tuf_timestamp_metadata,
 )
@@ -103,6 +107,7 @@ select_tuf_mirror_candidates = _with_classical_opt_out(_raw_select_tuf_mirror_ca
 verify_tuf_mirrors_metadata = _with_classical_opt_out(_raw_verify_tuf_mirrors_metadata)
 verify_tuf_root_metadata = _with_classical_opt_out(_raw_verify_tuf_root_metadata)
 verify_tuf_snapshot_metadata = _with_classical_opt_out(_raw_verify_tuf_snapshot_metadata)
+verify_tuf_client_state = _with_classical_opt_out(_raw_verify_tuf_client_state)
 verify_tuf_targets_metadata = _with_classical_opt_out(_raw_verify_tuf_targets_metadata)
 verify_tuf_timestamp_metadata = _with_classical_opt_out(_raw_verify_tuf_timestamp_metadata)
 
@@ -4425,10 +4430,13 @@ class TestFetchTufVerifiedMetadata:
             "TufClientState",
             "TufClientStateEntry",
             "TufClientStateError",
+            "TufClientStateVerification",
+            "TufClientStateVerificationChecks",
             "create_tuf_client_state",
             "parse_tuf_client_state",
             "serialize_tuf_client_state",
             "tuf_client_state_previous_inputs",
+            "verify_tuf_client_state",
         ):
             assert name in package.__all__
 
@@ -4539,6 +4547,200 @@ class TestFetchTufVerifiedMetadata:
         payload["consistent_snapshot"] = False
         with pytest.raises(TufClientStateError):
             parse_tuf_client_state(json.dumps(payload))
+
+
+    def test_reauthenticates_persisted_client_state_against_pinned_root(self):
+        routes: dict[str, tuple[Any, ...]] = {}
+        with local_mirror_server(routes) as (base_url, _hits):
+            repo = self.create_sync_repository(
+                base_url, consistent_snapshot=True, with_delegated=True
+            )
+            self.set_chain_routes(routes, repo)
+            sync = fetch_tuf_verified_metadata(
+                root=repo["root"]["text"],
+                mirrors=repo["mirrors"]["text"],
+                expected_root_sha256=repo["root"]["document_sha256"],
+                now=NOW,
+            )
+            assert sync.valid is True
+            state = create_tuf_client_state(sync)
+            serialized = serialize_tuf_client_state(state)
+
+        result = verify_tuf_client_state(
+            state=serialized,
+            root=repo["root"]["text"],
+            expected_root_sha256=repo["root"]["document_sha256"],
+            now=NOW,
+        )
+        assert isinstance(result, TufClientStateVerification)
+        assert isinstance(result.checks, TufClientStateVerificationChecks)
+        assert result.valid is True
+        assert result.reason == "verified"
+        assert result.state_version == 1
+        assert result.repository_id == REPOSITORY_ID
+        assert result.root_sha256 == repo["root"]["document_sha256"]
+        assert result.root_version == 1
+        assert result.consistent_snapshot is True
+        assert result.checks.state_valid is True
+        assert result.checks.root_sha256_matches_pin is True
+        assert result.checks.state_root_sha256_matches is True
+        assert result.checks.state_root_version_matches is True
+        assert result.checks.state_repository_id_matches is True
+        assert result.checks.state_consistent_snapshot_matches is True
+        assert result.checks.metadata_verified is True
+        assert result.chain is not None
+        assert result.chain.valid is True
+        assert result.chain.checks.delegated_roles_verified is True
+
+        parsed_state = verify_tuf_client_state(
+            state=state,
+            root=repo["root"]["text"].encode("utf-8"),
+            expected_root_sha256=repo["root"]["document_sha256"],
+            now=NOW,
+        )
+        assert parsed_state.valid is True
+        mapping_state = verify_tuf_client_state(
+            state=json.loads(serialized),
+            root=repo["root"]["text"],
+            expected_root_sha256=repo["root"]["document_sha256"],
+            now=NOW,
+        )
+        assert mapping_state.valid is True
+
+        pin_mismatch = verify_tuf_client_state(
+            state=serialized,
+            root=repo["root"]["text"],
+            expected_root_sha256="cd" * 32,
+            now=NOW,
+        )
+        assert pin_mismatch.valid is False
+        assert pin_mismatch.reason == "TUF_ROOT_SHA256_MISMATCH"
+        assert pin_mismatch.checks.state_valid is True
+        assert pin_mismatch.checks.root_sha256_matches_pin is False
+        assert pin_mismatch.checks.metadata_verified is False
+
+        other_routes: dict[str, tuple[Any, ...]] = {}
+        with local_mirror_server(other_routes) as (other_base, _other_hits):
+            other = self.create_sync_repository(other_base, consistent_snapshot=True)
+        context_mismatch = verify_tuf_client_state(
+            state=serialized,
+            root=other["root"]["text"],
+            expected_root_sha256=other["root"]["document_sha256"],
+            now=NOW,
+        )
+        assert context_mismatch.valid is False
+        assert context_mismatch.reason == "TUF_CLIENT_STATE_INVALID"
+        assert context_mismatch.checks.state_valid is True
+        assert context_mismatch.checks.root_sha256_matches_pin is True
+        assert context_mismatch.checks.state_root_sha256_matches is False
+        assert context_mismatch.checks.metadata_verified is False
+
+        expired = verify_tuf_client_state(
+            state=serialized,
+            root=repo["root"]["text"],
+            expected_root_sha256=repo["root"]["document_sha256"],
+            now=ROOT_EXPIRES,
+        )
+        assert expired.valid is False
+        assert expired.reason == "TUF_ROOT_EXPIRED"
+        assert expired.checks.metadata_verified is False
+        assert expired.chain is not None
+        assert expired.chain.valid is False
+        assert expired.chain.reason == "TUF_ROOT_EXPIRED"
+
+        invalid_state = verify_tuf_client_state(
+            state="{not-json",
+            root=repo["root"]["text"],
+            expected_root_sha256=repo["root"]["document_sha256"],
+            now=NOW,
+        )
+        assert invalid_state.valid is False
+        assert invalid_state.reason == "TUF_CLIENT_STATE_INVALID"
+        assert invalid_state.checks.state_valid is False
+
+        invalid_pin = verify_tuf_client_state(
+            state=serialized,
+            root=repo["root"]["text"],
+            expected_root_sha256="not-a-sha",
+            now=NOW,
+        )
+        assert invalid_pin.valid is False
+        assert invalid_pin.reason == "TUF_ROOT_SHA256_INVALID"
+        assert invalid_pin.checks.state_valid is True
+
+        legacy_routes: dict[str, tuple[Any, ...]] = {}
+        with local_mirror_server(legacy_routes) as (legacy_base, _legacy_hits):
+            legacy_repo = self.create_sync_repository(
+                legacy_base, consistent_snapshot=False, with_chain=False
+            )
+            legacy_routes["/m/meta/targets.json"] = (
+                200,
+                {},
+                legacy_repo["targets"]["text"].encode("utf-8"),
+                0.0,
+            )
+            legacy_sync = fetch_tuf_verified_metadata(
+                root=legacy_repo["root"]["text"],
+                mirrors=legacy_repo["mirrors"]["text"],
+                expected_root_sha256=legacy_repo["root"]["document_sha256"],
+                now=NOW,
+            )
+            legacy_state = serialize_tuf_client_state(create_tuf_client_state(legacy_sync))
+        legacy = verify_tuf_client_state(
+            state=legacy_state,
+            root=legacy_repo["root"]["text"],
+            expected_root_sha256=legacy_repo["root"]["document_sha256"],
+            now=NOW,
+        )
+        assert legacy.valid is True
+        assert legacy.reason == "verified"
+        assert legacy.consistent_snapshot is False
+        assert legacy.checks.metadata_verified is True
+
+        wrong_repository = verify_tuf_client_state(
+            state=legacy_state,
+            root=legacy_repo["root"]["text"],
+            expected_root_sha256=legacy_repo["root"]["document_sha256"],
+            repository_id="other-repository",
+            now=NOW,
+        )
+        assert wrong_repository.valid is False
+        assert wrong_repository.checks.state_valid is True
+        assert wrong_repository.checks.metadata_verified is False
+
+        pqc_required = verify_tuf_client_state(
+            state=legacy_state,
+            root=legacy_repo["root"]["text"],
+            expected_root_sha256=legacy_repo["root"]["document_sha256"],
+            now=NOW,
+            require_pqc=True,
+        )
+        assert pqc_required.valid is False
+        assert pqc_required.reason == "TUF_PQC_THRESHOLD_NOT_MET"
+        assert pqc_required.checks.state_valid is True
+        assert pqc_required.checks.metadata_verified is False
+
+        tampered = json.loads(legacy_state)
+        tampered_targets = json.loads(tampered["targets"]["text"])
+        original_sig = tampered_targets["signatures"][0]["sig"]
+        tampered_targets["signatures"][0]["sig"] = (
+            ("b" if original_sig[0] == "a" else "a") + original_sig[1:]
+        )
+        tampered_text = json.dumps(tampered_targets, indent=2)
+        tampered_bytes = tampered_text.encode("utf-8")
+        tampered["targets"]["text"] = tampered_text
+        tampered["targets"]["length"] = len(tampered_bytes)
+        tampered["targets"]["sha256"] = hashlib.sha256(tampered_bytes).hexdigest()
+        forged = verify_tuf_client_state(
+            state=json.dumps(tampered),
+            root=legacy_repo["root"]["text"],
+            expected_root_sha256=legacy_repo["root"]["document_sha256"],
+            now=NOW,
+        )
+        assert forged.valid is False
+        assert forged.reason == "TUF_THRESHOLD_NOT_MET"
+        assert forged.checks.state_valid is True
+        assert forged.checks.metadata_verified is False
 
 
 class TestFetchTufVerifiedTargets:

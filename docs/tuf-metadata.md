@@ -58,7 +58,8 @@ readable, and reissuing binds it to the current root.
   (timestamp, snapshot, targets, and snapshot-bound delegated roles), can
   fetch verified target content resolved from that bundle for a pinned root
   (including bounded multi-target sets), can persist/restore bounded local
-  client state from a verified bundle and convert it into previous-metadata
+  client state from a verified bundle, re-authenticate persisted local state
+  offline against a pinned root, and convert it into previous-metadata
   progression inputs, can persist/restore bounded target install inventory from
   verified multi-target batch results, can verify caller-supplied installed
   target bytes against that inventory, can prune explicitly selected recorded
@@ -73,8 +74,8 @@ readable, and reissuing binds it to the current root.
   refresh the
   client across root rotation (root update → reissued mirrors verification →
   metadata sync → new client state, with automatic next-version mirrors fetch
-  or caller-supplied updated mirrors); they do not implement authenticated
-  client state custody or a full updater.
+  or caller-supplied updated mirrors); they do not implement remote
+  authenticated client state custody or a full updater.
 - Optional TUF `consistent_snapshot` boolean in root metadata (absent/false by
   default). Once enabled, a later root rotation cannot disable it
   (`TUF_CONSISTENT_SNAPSHOT_DOWNGRADE`). Consistent repositories expose a
@@ -193,27 +194,31 @@ readable, and reissuing binds it to the current root.
   `snapshot`, `timestamp`, `mirrors`) plus `--role-name` for delegated targets
   metadata.
 - Offline CLI verification commands (`registry-operator verify tuf-root`,
-  `verify tuf-snapshot`, `verify tuf-timestamp`, `verify tuf-targets`, and
-  `verify tuf-mirrors`) over local metadata files: root pins, self/old-root
-  thresholds, expiry, root binding, version progression, consistent-snapshot
-  downgrade rejection, standalone root-bound snapshot/timestamp verification
-  with optional targets/delegated/snapshot binding checks and previous-version
-  progression, the full snapshot/timestamp chain when the root declares those
-  optional roles, delegated targets verification with repeated
-  `--delegated-role <name>=<file>` inputs plus optional repeated
-  `--previous-delegated-role <name>=<file>` progression inputs, and
-  root-authorized mirrors metadata verification with optional
+  `verify tuf-snapshot`, `verify tuf-timestamp`, `verify tuf-targets`,
+  `verify tuf-mirrors`, and `verify tuf-client-state`) over local metadata
+  files: root pins, self/old-root thresholds, expiry, root binding, version
+  progression, consistent-snapshot downgrade rejection, standalone root-bound
+  snapshot/timestamp verification with optional targets/delegated/snapshot
+  binding checks and previous-version progression, the full snapshot/timestamp
+  chain when the root declares those optional roles, delegated targets
+  verification with repeated `--delegated-role <name>=<file>` inputs plus
+  optional repeated `--previous-delegated-role <name>=<file>` progression
+  inputs, root-authorized mirrors metadata verification with optional
   `--previous-mirrors <file>` progression and optional
-  `--select-kind metadata|target --select-path <path>` candidate selection;
-  all five offline verifiers require PQC thresholds by default and accept
-  `--allow-classical` as an explicit opt-out (`--require-pqc` is accepted as an
-  explicit redundant enforcement flag).
+  `--select-kind metadata|target --select-path <path>` candidate selection,
+  and offline re-authentication of persisted local client state against a
+  pinned root (`--state <file>` + `--root` + `--root-sha256`; state context
+  and embedded metadata chain verified). All offline verifiers require PQC
+  thresholds by default and accept `--allow-classical` as an explicit opt-out
+  (`--require-pqc` is accepted as an explicit redundant enforcement flag).
 - Offline SDK helpers in TypeScript (`verifyTufRootMetadata`,
   `verifyTufSnapshotMetadata`, `verifyTufTimestampMetadata`,
-  `verifyTufTargetsMetadata`, and `verifyTufMirrorsMetadata`) and Python
+  `verifyTufTargetsMetadata`, `verifyTufMirrorsMetadata`, and
+  `verifyTufClientState`) and Python
   (`verify_tuf_root_metadata`, `verify_tuf_snapshot_metadata`,
-  `verify_tuf_timestamp_metadata`, `verify_tuf_targets_metadata`, and
-  `verify_tuf_mirrors_metadata`) with the same bounded parser/threshold checks,
+  `verify_tuf_timestamp_metadata`, `verify_tuf_targets_metadata`,
+  `verify_tuf_mirrors_metadata`, and `verify_tuf_client_state`) with the same
+  bounded parser/threshold checks,
   accepting raw bytes or UTF-8 metadata text, including standalone
   snapshot/timestamp verification (role configuration, threshold, root
   binding, expiry bounds, optional previous-version progression, and optional
@@ -381,8 +386,9 @@ readable, and reissuing binds it to the current root.
   `state_file` when requested. `--mirrors-output` supplies the verified
   mirrors document needed by the next CLI operation after rotation (state still
   excludes mirrors metadata). Client refresh does not write target content or
-  install inventory, does not authenticate state custody remotely, and does
-  not schedule timestamps.
+  install inventory, does not provide remote state custody (its returned state
+  can be re-authenticated offline against the pinned root), and does not
+  schedule timestamps.
 
 - Bounded local client state persistence in TypeScript
   (`createTufClientState`, `serializeTufClientState`, `parseTufClientState`,
@@ -406,11 +412,23 @@ readable, and reissuing binds it to the current root.
   and active delegation-declaration role set match; chain-enabled legacy-layout
   bundles (`consistent_snapshot: false` with snapshot/timestamp/delegated
   metadata) are supported. State converts into previous-metadata progression
-  inputs. State is caller-managed local cache, not cryptographically
-  authenticated server state: parsing is structural and does not re-verify
-  metadata signatures or root trust, and previous-metadata inputs remain
-  caller-trusted progression hints. CLI `--state` reads an existing file as
-  bytes with strict UTF-8/schema validation, treats a missing file as empty
+  inputs. State is caller-managed local cache, not server-custodied state:
+  parsing is structural and does not re-verify metadata signatures or root
+  trust, and previous-metadata inputs remain caller-trusted progression hints.
+  Persisted state can be re-authenticated offline against a caller-pinned root
+  with `verifyTufClientState`/`verify_tuf_client_state` (or CLI
+  `verify tuf-client-state`): it validates the state document, requires a root
+  digest pin, checks the state root context (`root_sha256`, `root_version`,
+  `repository_id`, `consistent_snapshot`) against the pinned root metadata, and
+  runs full chain verification over the embedded metadata (thresholds/root
+  bindings/expiry/delegated roles), returning `valid`/`reason`/`checks` plus
+  the chain verdict. It writes nothing and does not provide remote custody.
+  Re-authentication proves authenticity, root context, and expiry against the
+  pinned root; it does not infer a trusted version high-water mark, so callers
+  needing rollback/freshness protection must enforce their own progression
+  state (for example by passing prior state into refresh/sync helpers).
+  CLI `--state` reads an existing file as bytes with strict UTF-8/schema
+  validation, treats a missing file as empty
   state, fails before network on invalid state or `--root-sha256` mismatch,
   conflicts with `--previous-*` flags (checked before reading previous-metadata
   files), and reports `state_file` in the JSON summary. Verified outputs and
@@ -835,14 +853,16 @@ compatibility. In particular, it does not provide:
   keyless release signing remain classical; see `docs/supply-chain-model.md`);
 - automatic replacement of `PUBLIC_KEY`, publication verification, certification
   gates, read gates, transparency/witness trust, or trust ranking;
-- authenticated/remote client state custody or a full staged/authenticated
+- remote/authenticated client state custody or a full staged/authenticated
   update protocol (bounded local client refresh across root rotation is
   implemented via `refreshTufClient`/`refresh_tuf_client` and CLI
   `tuf refresh`). Bounded local client state persistence (including delegated
-  target metadata) is implemented via the SDK state helpers and CLI `--state`,
-  but the state file is caller-managed local cache: parsing validates schema
-  and metadata/binding consistency without re-authenticating signatures or
-  root trust, and previous-metadata inputs remain caller-trusted progression
+  target metadata) is implemented via the SDK state helpers and CLI `--state`;
+  persisted state can be re-authenticated offline against a pinned root via
+  `verifyTufClientState`/`verify_tuf_client_state` (and CLI
+  `verify tuf-client-state`). Parsing alone remains structural validation
+  (schema and metadata/binding consistency without signature/root
+  verification), and previous-metadata inputs remain caller-trusted progression
   hints. Install state is likewise caller-managed local inventory with
   structural validation, optional read-only installed-target verification,
   bounded explicit-target pruning with pre-delete verification, a bounded
@@ -1165,6 +1185,7 @@ import {
   verifyTufMirrorsMetadata,
   verifyTufRootMetadata,
   verifyTufSnapshotMetadata,
+  verifyTufClientState,
   verifyTufTargetsMetadata,
   verifyTufTimestampMetadata,
 } from '@signet-registry/sdk';
@@ -1294,6 +1315,14 @@ const stateText = serializeTufClientState(state);
 const previousInputs = tufClientStatePreviousInputs(parseTufClientState(stateText));
 // Pass previousInputs (previousTargets, previousSnapshot?, previousTimestamp?,
 // previousDelegatedRoles?) to fetchTufVerifiedMetadata/fetchTufVerifiedTarget.
+
+// Re-authenticate persisted state offline against the pinned root.
+const stateVerdict = verifyTufClientState({
+  state: stateText,
+  root: rootBytes,
+  expectedRootSha256: '<64-hex-root-sha256>',
+  now: new Date(),
+});
 ```
 
 ```python
@@ -1311,6 +1340,7 @@ from signet_registry import (
     verify_tuf_mirrors_metadata,
     verify_tuf_root_metadata,
     verify_tuf_snapshot_metadata,
+    verify_tuf_client_state,
     verify_tuf_targets_metadata,
     verify_tuf_timestamp_metadata,
 )
@@ -1433,6 +1463,12 @@ state = create_tuf_client_state(synced)
 state_text = serialize_tuf_client_state(state)
 previous_inputs = tuf_client_state_previous_inputs(parse_tuf_client_state(state_text))
 # Pass previous_inputs keys to fetch_tuf_verified_metadata/fetch_tuf_verified_target.
+state_verdict = verify_tuf_client_state(
+    state=state_text,
+    root=root_bytes,
+    expected_root_sha256="<64-hex-root-sha256>",
+    now=datetime.now(timezone.utc),
+)
 
 # Persist a bounded target install inventory from a verified multi-target batch
 # and merge a later batch while preserving unrequested installed entries:
@@ -1595,10 +1631,13 @@ unset (the failing link may be a delegated role). Success returns `reason:
 "synced"` with verified
 `timestamp`/`snapshot`/`targets`/`delegated` documents (`path`, `url`,
 `sha256`, `length`, per-document `attempts`, `bytes`), root context, aggregate
-`attempts`, and the full `verification` result. Authenticated client state
-custody and online timestamp scheduling are not performed; callers can persist
-the verified bundle locally with the SDK state helpers or CLI `--state`, use
-the separate root update and client-refresh helpers to advance the pinned root
+`attempts`, and the full `verification` result. Remote authenticated client
+state custody and online timestamp scheduling are not performed; callers can
+persist the verified bundle locally with the SDK state helpers or CLI `--state`,
+re-authenticate it offline against the pinned root with
+`verifyTufClientState`/`verify_tuf_client_state` (or CLI
+`verify tuf-client-state`), use the separate root update and client-refresh
+helpers to advance the pinned root
 and transition state across rotation, and persist verified multi-target install
 inventory with the separate install-state helpers or CLI `--install-state`. Verified target fetch
 (`fetchTufVerifiedTarget`/`fetch_tuf_verified_target`) runs the same metadata
@@ -1638,9 +1677,11 @@ structurally and compares version/document digest, but does not re-authenticate
 them against the pinned root. Callers should retain only metadata they
 previously verified and enforce their own trusted version high-water mark. The
 SDK state helpers and CLI `--state` persist a verified bundle as a local
-caller-managed state file and map it back to these previous inputs; the state
-document is not authenticated, so protect it as local trust state and do not
-treat parsing as signature/root re-verification.
+caller-managed state file and map it back to these previous inputs. Parsing is
+structural only; callers should re-authenticate persisted state against the
+pinned root with `verifyTufClientState`/`verify_tuf_client_state` (or CLI
+`verify tuf-client-state`) before trusting it, and protect it as local trust
+state. Remote server-side custody remains follow-up work.
 
 The operator CLI verifies TUF metadata files without network access, fetches
 one metadata/target resource from verified mirror candidates, syncs and
@@ -1685,6 +1726,11 @@ registry-operator verify tuf-targets \
 registry-operator verify tuf-mirrors \
   --root root.json --root-sha256 <64-hex-root-sha256> \
   --mirrors mirrors.json --previous-mirrors mirrors-v1.json
+
+# Re-authenticate a persisted local client state against the pinned root.
+registry-operator verify tuf-client-state \
+  --root root.json --root-sha256 <64-hex-root-sha256> \
+  --state ./tuf-state.json
 
 # Select ordered mirror candidates for a metadata or target path (offline; no fetch).
 registry-operator verify tuf-mirrors \
@@ -2248,7 +2294,7 @@ over a TUF target entry.
 - No signing-key custody, signer service, or timestamp scheduler in Signet.
 - No private namespace partitioning of TUF repositories in this slice.
 - Read-only MCP, SDK, and CLI TUF inspection surfaces, offline CLI
-  verification commands (`verify tuf-root|tuf-snapshot|tuf-timestamp|tuf-targets|tuf-mirrors`),
+  verification commands (`verify tuf-root|tuf-snapshot|tuf-timestamp|tuf-targets|tuf-mirrors|tuf-client-state`),
   bounded single-resource mirror fetch (`tuf fetch`, `fetchTufMirrorResource`,
   `fetch_tuf_mirror_resource`), bounded verified root update (`tuf update-root`,
   `fetchTufVerifiedRootUpdate`, `fetch_tuf_verified_root_update`), verified
@@ -2258,9 +2304,10 @@ over a TUF target entry.
   directory installation (`tuf fetch-targets`, `fetchTufVerifiedTargets`,
   `fetch_tuf_verified_targets`), bounded client refresh across root rotation
   (SDK `refreshTufClient`/`refresh_tuf_client` plus CLI `tuf refresh`), bounded
-  local client state persistence (SDK `createTufClientState`/
-  `create_tuf_client_state` and related helpers plus CLI `--state`), bounded
-  target install inventory (SDK
+  local client state persistence and offline re-authentication (SDK
+  `createTufClientState`/`create_tuf_client_state` plus
+  `verifyTufClientState`/`verify_tuf_client_state` and CLI `--state` /
+  `verify tuf-client-state`), bounded target install inventory (SDK
   `createTufInstallState`/`create_tuf_install_state` and related helpers plus
   CLI `--install-state` on `tuf fetch-targets`), bounded read-only
   installed-target verification (SDK `verifyTufInstallState`/
@@ -2303,13 +2350,14 @@ over a TUF target entry.
   fetching/downloading, bounded verified root update chains, bounded verified
   metadata bundle sync, bounded client refresh across root rotation, bounded
   verified single-target and multi-target content fetch with atomic directory
-  installation, bounded local client state persistence for verified metadata
-  bundles, bounded target install inventory, bounded read-only installed-target
+  installation, bounded local client state persistence and offline
+  re-authentication for verified metadata bundles, bounded target install
+  inventory, bounded read-only installed-target
   verification, bounded explicit-target pruning, read-only reconciliation
   scanning, explicit unrecorded regular-file pruning, explicit unrecorded entry
   pruning (regular files, symlinks, empty directories, and opt-in explicit
   non-empty directories/special files including non-target-grammar names), and
-  consistent-snapshot downgrade checks are implemented. Authenticated client
-  state custody, a complete install/update client protocol,
+  consistent-snapshot downgrade checks are implemented. Remote authenticated
+  client state custody, a complete install/update client protocol,
   automatic/unattended pruning or deletion, and crash-atomic multi-file prune
   transactions remain follow-up work.

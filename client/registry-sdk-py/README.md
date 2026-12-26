@@ -28,6 +28,7 @@ from signet_registry import (
     select_tuf_mirror_candidates,
     serialize_tuf_client_state,
     serialize_tuf_install_state,
+    verify_tuf_client_state,
     verify_tuf_install_state,
     tuf_client_state_previous_inputs,
     verify_tuf_mirrors_metadata,
@@ -186,6 +187,12 @@ state = create_tuf_client_state(synced)
 state_text = serialize_tuf_client_state(state)
 previous_inputs = tuf_client_state_previous_inputs(parse_tuf_client_state(state_text))
 # Pass previous_inputs keys to fetch_tuf_verified_metadata/fetch_tuf_verified_target.
+state_verdict = verify_tuf_client_state(
+    state=state_text,
+    root=root_bytes,
+    expected_root_sha256="<64-hex-root-sha256>",
+    now=datetime.now(timezone.utc),
+)
 ```
 
 What you get:
@@ -492,10 +499,26 @@ What you get:
   dict with `previous_targets` plus optional `previous_snapshot`,
   `previous_timestamp`, and `previous_delegated_roles` suitable for
   `fetch_tuf_verified_metadata`/`fetch_tuf_verified_target`. State is
-  caller-managed local cache (not cryptographically authenticated): parsing is
+  caller-managed local cache, not server-custodied trust state: parsing is
   structural and does not re-verify signatures/root trust, and previous inputs
   remain caller-trusted progression hints; it excludes mirrors metadata,
-  target install inventory, and root rotation state.
+  target install inventory, and root rotation state. Use
+  `verify_tuf_client_state` (below) to re-authenticate persisted state offline
+  against a pinned root.
+- Offline client-state re-authentication — `verify_tuf_client_state(state=...,
+  root=..., expected_root_sha256=..., repository_id=None, now=None,
+  require_pqc=True)` parses/validates the state (`TufClientState`, JSON
+  mapping, UTF-8 text, or bytes), requires the root digest pin, matches state root context
+  (`root_sha256`/`root_version`/`repository_id`/`consistent_snapshot`) against
+  the pinned root metadata, and runs full TUF chain verification over embedded
+  timestamp/snapshot/targets/delegated metadata. Returns
+  `TufClientStateVerification` (`valid`, `reason`, `state_version`,
+  `repository_id`, `root_sha256`, `root_version`, `consistent_snapshot`,
+  `checks: TufClientStateVerificationChecks`, `message`, `chain`) with
+  structured `valid=False` failures, no network calls, and no writes. This is
+  local-state re-authentication, not remote state custody; it does not enforce
+  a trusted version high-water mark, so rollback/freshness protection requires
+  caller-maintained progression state.
 - Read-only time-aware navigation and planning reads:
   `list_commits(valid_at=..., transaction_as_of=...)`,
   `get_commit(commit_id, valid_at=..., transaction_as_of=...)`,

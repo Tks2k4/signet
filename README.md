@@ -254,8 +254,9 @@ for the AWS/EKS path. Deploy runbook:
   refused at registration rather than silently skipped.
 - Automatic ontology-change-driven recertification, corpus-wide latest-report
   inference, mutable report pointers, legacy Trillian backend support, and full
-  TUF updater interoperability/authenticated client-state custody remain
-  deferred; opt-in scheduled recertification jobs (`mode=recertify`) are
+  TUF updater interoperability/remote authenticated client-state custody remain
+  deferred (local TUF client state can be re-authenticated offline against a
+  pinned root); opt-in scheduled recertification jobs (`mode=recertify`) are
   available, and each surface states its precise implemented bounds in the
   docs above.
 - The webapp's real Okta-backed ontology access via VocBench / Semantic

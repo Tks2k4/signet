@@ -251,6 +251,9 @@ replacement for `PUBLIC_KEY`.
 | GET | `/v1/tuf/repositories/{repositoryId}/verify/{targetPath}` | Opt-in target verification verdict (resolves delegated roles) |
 | GET | `/v1/tuf/repositories/{repositoryId}/repository/metadata/{filename}` | TUF layout metadata read (`root`/`targets`/`snapshot`/`timestamp`/`mirrors` plus delegated metadata; version-prefixed when `consistent_snapshot` is true, including `<version>.timestamp.json` latest and historical copies; `timestamp.json` serves the latest timestamp) |
 | GET | `/v1/tuf/repositories/{repositoryId}/repository/targets/{filename}` | TUF layout target read (`<sha256>.<targetPath>` when `consistent_snapshot` is true) |
+| GET | `/v1/tuf-client-state/{repositoryId}` | Authenticated owner-scoped current TUF client-state custody record |
+| PUT | `/v1/tuf-client-state/{repositoryId}` | Create/replace caller TUF client state (`expected_revision` for live state; optional when recreating after clear; `tuf:write`) |
+| DELETE | `/v1/tuf-client-state/{repositoryId}?expected_revision={n}` | Clear caller TUF client-state pointer at the expected revision (`tuf:write`; CAS snapshots remain) |
 
 The same read-only inspection surface is exposed through MCP as
 `registry.get_tuf_status`, `registry.get_tuf_metadata` (all five top-level
@@ -273,10 +276,48 @@ raw reads; metadata accepts `root`, `targets`, `snapshot`, `timestamp`, or
 anonymous
 read-only webapp page `/tuf` (local repository/role/version/delegated-role/
 target-path validation with 400 and no API call on invalid input; local
-fail-closed `Content-Digest` + JSON validation for raw reads). TUF writes stay
-API-only and are never exposed through MCP, SDK, CLI, or the webapp.
+fail-closed `Content-Digest` + JSON validation for raw reads). TUF repository
+metadata writes stay API-only and are never exposed through MCP, SDK, CLI, or
+the webapp.
 
-Writes require `tuf:write`, are audited, and derive the actor from the
+Authenticated TUF client-state custody (`GET | PUT | DELETE
+/v1/tuf-client-state/{repositoryId}`; SDK `getTufClientState`/
+`putTufClientState`/`deleteTufClientState` and Python
+`get_tuf_client_state`/`put_tuf_client_state`/`delete_tuf_client_state`) is
+owner-scoped to the authenticated principal (SHA-256 reference of
+`principal.type:principal.id`) and repository ID. Unlike anonymous TUF metadata
+reads, custody reads require authentication; PUT/DELETE require `tuf:write` and
+are audited. PUT accepts `{ state, expected_revision? }` (body revision must be
+a JSON integer, not a coerced string/boolean), validates the minimal v1 state
+envelope, canonicalizes the state as JCS JSON under a 1 MiB cap, stores it as
+an immutable CAS snapshot, and advances a revisioned `TUF_CLIENT_STATE` pointer.
+The raw PUT request body is bounded at 2 MiB before JSON parsing (audited 413).
+Creation starts at revision 1 (a PUT carrying `expected_revision` when no
+record exists returns 404 `TUF_CLIENT_STATE_NOT_FOUND`); replacing live state requires
+`expected_revision`, with `409 TUF_CLIENT_STATE_CONFLICT` on revision mismatch
+or concurrent writers. DELETE requires `expected_revision` and writes a cleared
+tombstone revision (GET then returns 404 `TUF_CLIENT_STATE_NOT_FOUND`); a later
+PUT recreates at the next revision, either without `expected_revision` or with
+the tombstone revision, while concurrent recreate writers still serialize
+through the same revision CAS. CAS snapshots remain immutable. Custody
+responses carry `Cache-Control: no-store`. Explicit errors:
+`TUF_CLIENT_STATE_INVALID` (400), `TUF_CLIENT_STATE_TOO_LARGE` (413),
+`TUF_CLIENT_STATE_CONFLICT` (409), `TUF_CLIENT_STATE_NOT_FOUND` (404),
+`TUF_CLIENT_STATE_CORRUPT` (500), `TUF_DISABLED`/
+`TUF_REPOSITORY_NOT_BOOTSTRAPPED` (503). Custody validates only the minimal v1
+envelope (unknown fields are preserved) and is durable access-controlled
+storage plus optimistic concurrency, not full schema validation or
+cryptographic authentication: clients re-authenticate the state offline with
+`verifyTufClientState`/`verify_tuf_client_state` against a pinned root.
+Snapshots use the shared content-addressed artifact store (immutable and
+retrievable by digest through the artifact API), so custody is not a secret
+store. The custody endpoints are not exposed through MCP, CLI, or the webapp;
+CLI `tuf`
+commands keep using caller-managed local `--state` files, while remote custody
+is exposed through the API and TS/Python SDK clients (CLI remote-state
+integration remains follow-up).
+
+TUF metadata writes require `tuf:write`, are audited, and derive the actor from the
 authenticated principal. Upload bytes are streamed under a 1 MiB cap and pinned
 exactly; oversized bodies return `413 TUF_DOCUMENT_TOO_LARGE`, while malformed
 UTF-8, BOM-prefixed JSON, and invalid metadata return `400`. Accepting newer
@@ -300,9 +341,10 @@ while a failure draining older pending revocations before a newer write returns
 Public reads require no principal. Raw metadata responses are
 digest-verified and carry `Content-Digest`. See
 `docs/tuf-metadata.md` for profile fields, configuration, consistent-snapshot
-layout and delegated-target rules, and explicit limitations (remote
-authenticated client state custody, and a complete install/update protocol,
-online timestamp scheduling, and full updater compatibility remain follow-up;
+layout and delegated-target rules, and explicit limitations (a complete
+install/update protocol, online timestamp scheduling, CLI remote-state
+integration, and full updater compatibility remain follow-up; authenticated
+owner-scoped API/SDK client-state custody is available;
 bounded multi-target verified fetch and atomic directory installation, bounded
 target install inventory with read-only installed-target verification and
 bounded explicit-target pruning, bounded client refresh across root rotation,
@@ -1775,9 +1817,9 @@ The anonymous read-only graph subgraph endpoint is
 `GET /v1/graph/subgraph?root_urn=<urn>&depth=<1..5>` (default depth 3):
 deterministic sorted nodes (`id`, `urn`, `entity_type`, `label`,
 `properties`) and outbound edges (`id`, `from_urn`, `to_urn`, `predicate`,
-`label`) rooted at `root_urn`. Operator-only webhook configuration/delivery
-and usage-feedback entities (and their relation edges) are excluded from the
-public projection. Missing or operator-only roots return 404
+`label`) rooted at `root_urn`. Operator-only webhook configuration/delivery, usage-feedback, and
+TUF client-state custody entities (and their relation edges) are excluded from
+the public projection. Missing or operator-only roots return 404
 `GRAPH_ROOT_NOT_FOUND`. The same read-only projection is exposed through MCP
 `registry.get_graph_subgraph`, TS/Python SDK
 `getGraphSubgraph`/`get_graph_subgraph`, and anonymous CLI

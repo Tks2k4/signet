@@ -218,7 +218,23 @@ What you get:
   `mirrors`, plus delegated targets via `role="targets", role_name=...`),
   `fetch_tuf_target_content`, and `verify_tuf_target` (includes `targets_role`
   for delegated resolution). Parsed metadata reads fail closed when
-  `Content-Digest` is missing or mismatched; no TUF writes are exposed.
+  `Content-Digest` is missing or mismatched; no TUF repository-metadata writes
+  are exposed.
+- `RegistryClient` TUF client-state custody — authenticated, per-principal
+  custody over `/v1/tuf-client-state/{repository_id}` (requires an API token):
+  `get_tuf_client_state`, `put_tuf_client_state(repository_id, state, expected_revision=...)`,
+  and `delete_tuf_client_state(repository_id, expected_revision=...)`. Custody
+  pointers/records are owner-scoped and revision-CAS guarded; writes require
+  the `tuf:write` scope and store canonical JCS JSON snapshots in CAS under a
+  1 MiB cap (raw request body 2 MiB); deletes write a cleared tombstone while
+  CAS snapshots remain immutable, and a later PUT recreates at the next revision
+  (with or without the tombstone revision). A PUT with `expected_revision` on
+  an absent record fails 404 `TUF_CLIENT_STATE_NOT_FOUND`. Snapshot bytes live
+  in the shared content-addressed artifact store and are retrievable by digest
+  through the anonymous artifact API, so custody is not a secret store. Custody
+  validates only the minimal v1 envelope (not the full SDK parser) and is not
+  cryptographic authentication — re-verify retrieved state with
+  `verify_tuf_client_state` against a pinned root.
 - Offline TUF verifiers — `verify_tuf_root_metadata`,
   `verify_tuf_snapshot_metadata`, `verify_tuf_timestamp_metadata`,
   `verify_tuf_targets_metadata`, and `verify_tuf_mirrors_metadata` (plus the
@@ -516,9 +532,9 @@ What you get:
   `repository_id`, `root_sha256`, `root_version`, `consistent_snapshot`,
   `checks: TufClientStateVerificationChecks`, `message`, `chain`) with
   structured `valid=False` failures, no network calls, and no writes. This is
-  local-state re-authentication, not remote state custody; it does not enforce
-  a trusted version high-water mark, so rollback/freshness protection requires
-  caller-maintained progression state.
+  offline local-state re-authentication (separate from the authenticated custody
+  methods above); it does not enforce a trusted version high-water mark, so
+  rollback/freshness protection requires caller-maintained progression state.
 - Read-only time-aware navigation and planning reads:
   `list_commits(valid_at=..., transaction_as_of=...)`,
   `get_commit(commit_id, valid_at=..., transaction_as_of=...)`,

@@ -979,6 +979,75 @@ export class RegistryClient {
     );
   }
 
+  // ---- TUF client-state custody (authenticated, per-principal) ----
+
+  /**
+   * Read the caller's latest custody record for one TUF repository. Requires
+   * an authenticated client; state is owner-scoped and still structurally
+   * unauthenticated until re-verified with `verifyTufClientState`.
+   */
+  async getTufClientState(repositoryId: string) {
+    return this.unwrap(
+      await this.client.GET('/v1/tuf-client-state/{repositoryId}', {
+        params: { path: { repositoryId } },
+      }),
+    );
+  }
+
+  /**
+   * Store or replace the caller's TUF client state for one repository.
+   * Creates at revision 1 when absent; replacing live state requires
+   * `expectedRevision` (optimistic concurrency), while recreating after a
+   * clear advances to the next revision with or without the tombstone
+   * revision. Requires the `tuf:write` API-key scope.
+   */
+  async putTufClientState(
+    repositoryId: string,
+    input: { state: Record<string, unknown>; expectedRevision?: number },
+  ) {
+    if (
+      input.expectedRevision !== undefined &&
+      (!Number.isSafeInteger(input.expectedRevision) ||
+        input.expectedRevision < 1 ||
+        input.expectedRevision > 2_147_483_647)
+    ) {
+      throw new RegistryClientError('expectedRevision must be a positive 32-bit integer.', 400);
+    }
+    return this.unwrap(
+      await this.client.PUT('/v1/tuf-client-state/{repositoryId}', {
+        params: { path: { repositoryId } },
+        body: {
+          state: input.state,
+          ...(input.expectedRevision !== undefined
+            ? { expected_revision: input.expectedRevision }
+            : {}),
+        },
+      }),
+    );
+  }
+
+  /**
+   * Clear the caller's TUF client state pointer at the expected revision.
+   * CAS snapshots remain immutable; requires the `tuf:write` scope.
+   */
+  async deleteTufClientState(repositoryId: string, input: { expectedRevision: number }) {
+    if (
+      !Number.isSafeInteger(input.expectedRevision) ||
+      input.expectedRevision < 1 ||
+      input.expectedRevision > 2_147_483_647
+    ) {
+      throw new RegistryClientError('expectedRevision must be a positive 32-bit integer.', 400);
+    }
+    return this.unwrap(
+      await this.client.DELETE('/v1/tuf-client-state/{repositoryId}', {
+        params: {
+          path: { repositoryId },
+          query: { expected_revision: input.expectedRevision },
+        },
+      }),
+    );
+  }
+
   /**
    * Read the read-only WORM immutability report (S3 Object Lock mode,
    * retention window, legal hold) for one content-addressed artifact.

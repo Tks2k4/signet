@@ -1,0 +1,27 @@
+name: TUF_CLIENT_STATE
+doc: Per-principal custody pointer for the latest canonical TUF client-state snapshot in CAS. Holds a monotonic revision for optimistic concurrency and never stores the state bytes itself.
+urn_template: "urn:sg:tuf-client-state:{repository_id}:{owner_ref}"
+fields:
+  - name: repository_id
+    type: string
+  - name: owner_ref
+    type: string
+  - name: revision
+    type: integer
+  - name: state_sha256
+    type: string
+    optional: true
+  - name: length
+    type: integer
+    optional: true
+  - name: state_version
+    type: integer
+    optional: true
+  - name: created_at
+    type: string
+    optional: true
+  - name: updated_at
+    type: string
+  - name: cleared_at
+    type: string
+    optional: true

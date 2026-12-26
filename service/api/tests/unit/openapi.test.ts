@@ -51,6 +51,7 @@ describe('OpenAPI contract', () => {
       '/v1/tuf/repositories/{repositoryId}/snapshot',
       '/v1/tuf/repositories/{repositoryId}/timestamp',
       '/v1/tuf/repositories/{repositoryId}/verify/{targetPath}',
+      '/v1/tuf-client-state/{repositoryId}',
       '/v1/transparency-logs',
       '/v1/time-aware/commits',
       '/v1/graph/subgraph',

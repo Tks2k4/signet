@@ -103,8 +103,9 @@ Current responsibilities:
 - expose read-only bounded graph subgraph projection as
   `registry.get_graph_subgraph` over the shared registry core (root_urn plus
   optional depth 1..5, default 3; deterministic sorted nodes/edges;
-  operator-only webhook configuration/delivery and usage-feedback entities and
-  relation edges excluded; missing or operator-only roots return
+  operator-only webhook configuration/delivery, usage-feedback, and TUF
+  client-state custody entities and relation edges excluded; missing or
+  operator-only roots return
   `GRAPH_ROOT_NOT_FOUND`; no writes)
 - expose read-only time-aware navigation and planning as
   `registry.list_commits`, `registry.get_commit`, `registry.list_refs`,
@@ -185,8 +186,8 @@ Primary purpose:
 - hold the canonical internal registry domain/application layer and storage seams for:
   - graph metadata
   - bounded read-only graph subgraph projection shared by API and MCP
-    (`root_urn`, depth 1..5; operator-only webhook/usage-feedback entities
-    excluded)
+    (`root_urn`, depth 1..5; operator-only webhook/usage-feedback/TUF
+    client-state entities excluded)
   - content-addressed artifacts
   - ingestion logic
 

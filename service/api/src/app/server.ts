@@ -46,6 +46,7 @@ import { registerRevalidationRoutes } from './routes/revalidation.js';
 import { registerGraphRoutes } from './routes/graph.js';
 import { registerPublicKeyRoutes } from './routes/public-keys.js';
 import { registerTufRoutes } from './routes/tuf.js';
+import { registerTufClientStateRoutes } from './routes/tuf-client-state.js';
 import { registerTransparencyLogRoutes } from './routes/transparency-logs.js';
 import { buildAuthMiddleware, buildWriteAuthMiddleware, buildApiKeyPrincipalGuard, buildAdminAuth } from './middleware/auth.js';
 import { buildRateLimitMiddleware } from './middleware/rate-limit.js';
@@ -140,6 +141,15 @@ export function buildApp(deps: AppDependencies) {
         { code: 'TUF_DOCUMENT_TOO_LARGE', reason: 'request_body_too_large' },
       );
       return c.json({ error: { code: 'TUF_DOCUMENT_TOO_LARGE', message: 'TUF metadata request body exceeds the byte limit.' } }, 413);
+    }
+    if (err instanceof HTTPException && err.status === 413 && c.req.path.startsWith('/v1/tuf-client-state/')) {
+      await auditValidationDenial(
+        c,
+        deps,
+        { request_body_too_large: true },
+        { code: 'TUF_CLIENT_STATE_TOO_LARGE', reason: 'request_body_too_large' },
+      );
+      return c.json({ error: { code: 'TUF_CLIENT_STATE_TOO_LARGE', message: 'TUF client state request body exceeds the byte limit.' } }, 413);
     }
     // Preserve Hono's default behavior for every other error.
     if (err instanceof HTTPException) {
@@ -269,6 +279,11 @@ export function buildApp(deps: AppDependencies) {
   app.use('/v1/webhook-subscriptions/*', sessionAuth);
   app.use('/v1/webhook-deliveries', sessionAuth);
   app.use('/v1/webhook-deliveries/*', sessionAuth);
+  // TUF client-state custody is per-principal authenticated storage: reads
+  // require authentication (unlike anonymous TUF metadata reads) and writes
+  // require the tuf:write scope through sessionAuth's write-scope check.
+  app.use('/v1/tuf-client-state', sessionAuth);
+  app.use('/v1/tuf-client-state/*', sessionAuth);
   // API-key management: Okta admin only; API keys cannot manage API keys.
   app.use('/v1/api-keys', buildApiKeyPrincipalGuard({ audit: deps.audit }));
   app.use('/v1/api-keys', buildAdminAuth({ env: deps.env, apiKeys: deps.apiKeys, audit: deps.audit }));
@@ -337,6 +352,7 @@ export function buildApp(deps: AppDependencies) {
     tasks: deps.tasks,
   });
   registerTufRoutes(app, { tuf: deps.tuf, audit: deps.audit, env: deps.env });
+  registerTufClientStateRoutes(app, { tufClientState: deps.tufClientState, audit: deps.audit });
   registerPublicKeyRoutes(app, {
     listPublicKeys: deps.listPublicKeys,
     getPublicKey: deps.getPublicKey,

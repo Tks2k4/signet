@@ -1218,6 +1218,110 @@ describe('RegistryClient', () => {
     });
   });
 
+  it('stores, reads, and clears authenticated TUF client-state custody', async () => {
+    const calls: Array<{ method: string; url: string; auth: string | null; body?: unknown }> = [];
+    const state = {
+      state_version: 1,
+      repository_id: 'signet-demo',
+      root_sha256: 'b'.repeat(64),
+      root_version: 1,
+      consistent_snapshot: true,
+      targets: {},
+    };
+    const record = {
+      repository_id: 'signet-demo',
+      revision: 2,
+      state_sha256: 'c'.repeat(64),
+      length: 123,
+      state,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:01:00.000Z',
+    };
+    const fetchFn = async (input: Request | string) => {
+      const req = input as Request;
+      const text = req.method === 'PUT' ? await req.text() : undefined;
+      calls.push({
+        method: req.method,
+        url: req.url,
+        auth: req.headers.get('authorization'),
+        ...(text !== undefined ? { body: JSON.parse(text) } : {}),
+      });
+      if (req.method === 'PUT') return jsonResponse({ ...record, created: true }, 201);
+      if (req.method === 'DELETE') {
+        return jsonResponse({
+          repository_id: 'signet-demo',
+          cleared: true,
+          revision: 3,
+          cleared_at: '2026-01-01T00:02:00.000Z',
+        });
+      }
+      return jsonResponse(record);
+    };
+    const client = new RegistryClient({
+      baseUrl: 'http://registry.test',
+      apiToken: 'agk_custody',
+      fetch: fetchFn,
+    });
+
+    await expect(client.getTufClientState('signet-demo')).resolves.toEqual(record);
+    await expect(
+      client.putTufClientState('signet-demo', { state, expectedRevision: 2 }),
+    ).resolves.toEqual({ ...record, created: true });
+    await expect(
+      client.deleteTufClientState('signet-demo', { expectedRevision: 3 }),
+    ).resolves.toEqual({
+      repository_id: 'signet-demo',
+      cleared: true,
+      revision: 3,
+      cleared_at: '2026-01-01T00:02:00.000Z',
+    });
+    expect(calls).toEqual([
+      {
+        method: 'GET',
+        url: 'http://registry.test/v1/tuf-client-state/signet-demo',
+        auth: 'Bearer agk_custody',
+      },
+      {
+        method: 'PUT',
+        url: 'http://registry.test/v1/tuf-client-state/signet-demo',
+        auth: 'Bearer agk_custody',
+        body: { state, expected_revision: 2 },
+      },
+      {
+        method: 'DELETE',
+        url: 'http://registry.test/v1/tuf-client-state/signet-demo?expected_revision=3',
+        auth: 'Bearer agk_custody',
+      },
+    ]);
+
+    await expect(
+      client.putTufClientState('signet-demo', { state, expectedRevision: 0 }),
+    ).rejects.toMatchObject({ status: 400, message: 'expectedRevision must be a positive 32-bit integer.' });
+    await expect(
+      client.deleteTufClientState('signet-demo', { expectedRevision: 0 }),
+    ).rejects.toMatchObject({ status: 400, message: 'expectedRevision must be a positive 32-bit integer.' });
+    await expect(
+      client.putTufClientState('signet-demo', { state, expectedRevision: 2_147_483_648 }),
+    ).rejects.toMatchObject({ status: 400, message: 'expectedRevision must be a positive 32-bit integer.' });
+    await expect(
+      client.deleteTufClientState('signet-demo', { expectedRevision: 2_147_483_648 }),
+    ).rejects.toMatchObject({ status: 400, message: 'expectedRevision must be a positive 32-bit integer.' });
+    expect(calls).toHaveLength(3);
+
+    const conflict = new RegistryClient({
+      baseUrl: 'http://registry.test',
+      apiToken: 'agk_custody',
+      fetch: async () =>
+        jsonResponse(
+          { error: { code: 'TUF_CLIENT_STATE_CONFLICT', message: 'Revision conflict.' } },
+          409,
+        ),
+    });
+    await expect(
+      conflict.putTufClientState('signet-demo', { state, expectedRevision: 1 }),
+    ).rejects.toMatchObject({ status: 409, code: 'TUF_CLIENT_STATE_CONFLICT' });
+  });
+
   it('rejects invalid TUF role or version values before issuing a request', async () => {
     let requests = 0;
     const client = new RegistryClient({

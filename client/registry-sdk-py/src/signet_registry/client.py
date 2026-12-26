@@ -914,6 +914,87 @@ class RegistryClient:
             f"{_segment(target_path)}"
         )
 
+    # ---- TUF client-state custody (authenticated, per-principal) ----
+
+    def get_tuf_client_state(self, repository_id: str) -> dict[str, Any]:
+        """Read the caller's latest TUF client-state custody record."""
+        return self._get_json(f"/v1/tuf-client-state/{_segment(repository_id)}")
+
+    def put_tuf_client_state(
+        self,
+        repository_id: str,
+        state: Mapping[str, Any],
+        *,
+        expected_revision: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Create or replace the caller's TUF client state at a revision."""
+        if not isinstance(state, Mapping):
+            raise RegistryClientError("TUF client state must be an object.", 400)
+        if expected_revision is not None and (
+            isinstance(expected_revision, bool)
+            or not isinstance(expected_revision, int)
+            or expected_revision <= 0
+            or expected_revision > 2_147_483_647
+        ):
+            raise RegistryClientError("expected_revision must be a positive integer.", 400)
+        payload: dict[str, Any] = {"state": dict(state)}
+        if expected_revision is not None:
+            payload["expected_revision"] = expected_revision
+        return self._request_json(
+            "PUT",
+            f"/v1/tuf-client-state/{_segment(repository_id)}",
+            payload=payload,
+        )
+
+    def delete_tuf_client_state(
+        self,
+        repository_id: str,
+        *,
+        expected_revision: int,
+    ) -> dict[str, Any]:
+        """Clear the caller's TUF client-state pointer at the expected revision."""
+        if (
+            isinstance(expected_revision, bool)
+            or not isinstance(expected_revision, int)
+            or expected_revision <= 0
+            or expected_revision > 2_147_483_647
+        ):
+            raise RegistryClientError("expected_revision must be a positive integer.", 400)
+        return self._request_json(
+            "DELETE",
+            f"/v1/tuf-client-state/{_segment(repository_id)}",
+            params={"expected_revision": expected_revision},
+        )
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: Optional[Mapping[str, Any]] = None,
+        params: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        url = f"{self.base_url}{path}"
+        if params:
+            url = f"{url}?{urllib.parse.urlencode(params)}"
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(url, data=data, method=method)
+        request.add_header("accept", "application/json")
+        if data is not None:
+            request.add_header("content-type", "application/json")
+        if self._api_token:
+            request.add_header("authorization", f"Bearer {self._api_token}")
+        for key, value in self._headers.items():
+            request.add_header(key, value)
+        try:
+            with self._opener(request) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            raise _http_error(error, "Registry request failed") from error
+        if not isinstance(response_payload, dict):
+            raise RegistryClientError("Registry response was not a JSON object.", 502)
+        return response_payload
+
     def _tuf_metadata_path(
         self,
         repository_id: str,

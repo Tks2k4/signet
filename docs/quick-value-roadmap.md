@@ -44,7 +44,7 @@ Today the project also provides:
 - graph exploration and Fuseki query shortcuts
 - authenticated read-only signed-webhook inspection (`GET /v1/webhook-subscriptions`, `/v1/webhook-subscriptions/{subscription_id}`, `/v1/webhook-subscriptions/{subscription_id}/deliveries`) exposed through TS/Python SDK (`listWebhookSubscriptions`/`list_webhook_subscriptions`, `getWebhookSubscription`/`get_webhook_subscription`, `listWebhookDeliveries`/`list_webhook_deliveries`), CLI `registry-operator webhooks list|get|deliveries --api-token <token>`, and the read-only authenticated webapp page `/webhooks` (GET-only pagination, no signing secret returned, missing subscriptions fail with `WEBHOOK_SUBSCRIPTION_NOT_FOUND`, no MCP webhook tools or mutation/replay commands exposed; anonymous visitors get a sign-in notice with no API call)
 - read-only time-aware navigation and planning inspection (temporal `valid_at`/`transaction_as_of` filters over commits/refs/tags/workspaces, commit/ref/tag/workspace details, manifest/retention-root/GC-job lists, retention-root reachability analysis, and GC plan preview) exposed via API `GET /v1/time-aware/*`, TS/Python SDK time-aware read methods, MCP `registry.list_commits`/`get_commit`/`list_refs`/`get_ref`/`list_tags`/`get_tag`/`list_workspaces`/`get_workspace`/`list_artifact_manifests`/`list_retention_roots`/`analyze_retention_root`/`preview_gc_plan`/`list_gc_jobs`, CLI `registry-operator time-aware ...`, and the anonymous read-only webapp pages `/time-aware` (commits/refs/tags/workspaces lists and exact details) and `/retention` (manifests, retention roots, root reachability analysis, GC plan preview, and GC job summaries) (GET-only; local temporal/identifier validation with 400 and no API call on invalid input; fail-soft sections); missing entities fail explicitly, MCP mirrors the API `TIME_AWARE_*` graph/CAS configuration, and no create/execute/delete/draft writes are exposed
-- bounded read-only graph subgraph inspection (`GET /v1/graph/subgraph` with `root_urn` and optional depth 1..5 default 3) shared by API, MCP (`registry.get_graph_subgraph`), TS/Python SDK (`getGraphSubgraph`/`get_graph_subgraph`), and CLI (`registry-operator graph subgraph`); deterministic sorted nodes/edges, operator-only webhook configuration/delivery and usage-feedback entities excluded, missing or operator-only roots fail with `GRAPH_ROOT_NOT_FOUND`, and no writes are exposed
+- bounded read-only graph subgraph inspection (`GET /v1/graph/subgraph` with `root_urn` and optional depth 1..5 default 3) shared by API, MCP (`registry.get_graph_subgraph`), TS/Python SDK (`getGraphSubgraph`/`get_graph_subgraph`), and CLI (`registry-operator graph subgraph`); deterministic sorted nodes/edges, operator-only webhook configuration/delivery, usage-feedback, and TUF client-state custody entities excluded, missing or operator-only roots fail with `GRAPH_ROOT_NOT_FOUND`, and no writes are exposed
 
 Human value:
 - operators can inspect and manage registry metadata without only using curl or raw Fuseki
@@ -346,15 +346,21 @@ client state persistence (SDK `createTufClientState`/`parseTufClientState`/
 `serializeTufClientState`/`tufClientStatePreviousInputs` and Python
 equivalents, plus optional `--state <file>` on `tuf sync-metadata`/
 `fetch-target`/`fetch-targets`; caller-managed local state, structural
-validation only, atomic write only on success), and offline client-state
+validation only, atomic write only on success), offline client-state
 re-authentication against a pinned root (SDK `verifyTufClientState`/
-`verify_tuf_client_state`, CLI `verify tuf-client-state`). TUF writes remain
-API-only. Raw reads re-hash exact bytes locally and fail closed without a
-matching `Content-Digest`. Existing `PUBLIC_KEY` and publication verification
-semantics are unchanged. Remote authenticated client state custody,
-a complete install/update client protocol, online timestamp scheduling,
-automatic/unattended pruning or deletion, crash-atomic multi-file prune
-transactions, and full updater interoperability remain follow-up work.
+`verify_tuf_client_state`, CLI `verify tuf-client-state`), and authenticated
+owner-scoped client-state custody (`GET|PUT|DELETE /v1/tuf-client-state/{repositoryId}`
+plus SDK `getTufClientState`/`putTufClientState`/`deleteTufClientState` and
+Python equivalents; revisioned CAS-backed pointer storage, 1 MiB canonical /
+2 MiB raw-body cap, clear tombstones; not a cryptographic authenticator, and
+snapshot bytes live in the shared public-by-digest CAS so custody is not a
+secret store). TUF repository-metadata writes remain API-only. Raw
+reads re-hash exact bytes locally and fail closed without a matching
+`Content-Digest`. Existing `PUBLIC_KEY` and publication verification semantics
+are unchanged. A complete install/update client protocol, CLI remote-state
+integration, online timestamp scheduling, automatic/unattended pruning or
+deletion, crash-atomic multi-file prune transactions, and full updater
+interoperability remain follow-up work.
 See `docs/tuf-metadata.md`.
 
 ## Opt-in automatic recertification jobs (delivered)

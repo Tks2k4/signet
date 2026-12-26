@@ -1089,6 +1089,112 @@ def test_tuf_read_surface_and_local_digest_verification():
         assert request.get_header("Cf-access-client-id") == "cf-id"
 
 
+def test_tuf_client_state_custody_client_methods():
+    base = "https://registry.test"
+    state = {
+        "state_version": 1,
+        "repository_id": "signet",
+        "root_sha256": "b" * 64,
+        "root_version": 1,
+        "consistent_snapshot": True,
+        "targets": {},
+    }
+    record = {
+        "repository_id": "signet",
+        "revision": 2,
+        "state_sha256": "c" * 64,
+        "length": 123,
+        "state": state,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-01T00:01:00.000Z",
+    }
+    opened: list[tuple[str, str, dict[str, str], dict[str, Any] | None]] = []
+    responses = [
+        record,
+        {**record, "created": True},
+        {
+            "repository_id": "signet",
+            "cleared": True,
+            "revision": 3,
+            "cleared_at": "2026-01-01T00:02:00.000Z",
+        },
+    ]
+
+    def opener(request):
+        body = None if request.data is None else json.loads(request.data.decode("utf-8"))
+        headers = {key.lower(): value for key, value in request.header_items()}
+        opened.append((request.get_method(), request.full_url, headers, body))
+        return FakeResponse(responses[len(opened) - 1])
+
+    client = RegistryClient(
+        base,
+        api_token="agk_custody",
+        headers={"CF-Access-Client-Id": "cf-id"},
+        opener=opener,
+    )
+    assert client.get_tuf_client_state("signet") == record
+    assert client.put_tuf_client_state("signet", state, expected_revision=2) == {
+        **record,
+        "created": True,
+    }
+    assert client.delete_tuf_client_state("signet", expected_revision=3) == {
+        "repository_id": "signet",
+        "cleared": True,
+        "revision": 3,
+        "cleared_at": "2026-01-01T00:02:00.000Z",
+    }
+    assert [(method, url, body) for method, url, _, body in opened] == [
+        ("GET", f"{base}/v1/tuf-client-state/signet", None),
+        ("PUT", f"{base}/v1/tuf-client-state/signet", {"state": state, "expected_revision": 2}),
+        ("DELETE", f"{base}/v1/tuf-client-state/signet?expected_revision=3", None),
+    ]
+    for _, _, headers, _ in opened:
+        assert headers.get("authorization") == "Bearer agk_custody"
+        assert headers.get("cf-access-client-id") == "cf-id"
+        assert headers.get("accept") == "application/json"
+
+    with pytest.raises(RegistryClientError) as invalid_put:
+        client.put_tuf_client_state("signet", state, expected_revision=0)
+    assert invalid_put.value.status == 400
+    with pytest.raises(RegistryClientError) as invalid_delete:
+        client.delete_tuf_client_state("signet", expected_revision=0)
+    assert invalid_delete.value.status == 400
+    with pytest.raises(RegistryClientError) as too_large_put:
+        client.put_tuf_client_state("signet", state, expected_revision=2_147_483_648)
+    assert too_large_put.value.status == 400
+    with pytest.raises(RegistryClientError) as too_large_delete:
+        client.delete_tuf_client_state("signet", expected_revision=2_147_483_648)
+    assert too_large_delete.value.status == 400
+    with pytest.raises(RegistryClientError) as invalid_state:
+        client.put_tuf_client_state("signet", ["not", "an", "object"])  # type: ignore[arg-type]
+    assert invalid_state.value.status == 400
+    assert len(opened) == 3
+
+    def conflict(request):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            409,
+            "Conflict",
+            {},
+            io.BytesIO(
+                json.dumps(
+                    {
+                        "error": {
+                            "code": "TUF_CLIENT_STATE_CONFLICT",
+                            "message": "Revision conflict.",
+                        }
+                    }
+                ).encode()
+            ),
+        )
+
+    conflict_client = RegistryClient(base, api_token="agk_custody", opener=conflict)
+    with pytest.raises(RegistryClientError) as conflict_exc:
+        conflict_client.put_tuf_client_state("signet", state, expected_revision=1)
+    assert conflict_exc.value.status == 409
+    assert conflict_exc.value.code == "TUF_CLIENT_STATE_CONFLICT"
+
+
 def test_tuf_reads_fail_closed_on_digest_or_input_errors():
     base = "https://registry.test"
     metadata_text = '{"signed": {"_type": "root", "version": 1}, "signatures": []}'

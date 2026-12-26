@@ -245,6 +245,7 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
     registryCas: registryCore.cas,
     registryCore: registryCore.service,
     tuf: registryCore.tuf,
+    tufClientState: registryCore.tufClientState,
     timeAwareCas,
     timeAwareCore: timeAwareCore.service,
     agentRegistry,

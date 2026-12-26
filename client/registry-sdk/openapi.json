@@ -153,11 +153,12 @@
                         "ontologies:write",
                         "policies:write",
                         "webhooks:write",
-                        "usage-feedback:write"
+                        "usage-feedback:write",
+                        "revalidation:write"
                       ]
                     },
                     "minItems": 1,
-                    "maxItems": 15
+                    "maxItems": 16
                   },
                   "ttl_days": {
                     "type": "integer",
@@ -46104,6 +46105,14 @@
                     "minimum": 0,
                     "exclusiveMinimum": true,
                     "maximum": 200
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "revalidate",
+                      "recertify"
+                    ],
+                    "default": "revalidate"
                   }
                 },
                 "required": [

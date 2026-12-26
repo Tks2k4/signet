@@ -392,6 +392,7 @@ export function buildApp(deps: AppDependencies) {
   registerRevalidationRoutes(app, {
     revalidation: deps.revalidation,
     audit: deps.audit,
+    env: deps.env,
   });
   registerGraphRoutes(app, {
     readGraphSubgraph: deps.readGraphSubgraph,

@@ -70,7 +70,7 @@ export interface paths {
                     "application/json": {
                         owner_label: string;
                         namespace_id?: string;
-                        scopes?: ("read" | "write" | "lifecycle" | "skills:write" | "agents:write" | "advisories:write" | "attestations:write" | "public-keys:write" | "tuf:write" | "transparency-logs:write" | "time-aware:write" | "ontologies:write" | "policies:write" | "webhooks:write" | "usage-feedback:write")[];
+                        scopes?: ("read" | "write" | "lifecycle" | "skills:write" | "agents:write" | "advisories:write" | "attestations:write" | "public-keys:write" | "tuf:write" | "transparency-logs:write" | "time-aware:write" | "ontologies:write" | "policies:write" | "webhooks:write" | "usage-feedback:write" | "revalidation:write")[];
                         ttl_days?: number;
                     };
                 };
@@ -19025,6 +19025,11 @@ export interface paths {
                          */
                         entity_type?: "skill" | "agent" | "all";
                         limit?: number;
+                        /**
+                         * @default revalidate
+                         * @enum {string}
+                         */
+                        mode?: "revalidate" | "recertify";
                     };
                 };
             };

@@ -16,6 +16,7 @@ export const REGISTRY_WRITE_SCOPES = [
   'policies:write',
   'webhooks:write',
   'usage-feedback:write',
+  'revalidation:write',
 ] as const;
 
 export type RegistryWriteScope = (typeof REGISTRY_WRITE_SCOPES)[number];
@@ -46,6 +47,9 @@ const PATH_SCOPE_PREFIXES: ReadonlyArray<[prefix: string, scope: RegistryWriteSc
   // Consumer reliability feedback is advisory evidence, not publication or
   // attestation authority; it gets its own scope.
   ['/v1/usage-feedback', 'usage-feedback:write'],
+  // Revalidation/recertification jobs can renew certifications in recertify
+  // mode, so job creation and execution get their own scope.
+  ['/v1/revalidation-jobs', 'revalidation:write'],
   // Semantic compilation feeds skill drafts; it is a skill-surface write.
   ['/v1/compile', 'skills:write'],
 ];

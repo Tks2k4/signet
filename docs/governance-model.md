@@ -531,7 +531,18 @@ certification-expiry tracking) derived from `certified_at` /
 `revalidated_at` / `published_at` / `validated_at`; the recertification
 queue surfaces due/approaching versions; recorded revalidation and
 recertification operations (validation-first, non-destructive until they
-pass) run on demand, from bounded jobs, and from a chart CronJob; and the
+pass) run on demand, from bounded jobs, and from a chart CronJob. Revalidation
+jobs default to `mode: revalidate` (fresh validation evidence only);
+`mode: recertify` opts into automatic certification renewal through the same
+validation, human-review, and publication trust gates, records failed
+validation without renewal, and records `execution_mode` plus execution
+evidence. Candidate selection is namespace-authorized and mode-eligible before
+the job limit (so non-certified rows cannot starve certified candidates); API
+execution derives the lifecycle actor from the authenticated principal, and a
+durable revisioned claim prevents concurrent double execution (the chart
+CronJob and Cloudflare scheduled runner mirror the mode via
+`revalidation.mode: recertify` / `REVALIDATION_MODE`; job writes require the
+`revalidation:write` scope). The
 webapp drives the whole path from the queue page and version cards. Queue and
 job records are also inspectable read-only via API
 (`/v1/recertification/queue`, `/v1/revalidation-jobs`), MCP

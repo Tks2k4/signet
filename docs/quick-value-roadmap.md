@@ -355,6 +355,28 @@ automatic/unattended pruning or deletion, crash-atomic multi-file prune
 transactions, and full updater interoperability remain follow-up work.
 See `docs/tuf-metadata.md`.
 
+## Opt-in automatic recertification jobs (delivered)
+
+Revalidation jobs now accept `mode: "recertify"` (default `"revalidate"`):
+pending/due certified skill and agent versions on the recertification queue can
+be renewed automatically by a bounded job or the chart CronJob
+(`revalidation.mode: recertify`) through the same validation-first flow,
+human-review gate, publication trust gates, and audit/evidence trail as manual
+recertification (or the Cloudflare scheduled runner with
+`REVALIDATION_MODE=recertify`). Validation failures are recorded without
+renewal; non-certified queue rows are excluded before the job limit (so they
+cannot starve certified candidates and remain handled by revalidate mode);
+successful renewal refreshes certification timestamps and clears a prior
+certification expiry because the job supplies no new deadline. Candidate
+selection respects namespace authority before the limit, API execution derives
+the lifecycle actor from the authenticated principal rather than the request
+author, and a durable `planned -> running` claim (revisioned CAS, with an
+atomic legacy claim node) prevents concurrent execute calls from double
+renewing. Job idempotency includes mode and creator, completed jobs record
+`execution_mode` and execution evidence, and `/v1/revalidation-jobs` writes
+require the `revalidation:write` scope. Automatic ontology-change-driven
+recertification triggers remain deferred.
+
 ## Exact ontology-version certification gate (delivered)
 
 Immutable policy packages may now set `required_ontology_version` to pin
@@ -363,9 +385,10 @@ validate the publication. The gate is certify-only in hints, rejects a
 different certification-time ontology rebind, and records package URN plus
 package and semantic digests in certification evidence. Existing policies and
 ontology rebinding behavior remain unchanged when the field is absent.
-Automatic recertification remains follow-up work; immutable supersession
-lineage, operator-approved currency declarations, and advisory drift analysis
-are delivered separately below.
+Automatic ontology-change-driven recertification remains follow-up work
+(opt-in scheduled recertification jobs are delivered separately above);
+immutable supersession lineage, operator-approved currency declarations, and
+advisory drift analysis are delivered separately below.
 
 ## Immutable ontology supersession lineage (delivered)
 
@@ -404,7 +427,8 @@ The endpoint writes nothing, scores nothing, and changes no validation,
 certification, trust, or publication behavior. The read-only MCP tool
 `registry.get_ontology_drift` and the typed SDK methods (`getOntologyDrift` in
 TypeScript, `get_ontology_drift` in Python) expose the same advisory
-comparison. Automatic recertification remains deferred.
+comparison. Automatic ontology-change-driven recertification remains deferred
+(opt-in scheduled recertification jobs are delivered separately).
 
 ## Advisory ontology recertification impact (delivered)
 
@@ -469,8 +493,9 @@ and `expiring_within_days` filters (validated locally, forwarded to the API,
 no writes). The authenticated MCP tool `registry.get_attention` exposes the
 same read-only fail-soft inbox and filters through the shared registry-core
 aggregation (no writes, gates, or automatic recertification/certification/
-validation). Automatic recertification and corpus-wide latest-report inference
-remain deferred.
+validation). Automatic ontology-change-driven recertification remains deferred
+(opt-in scheduled recertification jobs are delivered separately), and
+corpus-wide latest-report inference remains deferred.
 
 ## Advisory published validation-report impact (delivered)
 

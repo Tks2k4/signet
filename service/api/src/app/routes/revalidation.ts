@@ -6,6 +6,15 @@ import { z } from 'zod';
 import type { AuditPublisher } from '../../application/ports/audit-publisher.js';
 import type { RevalidationUseCase } from '../../application/usecases/revalidation.js';
 import { ApiError } from '../../domain/errors/api-error.js';
+import type { Principal } from '../../domain/principal/principal.js';
+import {
+  GLOBAL_NAMESPACE,
+  isPlatformNamespaceAdmin,
+  normalizeNamespaceIds,
+  writerNamespacesFor,
+} from '../../domain/principal/namespaces.js';
+import type { Env } from '../../infrastructure/config/env.js';
+import type { RegistryRevalidationJobAuthority } from '../../../../registry/application/ports/registry-service.js';
 import { RegistryCoreError } from '../../../../registry/application/errors/registry-core-error.js';
 import {
   CreateRevalidationJobInputSchema,
@@ -124,7 +133,7 @@ const getRevalidationJobRoute = createRoute({
 
 export function registerRevalidationRoutes(
   app: OpenAPIHono<AppEnv>,
-  deps: { revalidation: RevalidationUseCase; audit: AuditPublisher },
+  deps: { revalidation: RevalidationUseCase; audit: AuditPublisher; env: Env },
 ) {
   app.openapi(getRecertificationQueueRoute, async (c) => {
     const parsed = RecertificationQueueQuerySchema.safeParse(c.req.query());
@@ -211,8 +220,10 @@ export function registerRevalidationRoutes(
       const created = await deps.revalidation.createJob({
         job_id: parsed.data.job_id,
         author: parsed.data.author,
+        ...(principal ? { created_by: principalActor(principal) } : {}),
         scope: parsed.data.scope,
         entity_type: parsed.data.entity_type,
+        mode: parsed.data.mode,
         ...(parsed.data.limit !== undefined ? { limit: parsed.data.limit } : {}),
       });
       if (principal) {
@@ -275,7 +286,11 @@ export function registerRevalidationRoutes(
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid revalidation job execute payload.' } }, 400);
     }
     try {
-      const job = await deps.revalidation.executeJob({ job_id: jobId, author: parsed.data.author });
+      const job = await deps.revalidation.executeJob({
+        job_id: jobId,
+        author: parsed.data.author,
+        ...(principal ? { authority: revalidationJobAuthorityFor(principal, deps.env) } : {}),
+      });
       if (principal) {
         await auditApiWrite({
           audit: deps.audit,
@@ -325,6 +340,35 @@ export function registerRevalidationRoutes(
   });
 }
 
+function principalActor(principal: Principal): string {
+  if (principal.type === 'api_key') return `api_key:${principal.id}`;
+  if (principal.type === 'okta_user' || principal.type === 'access_user') {
+    return principal.email ?? principal.displayName ?? principal.id;
+  }
+  return principal.id;
+}
+
+function revalidationJobAuthorityFor(
+  principal: Principal,
+  env: Env,
+): RegistryRevalidationJobAuthority {
+  const actor = principalActor(principal);
+  if (!env.REGISTRY_NAMESPACE_ENFORCEMENT) {
+    return { actor, namespace_enforcement: false, allowed_namespaces: [] };
+  }
+  const configured = normalizeNamespaceIds([
+    GLOBAL_NAMESPACE,
+    ...(env.REGISTRY_NAMESPACES ?? GLOBAL_NAMESPACE).split(',').map((entry) => entry.trim()),
+  ]);
+  const allowedNamespaces = isPlatformNamespaceAdmin(principal)
+    ? configured
+    : (() => {
+        const grants = writerNamespacesFor(principal);
+        return configured.filter((namespace) => grants.includes(namespace));
+      })();
+  return { actor, namespace_enforcement: true, allowed_namespaces: allowedNamespaces };
+}
+
 function toRevalidationApiError(err: unknown): ApiError {
   if (err instanceof RegistryCoreError) {
     switch (err.code) {
@@ -333,6 +377,8 @@ function toRevalidationApiError(err: unknown): ApiError {
       case 'REVALIDATION_JOB_CREATE_CONFLICT':
       case 'REVALIDATION_JOB_EXECUTE_CONFLICT':
         return new ApiError(err.code, 409, err.message);
+      case 'REVALIDATION_JOB_MODE_INVALID':
+        return new ApiError(err.code, 400, err.message);
       default:
         return new ApiError(err.code, 500, err.message);
     }

@@ -1,19 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { buildAppDependencies } from '../../src/app/dependencies.js';
 import { buildApp } from '../../src/app/server.js';
 import { loadEnv } from '../../src/infrastructure/config/env.js';
 import {
   agentVersionUrn,
+  revalidationJobUrn,
   skillVersionUrn,
 } from '../../../registry/domain/signet/db/graph/freeform/registry/urn.js';
 
-async function buildTestApp() {
+async function buildTestApp(overrides: NodeJS.ProcessEnv = {}) {
   const env = loadEnv({
     NODE_ENV: 'test',
     LOG_LEVEL: 'silent',
     DATABASE_URL: ':memory:',
     REGISTRY_GRAPH_BACKEND: 'memory',
+    ...overrides,
   });
   const deps = buildAppDependencies(env);
   await deps.ready();
@@ -59,7 +61,7 @@ async function seedPublishedSkill(app: TestApp, token: string, skillKey: string,
   }
 }
 
-async function seedPublishedAgent(app: TestApp, token: string, agentKey: string) {
+async function seedPublishedAgent(app: TestApp, token: string, agentKey: string, actions: string[] = []) {
   // Initial agent registration auto-publishes v1.
   const create = await app.request('/v1/agents', {
     method: 'POST',
@@ -71,6 +73,16 @@ async function seedPublishedAgent(app: TestApp, token: string, agentKey: string)
     }),
   });
   expect(create.status).toBe(201);
+  for (const action of actions) {
+    const res = await app.request(`/v1/agents/${encodeURIComponent(agentKey)}/versions/1/${action}`, {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ author: 'seed' }),
+    });
+    if (res.status !== 200) {
+      throw new Error(`${action} on ${agentKey}: ${res.status} ${await res.text()}`);
+    }
+  }
 }
 
 async function patchVersionNode(
@@ -221,6 +233,7 @@ describe('recertification queue and revalidation', () => {
     expect(created.created).toBe(true);
     expect(created.revalidation_job.properties['status']).toBe('planned');
     expect(created.revalidation_job.properties['scope']).toBe('due');
+    expect(created.revalidation_job.properties['mode']).toBe('revalidate');
 
     const again = await app.request('/v1/revalidation-jobs', {
       method: 'POST',
@@ -253,6 +266,7 @@ describe('recertification queue and revalidation', () => {
     expect(props['passed_count']).toBe(1);
     expect(props['failed_count']).toBe(0);
     expect(props['skipped_count']).toBe(0);
+    expect(props['execution_mode']).toBe('revalidate');
     expect(String(props['results_sha256'])).toMatch(/^[0-9a-f]{64}$/);
 
     const replay = await app.request('/v1/revalidation-jobs/job-1/execute', {
@@ -271,6 +285,375 @@ describe('recertification queue and revalidation', () => {
 
     const after = await queueOf(app);
     expect(after.total).toBe(0);
+  });
+
+  it('recertify job mode renews certified skill and agent versions through the same gates', async () => {
+    const { app, token, deps } = await buildTestApp();
+    await seedPublishedSkill(app, token, 'skill:recert-target', ['validate', 'publish', 'certify']);
+    await seedPublishedAgent(app, token, 'cursor:recert-agent', ['certify']);
+    const skillUrn = skillVersionUrn('skill:recert-target', 1);
+    const agentUrn = agentVersionUrn('cursor:recert-agent', 1);
+    await patchVersionNode(deps, skillUrn, (properties) => ageVerification(properties, 400));
+    await patchVersionNode(deps, agentUrn, (properties) => ageVerification(properties, 400));
+    const skillBefore = await deps.graph.getNode(skillUrn);
+    const agentBefore = await deps.graph.getNode(agentUrn);
+    expect((await queueOf(app)).total).toBe(2);
+
+    const create = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        job_id: 'job-recertify',
+        author: 'operator',
+        mode: 'recertify',
+      }),
+    });
+    expect(create.status).toBe(201);
+    const created = (await create.json()) as {
+      created: boolean;
+      revalidation_job: { properties: Record<string, unknown> };
+    };
+    expect(created.created).toBe(true);
+    expect(created.revalidation_job.properties['mode']).toBe('recertify');
+
+    const again = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ job_id: 'job-recertify', author: 'operator', mode: 'recertify' }),
+    });
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { created: boolean }).created).toBe(false);
+
+    const conflictingMode = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ job_id: 'job-recertify', author: 'operator', mode: 'revalidate' }),
+    });
+    expect(conflictingMode.status).toBe(409);
+    expect(
+      ((await conflictingMode.json()) as { error: { code: string } }).error.code,
+    ).toBe('REVALIDATION_JOB_CREATE_CONFLICT');
+
+    const execute = await app.request('/v1/revalidation-jobs/job-recertify/execute', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ author: 'operator' }),
+    });
+    expect(execute.status).toBe(200);
+    const executed = (await execute.json()) as { revalidation_job: { properties: Record<string, unknown> } };
+    const props = executed.revalidation_job.properties;
+    expect(props).toMatchObject({
+      status: 'completed',
+      mode: 'recertify',
+      execution_mode: 'recertify',
+      candidate_count: 2,
+      passed_count: 2,
+      failed_count: 0,
+      skipped_count: 0,
+    });
+    expect(String(props['results_sha256'])).toMatch(/^[0-9a-f]{64}$/);
+
+    const skillAfter = await deps.graph.getNode(skillUrn);
+    const agentAfter = await deps.graph.getNode(agentUrn);
+    expect(skillAfter?.properties['lifecycle_status']).toBe('certified');
+    expect(agentAfter?.properties['lifecycle_status']).toBe('certified');
+    expect(skillAfter?.properties['revalidation_status']).toBe('passed');
+    expect(agentAfter?.properties['revalidation_status']).toBe('passed');
+    expect(skillAfter?.properties['certified_at']).not.toBe(skillBefore?.properties['certified_at']);
+    expect(agentAfter?.properties['certified_at']).not.toBe(agentBefore?.properties['certified_at']);
+    expect((await queueOf(app)).total).toBe(0);
+  });
+
+  it('recertify job mode records validation failure without renewing and selects eligible candidates before limit', async () => {
+    const { app, token, deps } = await buildTestApp();
+    // Older non-certified row sorts ahead of the certified row; the job limit
+    // must apply after recertify eligibility filtering so it cannot starve it.
+    await seedPublishedSkill(app, token, 'skill:recert-unpublished');
+    await patchVersionNode(deps, skillVersionUrn('skill:recert-unpublished', 1), (properties) =>
+      ageVerification(properties, 500),
+    );
+    await seedPublishedSkill(app, token, 'skill:recert-fail', ['validate', 'publish', 'certify']);
+    await patchVersionNode(deps, skillVersionUrn('skill:recert-fail', 1), (properties) => {
+      const aged = ageVerification(properties, 400);
+      const { source_path: _dropped, ...rest } = aged;
+      return rest;
+    });
+    const certifiedBefore = (await deps.graph.getNode(skillVersionUrn('skill:recert-fail', 1)))
+      ?.properties['certified_at'];
+
+    const create = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        job_id: 'job-recertify-fail',
+        author: 'operator',
+        entity_type: 'skill',
+        limit: 1,
+        mode: 'recertify',
+      }),
+    });
+    expect(create.status).toBe(201);
+    const execute = await app.request('/v1/revalidation-jobs/job-recertify-fail/execute', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ author: 'operator' }),
+    });
+    expect(execute.status).toBe(200);
+    const props = (
+      (await execute.json()) as { revalidation_job: { properties: Record<string, unknown> } }
+    ).revalidation_job.properties;
+    expect(props).toMatchObject({
+      status: 'completed',
+      execution_mode: 'recertify',
+      candidate_count: 1,
+      passed_count: 0,
+      failed_count: 1,
+      skipped_count: 0,
+    });
+
+    const failed = await deps.graph.getNode(skillVersionUrn('skill:recert-fail', 1));
+    expect(failed?.properties['lifecycle_status']).toBe('certified');
+    expect(failed?.properties['revalidation_status']).toBe('failed');
+    expect(failed?.properties['revalidation_failures']).toContain('missing_source_path_evidence');
+    expect(failed?.properties['certified_at']).toBe(certifiedBefore);
+
+    const skipped = await deps.graph.getNode(skillVersionUrn('skill:recert-unpublished', 1));
+    expect(skipped?.properties['lifecycle_status']).toBe('published');
+    expect(skipped?.properties['revalidated_at']).toBeUndefined();
+  });
+
+  it('claims a planned job atomically so concurrent executes cannot double-recertify', async () => {
+    const { app, token, deps } = await buildTestApp();
+    await seedPublishedSkill(app, token, 'skill:concurrent-recert', ['validate', 'publish', 'certify']);
+    await patchVersionNode(deps, skillVersionUrn('skill:concurrent-recert', 1), (properties) =>
+      ageVerification(properties, 400),
+    );
+    const create = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        job_id: 'job-concurrent',
+        author: 'operator',
+        mode: 'recertify',
+      }),
+    });
+    expect(create.status).toBe(201);
+
+    const original = deps.registryCore.recertifySkillVersion.bind(deps.registryCore);
+    let calls = 0;
+    const spy = vi.spyOn(deps.registryCore, 'recertifySkillVersion').mockImplementation(async (input) => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return await original(input);
+    });
+    try {
+      const responses = await Promise.all([
+        app.request('/v1/revalidation-jobs/job-concurrent/execute', {
+          method: 'POST',
+          headers: authHeaders(token),
+          body: JSON.stringify({ author: 'operator' }),
+        }),
+        app.request('/v1/revalidation-jobs/job-concurrent/execute', {
+          method: 'POST',
+          headers: authHeaders(token),
+          body: JSON.stringify({ author: 'operator' }),
+        }),
+      ]);
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+      const conflict = responses.find((response) => response.status === 409)!;
+      await expect(conflict.json()).resolves.toMatchObject({
+        error: { code: 'REVALIDATION_JOB_EXECUTE_CONFLICT' },
+      });
+      expect(calls).toBe(1);
+      const job = await app.request('/v1/revalidation-jobs/job-concurrent');
+      const jobBody = (await job.json()) as { revalidation_job: { properties: Record<string, unknown> } };
+      expect(jobBody.revalidation_job.properties).toMatchObject({
+        status: 'completed',
+        execution_mode: 'recertify',
+        passed_count: 1,
+      });
+      const tasks = await deps.graph.listNodesByType('TASK');
+      expect(
+        tasks.filter(
+          (task) =>
+            task.properties['operation'] === 'recertify' &&
+            task.properties['skill_key'] === 'skill:concurrent-recert',
+        ),
+      ).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('enforces namespace authority and derives the recertification actor from the principal', async () => {
+    const { app, deps } = await buildTestApp({
+      REGISTRY_NAMESPACE_ENFORCEMENT: 'true',
+      REGISTRY_NAMESPACES: 'global,team-red,team-blue',
+    });
+    const { token: blueWriter, principal: bluePrincipal } = await deps.apiKeys.create({
+      owner_label: 'blue-writer',
+      namespace_id: 'team-blue',
+      scopes: ['read', 'write', 'lifecycle'],
+    });
+    await seedPublishedSkill(app, blueWriter, 'skill:blue-recert', ['validate', 'publish', 'certify']);
+    await patchVersionNode(deps, skillVersionUrn('skill:blue-recert', 1), (properties) =>
+      ageVerification(properties, 400),
+    );
+    const before = (await deps.graph.getNode(skillVersionUrn('skill:blue-recert', 1)))
+      ?.properties['certified_at'];
+
+    const { token: redKey } = await deps.apiKeys.create({
+      owner_label: 'red-revalidation',
+      namespace_id: 'team-red',
+      scopes: ['revalidation:write'],
+    });
+    const createRed = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(redKey),
+      body: JSON.stringify({
+        job_id: 'job-ns-red',
+        author: 'spoofed-operator',
+        mode: 'recertify',
+      }),
+    });
+    expect(createRed.status).toBe(201);
+    const executeRed = await app.request('/v1/revalidation-jobs/job-ns-red/execute', {
+      method: 'POST',
+      headers: authHeaders(redKey),
+      body: JSON.stringify({ author: 'spoofed-operator' }),
+    });
+    expect(executeRed.status).toBe(200);
+    const redProps = (
+      (await executeRed.json()) as { revalidation_job: { properties: Record<string, unknown> } }
+    ).revalidation_job.properties;
+    expect(redProps).toMatchObject({
+      status: 'completed',
+      execution_mode: 'recertify',
+      candidate_count: 0,
+      passed_count: 0,
+    });
+    expect((await deps.graph.getNode(skillVersionUrn('skill:blue-recert', 1)))?.properties['certified_at']).toBe(
+      before,
+    );
+
+    const createBlue = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(blueWriter),
+      body: JSON.stringify({
+        job_id: 'job-ns-blue',
+        author: 'spoofed-operator',
+        mode: 'recertify',
+      }),
+    });
+    expect(createBlue.status).toBe(201);
+    const executeBlue = await app.request('/v1/revalidation-jobs/job-ns-blue/execute', {
+      method: 'POST',
+      headers: authHeaders(blueWriter),
+      body: JSON.stringify({ author: 'spoofed-operator' }),
+    });
+    expect(executeBlue.status).toBe(200);
+    const blueProps = (
+      (await executeBlue.json()) as { revalidation_job: { properties: Record<string, unknown> } }
+    ).revalidation_job.properties;
+    const expectedActor = `api_key:${bluePrincipal.id}`;
+    expect(blueProps).toMatchObject({
+      status: 'completed',
+      execution_mode: 'recertify',
+      candidate_count: 1,
+      passed_count: 1,
+      executed_by: expectedActor,
+      created_by: expectedActor,
+    });
+    const after = await deps.graph.getNode(skillVersionUrn('skill:blue-recert', 1));
+    expect(after?.properties['certified_at']).not.toBe(before);
+    expect(after?.properties['certified_by']).toBe(expectedActor);
+    expect(after?.properties['certified_by']).not.toBe('spoofed-operator');
+  });
+
+  it('executes legacy planned jobs without a revision counter through an atomic claim', async () => {
+    const { app, token, deps } = await buildTestApp();
+    await deps.graph.upsertNode({
+      urn: revalidationJobUrn('legacy-job'),
+      entity_type: 'REVALIDATION_JOB',
+      properties: {
+        job_id: 'legacy-job',
+        author: 'operator',
+        status: 'planned',
+        scope: 'due',
+        entity_type: 'all',
+        limit: 25,
+        created_at: new Date().toISOString(),
+      },
+    });
+    const execute = await app.request('/v1/revalidation-jobs/legacy-job/execute', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ author: 'operator' }),
+    });
+    expect(execute.status).toBe(200);
+    const props = (
+      (await execute.json()) as { revalidation_job: { properties: Record<string, unknown> } }
+    ).revalidation_job.properties;
+    expect(props).toMatchObject({
+      status: 'completed',
+      execution_mode: 'revalidate',
+      candidate_count: 0,
+    });
+  });
+
+  it('requires revalidation:write (or legacy full access) for job writes and validates mode', async () => {
+    const { app, deps } = await buildTestApp();
+    const { token: skillsOnly } = await deps.apiKeys.create({
+      owner_label: 'skills-only',
+      scopes: ['skills:write'],
+    });
+    const denied = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(skillsOnly),
+      body: JSON.stringify({ job_id: 'job-denied', author: 'operator' }),
+    });
+    expect(denied.status).toBe(403);
+    await expect(denied.json()).resolves.toMatchObject({
+      error: { code: 'INSUFFICIENT_SCOPE' },
+    });
+
+    const { token: revalidationKey } = await deps.apiKeys.create({
+      owner_label: 'revalidation-writer',
+      scopes: ['revalidation:write'],
+    });
+    const invalidMode = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(revalidationKey),
+      body: JSON.stringify({ job_id: 'job-bad-mode', author: 'operator', mode: 'bad' }),
+    });
+    expect(invalidMode.status).toBe(400);
+    await expect(invalidMode.json()).resolves.toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
+
+    const allowed = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(revalidationKey),
+      body: JSON.stringify({ job_id: 'job-scoped', author: 'operator', mode: 'recertify' }),
+    });
+    expect(allowed.status).toBe(201);
+    const executed = await app.request('/v1/revalidation-jobs/job-scoped/execute', {
+      method: 'POST',
+      headers: authHeaders(revalidationKey),
+      body: JSON.stringify({ author: 'operator' }),
+    });
+    expect(executed.status).toBe(200);
+
+    const { token: legacy } = await deps.apiKeys.create({
+      owner_label: 'legacy-lifecycle',
+      scopes: ['lifecycle'],
+    });
+    const legacyAllowed = await app.request('/v1/revalidation-jobs', {
+      method: 'POST',
+      headers: authHeaders(legacy),
+      body: JSON.stringify({ job_id: 'job-legacy', author: 'operator' }),
+    });
+    expect(legacyAllowed.status).toBe(201);
   });
 
   it('excludes drafts and revoked versions; revalidate rejects drafts with a conflict', async () => {

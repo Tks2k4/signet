@@ -51,7 +51,12 @@ The `revalidation` and `webhookDelivery` CronJobs are the exceptions: they
 read operator credentials from **separate in-namespace Secrets** named by
 their `apiKeySecretRef` values (keys `revalidation-api-key` /
 `webhook-api-key`), not the release secret. Mint their keys with
-`npm run create-api-key`; the webhook drain key must carry `webhooks:write`.
+`npm run create-api-key`; the revalidation key must carry
+`revalidation:write` (legacy `write`/`lifecycle` keys also work, and
+`revalidation.mode: recertify` should use a key you intend to have lifecycle
+renewal authority; when namespace enforcement is enabled, candidates are
+restricted to the key's namespace), and the webhook drain key must carry
+`webhooks:write`.
 Webhook signing also requires a separate Secret referenced by
 `webhookDelivery.signingSecretRef` (default key `webhook-signing-secret`)
 containing a random value of at least 32 characters. The signing secret is

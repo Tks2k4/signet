@@ -904,7 +904,7 @@ export class ToolRegistry {
         name: ToolName.RegistryListRevalidationJobs,
         version: '1.0.0',
         description:
-          'Read-only list of durable scheduled revalidation jobs (URN plus recorded properties such as status, scope, entity_type, limit, timestamps, and execution counts). No writes or job execution.',
+          'Read-only list of durable scheduled revalidation/recertification jobs (URN plus recorded properties such as mode, execution_mode, status, scope, entity_type, limit, timestamps, and execution counts). No writes or job execution.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListRevalidationJobsInputSchema,
         outputSchema: RegistryListRevalidationJobsOutputSchema,
@@ -913,7 +913,7 @@ export class ToolRegistry {
         name: ToolName.RegistryGetRevalidationJob,
         version: '1.0.0',
         description:
-          'Read-only inspection of one durable scheduled revalidation job by exact job_id (URN plus recorded properties; status, scope, counts, timestamps, result digests). Missing jobs return REVALIDATION_JOB_NOT_FOUND; no writes or job execution.',
+          'Read-only inspection of one durable scheduled revalidation/recertification job by exact job_id (URN plus recorded properties; mode, execution_mode, status, scope, counts, timestamps, result digests). Missing jobs return REVALIDATION_JOB_NOT_FOUND; no writes or job execution.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetRevalidationJobInputSchema,
         outputSchema: RegistryGetRevalidationJobOutputSchema,

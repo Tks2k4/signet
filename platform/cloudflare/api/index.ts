@@ -2,6 +2,10 @@ import type { AppDependencies } from '../../../service/api/src/app/dependencies.
 import { buildAppDependencies } from '../../../service/api/src/app/dependencies.js';
 import { buildApp } from '../../../service/api/src/app/server.js';
 import { loadEnv } from '../../../service/api/src/infrastructure/config/env.js';
+import {
+  GLOBAL_NAMESPACE,
+  normalizeNamespaceIds,
+} from '../../../service/api/src/domain/principal/namespaces.js';
 import { createD1BindingClient } from '../adapters/d1-binding.js';
 import { DurableObjectRateLimitStore } from '../adapters/rate-limit-do.js';
 import { R2CasArtifactStore } from '../adapters/r2-artifacts.js';
@@ -73,26 +77,53 @@ export type RevalidationRunResult = {
 
 export type WebhookRunResult = Awaited<ReturnType<ReturnType<typeof buildAppDependencies>['registryCore']['drainWebhookDeliveries']>>;
 
-// Scheduled re-validation (the k8s lane runs the same create→execute flow
-// from a CronJob over HTTP; on Workers the handler drives the use case
-// in-process, so no API key or loopback request is involved). Non-destructive
-// by design: re-validation records fresh validation runs and never changes
-// lifecycle status. Trigger + parameters come from wrangler
-// (`[triggers].crons`, REVALIDATION_SCOPE / REVALIDATION_LIMIT).
+// Scheduled re-validation/recertification (the k8s lane runs the same
+// create→execute flow from a CronJob over HTTP; on Workers the handler drives
+// the use case in-process, so no API key or loopback request is involved).
+// `mode: revalidate` (default) records fresh validation runs and never changes
+// lifecycle status; `mode: recertify` opts into automatic certification renewal
+// through the same validation, review, and publication trust gates. Trigger +
+// parameters come from wrangler (`[triggers].crons`, REVALIDATION_MODE /
+// REVALIDATION_SCOPE / REVALIDATION_LIMIT).
 export async function runScheduledRevalidation(env: Bindings): Promise<RevalidationRunResult> {
   const deps = await getDeps(env);
   const scope = typeof env.REVALIDATION_SCOPE === 'string' && env.REVALIDATION_SCOPE ? env.REVALIDATION_SCOPE : 'due';
   const limitValue = Number(env.REVALIDATION_LIMIT);
   const limit = Number.isFinite(limitValue) && limitValue > 0 ? limitValue : 25;
-  const jobId = `revalidate-cron-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  const rawMode = typeof env.REVALIDATION_MODE === 'string' && env.REVALIDATION_MODE
+    ? env.REVALIDATION_MODE
+    : 'revalidate';
+  if (rawMode !== 'revalidate' && rawMode !== 'recertify') {
+    throw new Error(`invalid REVALIDATION_MODE: ${rawMode}`);
+  }
+  const mode = rawMode;
+  const jobId = `${mode === 'recertify' ? 'recertify-cron' : 'revalidate-cron'}-${new Date()
+    .toISOString()
+    .replace(/[:.]/g, '-')}`;
 
   const { created } = await deps.revalidation.createJob({
     job_id: jobId,
     author: 'revalidation-cron',
+    created_by: 'revalidation-cron',
+    mode,
     scope: scope as 'due' | 'approaching' | 'all',
     limit,
   });
-  const summary = await deps.revalidation.executeJob({ job_id: jobId, author: 'revalidation-cron' });
+  const configuredNamespaces = normalizeNamespaceIds([
+    GLOBAL_NAMESPACE,
+    ...(deps.env.REGISTRY_NAMESPACES ?? GLOBAL_NAMESPACE).split(',').map((entry) => entry.trim()),
+  ]);
+  const summary = await deps.revalidation.executeJob({
+    job_id: jobId,
+    author: 'revalidation-cron',
+    authority: {
+      actor: 'revalidation-cron',
+      namespace_enforcement: deps.env.REGISTRY_NAMESPACE_ENFORCEMENT,
+      allowed_namespaces: deps.env.REGISTRY_NAMESPACE_ENFORCEMENT
+        ? configuredNamespaces
+        : [],
+    },
+  });
   return {
     job_id: jobId,
     created,

@@ -7197,21 +7197,31 @@ export class DefaultRegistryService implements RegistryService {
   async createRevalidationJob(input: {
     job_id: string;
     author: string;
+    created_by?: string;
     scope?: import('../ports/registry-service.js').RegistryRecertificationState | 'all';
     entity_type?: 'skill' | 'agent' | 'all';
     limit?: number;
+    mode?: import('../ports/registry-service.js').RegistryRevalidationJobMode;
   }): Promise<CreateResult<import('../ports/registry-service.js').RegistryRevalidationJobSummary>> {
     const urn = revalidationJobUrn(input.job_id);
     const scope = input.scope ?? 'due';
     const entityType = input.entity_type ?? 'all';
     const limit = clampRevalidationLimit(input.limit);
+    const mode = normalizeRevalidationJobMode(input.mode);
+    const createdBy = input.created_by ?? input.author;
     const existing = await this.deps.graph.getNode(urn);
     if (existing) {
+      const legacyCreatorMatch =
+        existing.properties['created_by'] === undefined &&
+        existing.properties['author'] === input.author;
       const same =
         existing.properties['author'] === input.author &&
+        (legacyCreatorMatch ||
+          (existing.properties['created_by'] ?? existing.properties['author']) === createdBy) &&
         (existing.properties['scope'] ?? 'due') === scope &&
         (existing.properties['entity_type'] ?? 'all') === entityType &&
-        existing.properties['limit'] === limit;
+        existing.properties['limit'] === limit &&
+        (existing.properties['mode'] ?? 'revalidate') === mode;
       if (same) {
         return { value: { urn: existing.urn, properties: existing.properties }, created: false };
       }
@@ -7223,10 +7233,13 @@ export class DefaultRegistryService implements RegistryService {
     const properties = {
       job_id: input.job_id,
       author: input.author,
+      created_by: createdBy,
       status: 'planned',
+      mode,
       scope,
       entity_type: entityType,
       limit,
+      revision: 1,
       created_at: nowIso(),
     };
     await this.deps.graph.upsertNode({ urn, entity_type: 'REVALIDATION_JOB', properties });
@@ -7236,9 +7249,10 @@ export class DefaultRegistryService implements RegistryService {
   async executeRevalidationJob(input: {
     job_id: string;
     author: string;
+    authority?: import('../ports/registry-service.js').RegistryRevalidationJobAuthority;
   }): Promise<import('../ports/registry-service.js').RegistryRevalidationJobSummary> {
     const urn = revalidationJobUrn(input.job_id);
-    const node = await this.deps.graph.getNode(urn);
+    let node = await this.deps.graph.getNode(urn);
     if (!node || node.entity_type !== 'REVALIDATION_JOB') {
       throw new RegistryCoreError('REVALIDATION_JOB_NOT_FOUND', 'Revalidation job not found.');
     }
@@ -7253,6 +7267,85 @@ export class DefaultRegistryService implements RegistryService {
         `Revalidation job cannot execute from status ${status}.`,
       );
     }
+    const mode = normalizeRevalidationJobMode(
+      stringOrUndefined(node.properties['mode']) as
+        | import('../ports/registry-service.js').RegistryRevalidationJobMode
+        | undefined,
+    );
+    const actor = input.authority?.actor ?? input.author;
+    const claimedAt = nowIso();
+    // Durable claim BEFORE any per-version side effects so concurrent execute
+    // requests cannot both renew/recertify the same candidates.
+    const claimRevision = node.properties['revision'];
+    if (typeof claimRevision === 'number' && Number.isSafeInteger(claimRevision) && claimRevision >= 0) {
+      const claimed = await this.deps.graph.updateNodeIfRevision(
+        {
+          urn: node.urn,
+          entity_type: node.entity_type,
+          properties: {
+            ...node.properties,
+            status: 'running',
+            execution_started_at: claimedAt,
+            revision: claimRevision + 1,
+          },
+        },
+        claimRevision,
+      );
+      if (!claimed.updated) {
+        const latest = claimed.node ?? (await this.deps.graph.getNode(urn));
+        if (latest && stringOrUndefined(latest.properties['status']) === 'completed') {
+          return { urn: latest.urn, properties: latest.properties };
+        }
+        throw new RegistryCoreError(
+          'REVALIDATION_JOB_EXECUTE_CONFLICT',
+          'Revalidation job is already executing.',
+        );
+      }
+      node =
+        claimed.node ?? {
+          urn: node.urn,
+          entity_type: node.entity_type,
+          properties: {
+            ...node.properties,
+            status: 'running',
+            execution_started_at: claimedAt,
+            revision: claimRevision + 1,
+          },
+        };
+    } else {
+      // Legacy planned jobs predate the revisioned claim. Use an atomic claim
+      // node so only one executor can run them.
+      const claim = await this.deps.graph.insertNodeIfAbsent({
+        urn: `${urn}:claim`,
+        entity_type: 'REVALIDATION_JOB_CLAIM',
+        properties: {
+          job_id: input.job_id,
+          job_urn: urn,
+          claimed_at: claimedAt,
+          claimed_by: actor,
+        },
+      });
+      if (!claim.created) {
+        const latest = await this.deps.graph.getNode(urn);
+        if (latest && stringOrUndefined(latest.properties['status']) === 'completed') {
+          return { urn: latest.urn, properties: latest.properties };
+        }
+        throw new RegistryCoreError(
+          'REVALIDATION_JOB_EXECUTE_CONFLICT',
+          'Revalidation job is already executing.',
+        );
+      }
+      node = {
+        urn: node.urn,
+        entity_type: node.entity_type,
+        properties: {
+          ...node.properties,
+          status: 'running',
+          execution_started_at: claimedAt,
+        },
+      };
+      await this.deps.graph.upsertNode(node);
+    }
     const scope =
       (stringOrUndefined(node.properties['scope']) as
         | import('../ports/registry-service.js').RegistryRecertificationState
@@ -7264,27 +7357,68 @@ export class DefaultRegistryService implements RegistryService {
       typeof node.properties['limit'] === 'number' ? (node.properties['limit'] as number) : undefined,
     );
 
-    // The queue is recomputed at execution time: the job records what it
-    // actually revalidated, not what was visible when it was planned.
-    const queue = await this.getRecertificationQueue({ state: scope, entity_type: entityType, limit });
+    // The queue is recomputed at execution time. Select authorized and
+    // mode-eligible candidates BEFORE applying the job limit so non-certified
+    // or unauthorized rows can never starve renewable certified candidates.
+    const queue = await this.getRecertificationQueue({ state: scope, entity_type: entityType });
+    const allowedNamespaces = input.authority?.namespace_enforcement
+      ? new Set(input.authority.allowed_namespaces)
+      : null;
+    const namespaceByRootUrn = new Map<string, string>();
+    const candidates: typeof queue.items = [];
+    for (const item of queue.items) {
+      if (candidates.length >= limit) break;
+      if (allowedNamespaces) {
+        const rootUrn = item.entity_type === 'SKILL_VERSION'
+          ? skillUrn(item.logical_key)
+          : agentUrn(item.logical_key);
+        let namespace = namespaceByRootUrn.get(rootUrn);
+        if (namespace === undefined) {
+          const root = await this.deps.graph.getNode(rootUrn);
+          namespace = root ? effectiveNamespaceId(root.properties) : '';
+          namespaceByRootUrn.set(rootUrn, namespace);
+        }
+        if (!namespace || !allowedNamespaces.has(namespace)) continue;
+      }
+      // Automatic recertification only renews currently certified snapshots;
+      // deprecated/other rows stay eligible for manual recertify or the
+      // non-destructive revalidate job mode.
+      if (mode === 'recertify' && item.lifecycle_status !== 'certified') continue;
+      candidates.push(item);
+    }
+    const jobNote = `${mode === 'recertify' ? 'recertification' : 'revalidation'} job ${input.job_id}`;
 
     const results: Array<Record<string, unknown>> = [];
-    for (const item of queue.items) {
+    for (const item of candidates) {
       try {
         const outcome =
-          item.entity_type === 'SKILL_VERSION'
-            ? await this.revalidateSkillVersion({
-                skill_key: item.logical_key,
-                version: item.version,
-                author: input.author,
-                note: `revalidation job ${input.job_id}`,
-              })
-            : await this.revalidateAgentVersion({
-                agent_key: item.logical_key,
-                version: item.version,
-                author: input.author,
-                note: `revalidation job ${input.job_id}`,
-              });
+          mode === 'recertify'
+            ? item.entity_type === 'SKILL_VERSION'
+              ? await this.recertifySkillVersion({
+                  skill_key: item.logical_key,
+                  version: item.version,
+                  author: actor,
+                  note: jobNote,
+                })
+              : await this.recertifyAgentVersion({
+                  agent_key: item.logical_key,
+                  version: item.version,
+                  author: actor,
+                  note: jobNote,
+                })
+            : item.entity_type === 'SKILL_VERSION'
+              ? await this.revalidateSkillVersion({
+                  skill_key: item.logical_key,
+                  version: item.version,
+                  author: actor,
+                  note: jobNote,
+                })
+              : await this.revalidateAgentVersion({
+                  agent_key: item.logical_key,
+                  version: item.version,
+                  author: actor,
+                  note: jobNote,
+                });
         const versionProperties =
           item.entity_type === 'SKILL_VERSION'
             ? (outcome.result as RegistrySkillVersionDetails).skill_version.properties
@@ -7307,6 +7441,7 @@ export class DefaultRegistryService implements RegistryService {
           version: item.version,
           outcome: 'skipped',
           error: err instanceof Error ? err.message : String(err),
+          ...(err instanceof RegistryCoreError ? { error_code: err.code } : {}),
         });
       }
     }
@@ -7314,11 +7449,12 @@ export class DefaultRegistryService implements RegistryService {
     const executedAt = nowIso();
     const artifactPayload = {
       job_id: input.job_id,
+      mode,
       scope,
       entity_type: entityType,
       limit,
       executed_at: executedAt,
-      executed_by: input.author,
+      executed_by: actor,
       results,
     };
     const artifact = await this.deps.cas.put({
@@ -7333,8 +7469,8 @@ export class DefaultRegistryService implements RegistryService {
       // The version nodes are freshly re-read at execution time, but report
       // selection + inputs as they were pinned on the job.
       executed_at: executedAt,
-      executed_by: input.author,
-      execution_mode: 'revalidate',
+      executed_by: actor,
+      execution_mode: mode,
       candidate_count: results.length,
       passed_count: countOf('passed'),
       failed_count: countOf('failed'),
@@ -14101,6 +14237,17 @@ const MAX_REVALIDATION_LIMIT = 200;
 function clampRevalidationLimit(value: number | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_REVALIDATION_LIMIT;
   return Math.min(Math.max(Math.trunc(value), 1), MAX_REVALIDATION_LIMIT);
+}
+
+function normalizeRevalidationJobMode(
+  value: string | undefined,
+): import('../ports/registry-service.js').RegistryRevalidationJobMode {
+  if (value === undefined) return 'revalidate';
+  if (value === 'revalidate' || value === 'recertify') return value;
+  throw new RegistryCoreError(
+    'REVALIDATION_JOB_MODE_INVALID',
+    'Revalidation job mode must be revalidate or recertify.',
+  );
 }
 
 // Queue membership is derived, never stored: a live version is `due` when its

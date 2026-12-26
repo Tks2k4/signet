@@ -36,13 +36,17 @@ export const RecertificationQueueOutputSchema = z.object({
   approaching_count: z.number().int(),
 });
 
+export const RevalidationJobModeSchema = z.enum(['revalidate', 'recertify']);
+
 export const CreateRevalidationJobInputSchema = z.object({
   job_id: z.string().min(1).max(200),
   author: z.string().min(1).max(200),
-  /** Which queue states to revalidate; `due` covers expired/stale/failed. */
+  /** Which queue states to process; `due` covers expired/stale/failed. */
   scope: z.enum(['due', 'approaching', 'all']).default('due'),
   entity_type: z.enum(['skill', 'agent', 'all']).default('all'),
   limit: z.coerce.number().int().positive().max(200).optional(),
+  /** `revalidate` records validation only; `recertify` opts into automatic renewal through the same validation/review/trust gates. */
+  mode: RevalidationJobModeSchema.default('revalidate'),
 });
 
 export const RecertificationQueueQuerySchema = z.object({

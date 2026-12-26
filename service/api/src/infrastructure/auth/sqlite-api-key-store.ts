@@ -22,11 +22,31 @@ type ApiKeyRow = {
 const SELECT_COLUMNS =
   'key_id, key_hash, owner_label, namespace_id, scopes, created_at, expires_at, last_used_at, created_by, revoked_at';
 
+type ApiKeyStoreOptions = {
+  pepper?: string;
+  /** Previous pepper accepted during a rotation window; matches rehash to `pepper`. */
+  previousPepper?: string;
+};
+
 export class SqliteApiKeyStore implements ApiKeyStore {
+  private readonly pepper: string | undefined;
+  private readonly previousPepper: string | undefined;
+
   constructor(
     private readonly dbProvider: { getDb(): Promise<Db> },
-    private readonly options: { pepper?: string } = {},
-  ) {}
+    options: ApiKeyStoreOptions = {},
+  ) {
+    // Empty values (e.g. an unsynced optional Kubernetes secret key) mean
+    // "unset". A previous pepper is only meaningful alongside a different
+    // current pepper; env validation rejects other combinations.
+    const current = normalizePepper(options.pepper);
+    const candidate = normalizePepper(options.previousPepper);
+    this.pepper = current;
+    this.previousPepper =
+      current !== undefined && candidate !== undefined && candidate !== current
+        ? candidate
+        : undefined;
+  }
 
   async resolve(token: string): Promise<ApiKeyPrincipal | null> {
     const parsed = parseApiKeyToken(token);
@@ -39,25 +59,38 @@ export class SqliteApiKeyStore implements ApiKeyStore {
     );
 
     // Always perform a constant-time comparison (against a dummy when absent)
-    // so timing does not reveal whether the key id exists.
+    // so timing does not reveal whether the key id exists. When a previous
+    // pepper is configured, failed current-pepper verification also tries it
+    // (including for the dummy hash), matching the wrong-secret timing path.
     const storedHash = row?.key_hash ?? dummyHashHex();
-    const matched = await verifySecret(parsed.secret, this.options.pepper, storedHash);
+    const verification = await verifySecret(
+      parsed.secret,
+      this.pepper,
+      this.previousPepper,
+      storedHash,
+    );
 
-    if (!row || !matched || row.revoked_at !== null) return null;
+    if (!row || !verification.matched || row.revoked_at !== null) return null;
     if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return null;
 
     const now = new Date().toISOString();
-    if (isLegacyHash(storedHash)) {
-      // Opportunistic migration: re-hash the verified secret with the per-key
-      // salt scheme so legacy rows upgrade on their first successful use.
-      await db
-        .run(
-          'UPDATE api_keys SET key_hash = ?, last_used_at = ? WHERE key_id = ?',
-          await hashSecret(parsed.secret, this.options.pepper),
+    if (isLegacyHash(storedHash) || verification.matchedPreviousPepper) {
+      // Opportunistic migration: re-hash the verified secret with the current
+      // pepper and per-key salt scheme so legacy or previous-pepper rows
+      // upgrade on their first successful use. Guard on the stored hash so a
+      // concurrent key rotation is never overwritten with a hash of the old
+      // secret.
+      try {
+        await db.run(
+          'UPDATE api_keys SET key_hash = ?, last_used_at = ? WHERE key_id = ? AND key_hash = ? AND revoked_at IS NULL',
+          await hashSecret(parsed.secret, this.pepper),
           now,
           row.key_id,
-        )
-        .catch(() => undefined);
+          storedHash,
+        );
+      } catch {
+        // Authentication still succeeds; the rehash retries on a later resolve.
+      }
     } else {
       await db.run('UPDATE api_keys SET last_used_at = ? WHERE key_id = ?', now, row.key_id).catch(() => undefined);
     }
@@ -87,7 +120,7 @@ export class SqliteApiKeyStore implements ApiKeyStore {
       `INSERT INTO api_keys (key_id, key_hash, owner_label, namespace_id, scopes, created_at, expires_at, last_used_at, created_by, revoked_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
       keyId,
-      await hashSecret(secret, this.options.pepper),
+      await hashSecret(secret, this.pepper),
       input.owner_label,
       namespaceId,
       JSON.stringify(scopes),
@@ -156,7 +189,7 @@ export class SqliteApiKeyStore implements ApiKeyStore {
     const token = `agk_${input.key_id}_${secret}`;
     await db.run(
       'UPDATE api_keys SET key_hash = ?, last_used_at = NULL WHERE key_id = ? AND revoked_at IS NULL',
-      await hashSecret(secret, this.options.pepper),
+      await hashSecret(secret, this.pepper),
       input.key_id,
     );
     return { token, metadata: toMetadata(row) };
@@ -214,6 +247,11 @@ const scryptAsync = promisify(scrypt);
 
 const HASH_SCHEME = 'scrypt';
 const PER_KEY_SALT_BYTES = 16;
+const DEV_PEPPER = 'signet-dev-pepper';
+
+function normalizePepper(value: string | undefined): string | undefined {
+  return value === undefined || value === '' ? undefined : value;
+}
 
 async function hashSecret(secret: string, pepper: string | undefined): Promise<string> {
   // scrypt$<saltHex>$<hashHex> with a random per-key salt; the pepper
@@ -221,7 +259,7 @@ async function hashSecret(secret: string, pepper: string | undefined): Promise<s
   // leak alone cannot verify guesses. Computed asynchronously so auth load
   // cannot block the event loop.
   const salt = randomBytes(PER_KEY_SALT_BYTES).toString('hex');
-  const derived = (await scryptAsync(secret, `${salt}:${pepper ?? 'signet-dev-pepper'}`, 32)) as Buffer;
+  const derived = (await scryptAsync(secret, `${salt}:${pepper ?? DEV_PEPPER}`, 32)) as Buffer;
   return `${HASH_SCHEME}$${salt}$${derived.toString('hex')}`;
 }
 
@@ -229,12 +267,33 @@ function isLegacyHash(stored: string): boolean {
   return !stored.startsWith(`${HASH_SCHEME}$`);
 }
 
+type SecretVerification = {
+  matched: boolean;
+  /** The hash matched the previous pepper and should be rehashed to current. */
+  matchedPreviousPepper: boolean;
+};
+
 async function verifySecret(
+  secret: string,
+  currentPepper: string | undefined,
+  previousPepper: string | undefined,
+  stored: string,
+): Promise<SecretVerification> {
+  if (await verifyWithPepper(secret, currentPepper, stored)) {
+    return { matched: true, matchedPreviousPepper: false };
+  }
+  if (previousPepper !== undefined && (await verifyWithPepper(secret, previousPepper, stored))) {
+    return { matched: true, matchedPreviousPepper: true };
+  }
+  return { matched: false, matchedPreviousPepper: false };
+}
+
+async function verifyWithPepper(
   secret: string,
   pepper: string | undefined,
   stored: string,
 ): Promise<boolean> {
-  const pepperMaterial = pepper ?? 'signet-dev-pepper';
+  const pepperMaterial = pepper ?? DEV_PEPPER;
   if (isLegacyHash(stored)) {
     // Legacy format: the pepper (or dev constant) was the salt.
     const derived = (await scryptAsync(secret, pepperMaterial, 32)) as Buffer;

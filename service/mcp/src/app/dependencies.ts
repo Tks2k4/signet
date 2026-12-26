@@ -184,7 +184,10 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
     new LogAuditPublisher(baseLogger),
     new SqliteAuditPublisher(dbProvider),
   ]);
-  const apiKeys = new SqliteApiKeyStore(dbProvider, env.API_KEY_PEPPER ? { pepper: env.API_KEY_PEPPER } : {});
+  const apiKeys = new SqliteApiKeyStore(dbProvider, {
+    ...(env.API_KEY_PEPPER ? { pepper: env.API_KEY_PEPPER } : {}),
+    ...(env.API_KEY_PREVIOUS_PEPPER ? { previousPepper: env.API_KEY_PREVIOUS_PEPPER } : {}),
+  });
 
   const cognitive = new DefaultCognitiveService({
     enabled: env.COGNITIVE_LAYER_ENABLED,

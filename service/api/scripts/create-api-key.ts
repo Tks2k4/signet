@@ -35,7 +35,10 @@ async function main() {
   });
   await db.ready();
 
-  const store = new SqliteApiKeyStore(db, env.API_KEY_PEPPER ? { pepper: env.API_KEY_PEPPER } : {});
+  const store = new SqliteApiKeyStore(db, {
+    ...(env.API_KEY_PEPPER ? { pepper: env.API_KEY_PEPPER } : {}),
+    ...(env.API_KEY_PREVIOUS_PEPPER ? { previousPepper: env.API_KEY_PREVIOUS_PEPPER } : {}),
+  });
   const apiKeys = new ApiKeyUseCase(store, env.API_KEY_DEFAULT_TTL_DAYS);
   const { token, metadata } = await apiKeys.create({
     owner_label,

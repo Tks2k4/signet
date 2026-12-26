@@ -8,8 +8,10 @@ Provisions the signet data plane into an account/VPC you own:
   - Generated (Terraform-managed version): `database-url`,
     `fuseki-admin-password`, `redis-url`.
   - Operator-seeded (no version in state): `okta-client-secret`,
-    `tessera-log-private-key`. Seed these with `aws secretsmanager
-    put-secret-value` — never through Terraform state or Helm values.
+    `tessera-log-private-key`, `api-key-previous-pepper` (container only;
+    version it during a pepper rotation window). Seed these with `aws
+    secretsmanager put-secret-value` — never through Terraform state or Helm
+    values.
 - **S3 artifact bucket**: versioned, public-access blocked, KMS-encrypted. Registry
   workloads reach it via **IRSA** (the release service account's role), not static
   access keys.

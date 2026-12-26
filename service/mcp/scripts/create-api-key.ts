@@ -21,7 +21,10 @@ async function main() {
   });
   await db.ready();
 
-  const store = new SqliteApiKeyStore(db);
+  const store = new SqliteApiKeyStore(db, {
+    ...(env.API_KEY_PEPPER ? { pepper: env.API_KEY_PEPPER } : {}),
+    ...(env.API_KEY_PREVIOUS_PEPPER ? { previousPepper: env.API_KEY_PREVIOUS_PEPPER } : {}),
+  });
   const { token, principal } = await store.create({ owner_label });
 
   console.log(JSON.stringify({ token, key_id: principal.id, owner_label }, null, 2));

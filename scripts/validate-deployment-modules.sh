@@ -19,12 +19,15 @@ else
   ok "SecretStore uses IRSA JWT auth (no static keys)"
 fi
 
-# 3. Operator-seeded secrets must not have Terraform-managed versions.
-for key in okta-client-secret tessera-log-private-key; do
-  if grep -rIn "\"$key\"" "$root/infra/terraform/modules/signet-data/secrets.tf" | grep -q "generated_secret_values"; then
-    bad "$key is generated in Terraform (must be operator-seeded)"
-  else
+# 3. Operator-seeded secrets must be declared in operator_secret_keys and must
+#    not have Terraform-managed versions.
+operator_block="$(sed -n '/operator_secret_keys = \[/,/\]/p' "$root/infra/terraform/modules/signet-data/main.tf")"
+for key in okta-client-secret tessera-log-private-key api-key-previous-pepper; do
+  if printf '%s\n' "$operator_block" | grep -q "\"$key\"" \
+      && ! grep -qE "^[[:space:]]*\"$key\"[[:space:]]*=" "$root/infra/terraform/modules/signet-data/secrets.tf"; then
     ok "$key is operator-seeded (never in state)"
+  else
+    bad "$key is not declared operator-seeded in Terraform"
   fi
 done
 
@@ -160,6 +163,27 @@ if tc_render="$(render_chart --set tesseraSidecar.logNoteVerifier='example+deadb
   check_count "transparency sidecar auth token secret ref in api and mcp" "$tc_render" 'key: tessera-sidecar-auth-token' 2
 else
   bad "chart failed to render with transparency companion trust config"
+fi
+
+# 7. API-key pepper rotation: both services read optional current/previous
+#    peppers; ESO syncs the previous-pepper remote key only when opted in.
+if pepper_render="$(render_chart 2>&1)"; then
+  check_count "API_KEY_PEPPER secret ref in api and mcp" "$pepper_render" 'name: API_KEY_PEPPER' 2
+  check_count "API_KEY_PREVIOUS_PEPPER secret ref in api and mcp" "$pepper_render" 'name: API_KEY_PREVIOUS_PEPPER' 2
+  check_count "api-key-previous-pepper local secret key" "$pepper_render" 'api-key-previous-pepper:' 1
+else
+  bad "chart failed to render with defaults"
+fi
+if pepper_eso_off="$(render_chart --set secrets.create=false --set secrets.external.enabled=true 2>&1)"; then
+  check_absent "ESO omits previous pepper outside rotation" "$pepper_eso_off" 'secretKey: api-key-previous-pepper'
+else
+  bad "chart failed to render the ESO lane without previous pepper"
+fi
+if pepper_eso_on="$(render_chart --set secrets.create=false --set secrets.external.enabled=true \
+    --set secrets.external.syncPreviousPepper=true 2>&1)"; then
+  check_count "ESO maps previous pepper during rotation" "$pepper_eso_on" 'secretKey: api-key-previous-pepper' 1
+else
+  bad "chart failed to render the ESO lane with previous pepper sync"
 fi
 
 if [ "$fail" -ne 0 ]; then

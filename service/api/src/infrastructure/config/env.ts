@@ -36,8 +36,15 @@ const EnvSchema = z.object({
   // Self-serve API keys. The pepper is the salt for the scrypt-based key hash
   // so a database leak alone cannot verify guesses; it is required in
   // production.
+  // During a pepper rotation window, API_KEY_PREVIOUS_PEPPER holds the old
+  // pepper: hashes matching it still authenticate and are transparently
+  // rehashed to API_KEY_PEPPER on successful resolve.
   // TTL is the default expiry applied to newly minted keys (days).
   API_KEY_PEPPER: z.string().optional(),
+  API_KEY_PREVIOUS_PEPPER: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value)),
   API_KEY_DEFAULT_TTL_DAYS: z.coerce.number().int().positive().default(90),
   REGISTRY_GRAPH_BACKEND: z.enum(['json_file', 'memory', 'sparql', 'd1']).default('json_file'),
   REGISTRY_GRAPH_STATE_FILE: z.string().default('../../data/registry/graph/api-state.json'),
@@ -220,6 +227,18 @@ const EnvSchema = z.object({
       code: 'custom',
       message:
         'TESSERA_LOG_PUBLIC_KEY and TESSERA_LOG_NOTE_VERIFIER are mutually exclusive; configure the spec note verifier key or the legacy PEM, not both.',
+    });
+  }
+  if (env.API_KEY_PREVIOUS_PEPPER && !env.API_KEY_PEPPER) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'API_KEY_PREVIOUS_PEPPER requires API_KEY_PEPPER to be set.',
+    });
+  }
+  if (env.API_KEY_PREVIOUS_PEPPER && env.API_KEY_PREVIOUS_PEPPER === env.API_KEY_PEPPER) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'API_KEY_PREVIOUS_PEPPER must differ from API_KEY_PEPPER.',
     });
   }
   // Mock auth is dev/test-only when Okta auth is actually selected: staging,

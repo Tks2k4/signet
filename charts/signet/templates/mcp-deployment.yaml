@@ -170,6 +170,12 @@ spec:
                   name: {{ .Values.secrets.name }}
                   key: api-key-pepper
                   optional: true
+            - name: API_KEY_PREVIOUS_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.name }}
+                  key: api-key-previous-pepper
+                  optional: true
             {{- if .Values.keyless.enabled }}
             - name: KEYLESS_TRUSTED_ROOTS
               value: /etc/signet/keyless/fulcio-roots.pem

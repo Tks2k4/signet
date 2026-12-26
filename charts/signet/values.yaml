@@ -323,8 +323,12 @@ secrets:
   # when the D1 lane is active (d1.enabled or registryGraph.backend=d1);
   # prefer supplying via ESO on managed deployments.
   d1ApiToken: ""
-  # Peppers the self-serve API-key hash (HMAC-SHA256). Required in production.
+  # Peppers the scrypt self-serve API-key hash. Required in production.
   apiKeyPepper: ""
+  # Optional previous pepper accepted during a rotation window
+  # (API_KEY_PREVIOUS_PEPPER). Matching hashes rehash to apiKeyPepper on
+  # successful resolve; leave empty outside rotation.
+  apiKeyPreviousPepper: ""
   # Transparency-log signer key. Byte-identical across the migration cutover —
   # a different key breaks the signature chain. Prefer supplying via ESO.
   tesseraLogPrivateKey: ""
@@ -356,6 +360,11 @@ secrets:
     # derived from .Values.env as "signet-<env>/runtime".
     prefix: ""
     refreshInterval: "1h"
+    # During a pepper rotation window, set true after seeding
+    # <prefix>/api-key-previous-pepper so ESO syncs it into the release
+    # Secret for api/mcp. Disable and remove the remote key once every active
+    # key has rehashed to the new pepper.
+    syncPreviousPepper: false
 
 # IRSA role attached to the release service account (used by the SecretStore JWT
 # auth and any workload AWS SDK calls without static credentials). When empty,

@@ -24,7 +24,10 @@ kubectl -n signet exec deploy/signet-api -- node --input-type=module -e '
 import { createDbProvider } from "/workspace/service/api/dist/service/api/src/infrastructure/persistence/db-provider.js";
 import { SqliteApiKeyStore } from "/workspace/service/api/dist/service/api/src/infrastructure/auth/sqlite-api-key-store.js";
 const db = createDbProvider(process.env.DATABASE_URL, { sslRootCertPath: process.env.DATABASE_SSL_ROOT_CERT }); await db.ready();
-const s = new SqliteApiKeyStore(db, process.env.API_KEY_PEPPER ? { pepper: process.env.API_KEY_PEPPER } : {});
+const s = new SqliteApiKeyStore(db, {
+  ...(process.env.API_KEY_PEPPER ? { pepper: process.env.API_KEY_PEPPER } : {}),
+  ...(process.env.API_KEY_PREVIOUS_PEPPER ? { previousPepper: process.env.API_KEY_PREVIOUS_PEPPER } : {}),
+});
 const { token } = await s.create({ owner_label: "demo-reseed", scopes: ["read","write","lifecycle"], created_by: "demo-reseed" });
 process.stdout.write(token, () => process.exit(0));
 '
@@ -112,7 +115,10 @@ kubectl -n signet exec deploy/signet-api -- node --input-type=module -e '
 import { createDbProvider } from "/workspace/service/api/dist/service/api/src/infrastructure/persistence/db-provider.js";
 import { SqliteApiKeyStore } from "/workspace/service/api/dist/service/api/src/infrastructure/auth/sqlite-api-key-store.js";
 const db = createDbProvider(process.env.DATABASE_URL, { sslRootCertPath: process.env.DATABASE_SSL_ROOT_CERT }); await db.ready();
-const s = new SqliteApiKeyStore(db, process.env.API_KEY_PEPPER ? { pepper: process.env.API_KEY_PEPPER } : {});
+const s = new SqliteApiKeyStore(db, {
+  ...(process.env.API_KEY_PEPPER ? { pepper: process.env.API_KEY_PEPPER } : {}),
+  ...(process.env.API_KEY_PREVIOUS_PEPPER ? { previousPepper: process.env.API_KEY_PREVIOUS_PEPPER } : {}),
+});
 await s.revoke({ key_id: process.argv[2] });
 process.stdout.write("revoked\n", () => process.exit(0));
 ' -- "<key_id>"

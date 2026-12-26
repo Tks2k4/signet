@@ -6,8 +6,10 @@ resource "random_password" "fuseki" {
   special = false
 }
 
-# Peppers the API-key hash (HMAC-SHA256). Stable; rotating it invalidates all
-# existing API keys, so it is Terraform-owned rather than operator-rotated.
+# Primary scrypt pepper for the API-key hash. Terraform-managed; rotate by
+# replacing this resource (e.g. `terraform apply -replace=...`) while an
+# operator-seeded `api-key-previous-pepper` holds the old value for the rehash
+# window.
 resource "random_password" "api_key_pepper" {
   length  = 48
   special = false
@@ -34,6 +36,8 @@ locals {
     "okta-client-secret",
     "tessera-log-private-key",
     "tessera-sidecar-auth-token",
+    # Only versioned/seeded during a pepper rotation window.
+    "api-key-previous-pepper",
   ]
 
   generated_secret_keys = [

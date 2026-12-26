@@ -14,8 +14,14 @@ const EnvSchema = z.object({
   // Path to a PEM bundle of CAs for Postgres TLS (RDS regional CA). When set,
   // connections force sslmode=verify-full against that bundle.
   DATABASE_SSL_ROOT_CERT: z.string().optional(),
-  // Peppers the API-key hash (HMAC-SHA256); must match service/api. Required in production.
+  // Peppers the scrypt API-key hash; must match service/api. Required in production.
+  // API_KEY_PREVIOUS_PEPPER optionally accepts the old pepper during a rotation
+  // window; matching hashes are transparently rehashed to API_KEY_PEPPER.
   API_KEY_PEPPER: z.string().optional(),
+  API_KEY_PREVIOUS_PEPPER: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value)),
   // Observability. When OTEL_EXPORTER_OTLP_ENDPOINT is set, traces are exported
   // to that OTLP/HTTP collector; otherwise they fall back to the console (dev).
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
@@ -262,6 +268,18 @@ const EnvSchema = z.object({
       code: 'custom',
       message:
         'TESSERA_LOG_PUBLIC_KEY and TESSERA_LOG_NOTE_VERIFIER are mutually exclusive; configure the spec note verifier key or the legacy PEM, not both.',
+    });
+  }
+  if (env.API_KEY_PREVIOUS_PEPPER && !env.API_KEY_PEPPER) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'API_KEY_PREVIOUS_PEPPER requires API_KEY_PEPPER to be set.',
+    });
+  }
+  if (env.API_KEY_PREVIOUS_PEPPER && env.API_KEY_PREVIOUS_PEPPER === env.API_KEY_PEPPER) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'API_KEY_PREVIOUS_PEPPER must differ from API_KEY_PEPPER.',
     });
   }
   // Mock auth is dev/test-only when Okta auth is actually selected: staging,

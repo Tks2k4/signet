@@ -447,8 +447,9 @@ declarations (critical), undeclared/cleared `skill_area` current posture
 `drift_detected`/`ontology_unreadable` warning, kind-labeled truncation info
 and fail-closed `ontology_impact_not_evaluated`/per-kind
 `ontology_impact_unavailable` warnings; legal publications bound to the other
-declared kind are not surfaced as cross-kind mismatches even when aligned, and
-duplicate unreadable rows are emitted once). For each declared `skill_area`
+declared kind are omitted before pagination and totals rather than surfaced as
+cross-kind mismatches even when aligned, and duplicate unreadable rows are
+emitted once). For each declared `skill_area`
 and/or `registry_shape` current, the inbox also evaluates every strict
 `shacl-v1` validation report linked to a lifecycle-published version against
 verified operator-current ontology of that kind (bounded per-kind scan: 500

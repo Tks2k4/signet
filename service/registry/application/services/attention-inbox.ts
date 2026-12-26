@@ -68,15 +68,6 @@ const SEVERITY_ORDER: Record<AttentionSeverity, number> = { critical: 0, warning
 
 const ONTOLOGY_IMPACT_KINDS = ['skill_area', 'registry_shape'] as const;
 
-function isKindMismatchImpactItem(
-  item: Awaited<ReturnType<RegistryService['getOntologyRecertificationImpact']>>['items'][number],
-): boolean {
-  return (
-    item.assessment === 'evidence_mismatch' &&
-    item.reasons.includes('ontology_evidence_kind_mismatch')
-  );
-}
-
 function publishedValidationImpactHref(
   item: PublishedOntologyImpactItem,
   ontologyKind: 'skill_area' | 'registry_shape',
@@ -276,15 +267,25 @@ export class AttentionInboxService {
       impact: Awaited<ReturnType<RegistryService['getOntologyRecertificationImpact']>>;
     }> = [];
     const unavailableImpacts: Array<{ kind: 'skill_area' | 'registry_shape'; error: string }> = [];
+    let impactUnreadableEvidenceReported = false;
     for (const ontologyKind of declaredKinds) {
       const status = currentDeclarations.find((entry) => entry.ontology_kind === ontologyKind);
       if (!status) continue;
+      const otherKind = ontologyKind === 'skill_area' ? 'registry_shape' : 'skill_area';
+      const otherKindDeclared = declaredKinds.includes(otherKind);
       try {
+        // Filter cross-kind/unreadable evidence inside the core scan BEFORE
+        // pagination and totals: legal evidence bound to the other declared
+        // kind must not consume the page or trigger a false truncation, and
+        // unreadable rows are emitted once by the first successful scan.
         const impact = await this.registry.getOntologyRecertificationImpact({
           ontology_kind: ontologyKind,
           lifecycle: 'certified',
           limit: 200,
+          ...(otherKindDeclared ? { other_kind_evidence: 'omit' as const } : {}),
+          ...(impactUnreadableEvidenceReported ? { unreadable_evidence: 'omit' as const } : {}),
         });
+        if (impact.evaluated) impactUnreadableEvidenceReported = true;
         declaredImpacts.push({ kind: ontologyKind, status, impact });
       } catch (err) {
         unavailableImpacts.push({
@@ -312,34 +313,11 @@ export class AttentionInboxService {
         href: `/v1/recertification/ontology-impact?ontology_kind=${unavailable.kind}`,
       });
     }
-    const emittedUnreadableUrns = new Set<string>();
     for (const { kind, status, impact } of declaredImpacts) {
       const impactHref = `/v1/recertification/ontology-impact?ontology_kind=${kind}`;
       if (impact.evaluated) {
-        const otherKind = kind === 'skill_area' ? 'registry_shape' : 'skill_area';
-        const otherKindDeclared = declaredKinds.includes(otherKind);
-        // A legal certification bound to the other declared kind appears in
-        // this kind's impact as a soft kind mismatch (including when the
-        // other kind is aligned and emits no row of its own); hide it so a
-        // compliant publication is never surfaced as a critical mismatch.
-        const visibleItems: typeof impact.items = [];
-        for (const item of impact.items) {
-          if (isKindMismatchImpactItem(item) && otherKindDeclared) continue;
-          if (
-            item.assessment === 'ontology_unreadable' &&
-            emittedUnreadableUrns.has(item.publication_urn)
-          ) {
-            continue;
-          }
-          visibleItems.push(item);
-          if (item.assessment === 'ontology_unreadable') {
-            emittedUnreadableUrns.add(item.publication_urn);
-          }
-        }
-        const hiddenDuplicateCount = impact.items.length - visibleItems.length;
-        const effectiveTotal = Math.max(visibleItems.length, impact.total - hiddenDuplicateCount);
         const currentOntologyVersion = impact.current?.ontology_package?.ontology_version;
-        for (const item of visibleItems) {
+        for (const item of impact.items) {
           const reasonText =
             item.reasons.length > 0
               ? item.reasons.join('; ')
@@ -368,7 +346,7 @@ export class AttentionInboxService {
             ...(item.certified_at ? { occurred_at: item.certified_at } : {}),
           });
         }
-        if (effectiveTotal > visibleItems.length) {
+        if (impact.total > impact.items.length) {
           items.push({
             item_id: `ontology:impact_truncated:${kind}`,
             category: 'ontology',
@@ -376,7 +354,7 @@ export class AttentionInboxService {
             reason: 'ontology_impact_truncated',
             subject: kind,
             title: 'Ontology impact queue truncated',
-            detail: `${effectiveTotal} affected certification-bearing versions; showing first ${visibleItems.length} (limit 200); inspect the full impact queue`,
+            detail: `${impact.total} affected certification-bearing versions; showing first ${impact.items.length} (limit 200); inspect the full impact queue`,
             href: impactHref,
           });
         }

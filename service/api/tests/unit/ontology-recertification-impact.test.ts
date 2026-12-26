@@ -1846,6 +1846,143 @@ describe('ontology recertification impact over HTTP', () => {
     });
   });
 
+  it('omits other-kind and unreadable impact evidence before pagination and totals', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const skillV1 = await createPackage(app, token, packageInput('impact-attention-omit/skill-v1', {
+      document: { kind: 'skill_area', concepts: [{ id: 'old-only' }], disjoint: [] },
+    }));
+    const skillV2 = await createPackage(app, token, packageInput('impact-attention-omit/skill-v2', {
+      predecessor: skillV1.ontology_version,
+      document: { kind: 'skill_area', concepts: [{ id: 'new-only' }], disjoint: [] },
+    }));
+    const shapePackage = await createPackage(app, token, packageInput('impact-attention-omit/shape-v1', {
+      kind: 'registry_shape',
+      document: { kind: 'registry_shape', concepts: [{ id: 'lifecycle' }], disjoint: [] },
+    }));
+    await declareCurrent(app, token, {
+      declaration_id: 'impact-attention-omit-current',
+      ontology_kind: 'skill_area',
+      action: 'declare',
+      ontology_version: skillV2.ontology_version,
+      expected: null,
+    });
+    const shapeBound = await seedCertified(deps, {
+      entity_type: 'SKILL_VERSION',
+      logical_key: 'skill:impact-omit-shape',
+      lifecycle_status: 'certified',
+      ontology_package: shapePackage,
+      certified_at: '2025-01-01T00:00:00.000Z',
+    });
+    const missing = await seedVersion(deps, {
+      entity_type: 'AGENT_VERSION',
+      logical_key: 'agent:impact-omit-missing',
+      lifecycle_status: 'certified',
+      certified: true,
+      certification_ontology_version: 'impact-attention-omit/missing-v1',
+      certified_at: '2025-01-02T00:00:00.000Z',
+    });
+    const missingEvidence = await seedEvidence(
+      deps,
+      missing.urn,
+      String(missing.properties['agent_key']),
+      skillV2,
+      { ontologyVersion: 'impact-attention-omit/missing-v1' },
+    );
+    await pointVersionAtEvidence(deps, missing, missingEvidence);
+    const skillDrift = await seedCertified(deps, {
+      entity_type: 'SKILL_VERSION',
+      logical_key: 'skill:impact-omit-drift',
+      lifecycle_status: 'certified',
+      ontology_package: skillV1,
+      certified_at: '2025-02-01T00:00:00.000Z',
+    });
+    await seedCertified(deps, {
+      entity_type: 'SKILL_VERSION',
+      logical_key: 'skill:impact-omit-aligned',
+      lifecycle_status: 'certified',
+      ontology_package: skillV2,
+      certified_at: '2025-03-01T00:00:00.000Z',
+    });
+
+    // Default mode keeps other-kind/unreadable evidence as rows; with a page
+    // of one the older cross-kind mismatch occupies the page.
+    const unfiltered = await deps.registryCore.getOntologyRecertificationImpact({
+      ontology_kind: 'skill_area',
+      lifecycle: 'certified',
+      limit: 1,
+    });
+    expect(unfiltered).toMatchObject({
+      evaluated: true,
+      ontology_kind: 'skill_area',
+      total: 3,
+      limit: 1,
+      offset: 0,
+    });
+    expectCounts(unfiltered, {
+      scanned_count: 4,
+      evidence_mismatch_count: 1,
+      impacted_count: 1,
+      aligned_count: 1,
+      unreadable_count: 1,
+    });
+    expect(unfiltered.items).toHaveLength(1);
+    expect(unfiltered.items[0]).toMatchObject({
+      publication_urn: shapeBound.node.urn,
+      assessment: 'evidence_mismatch',
+      reasons: ['ontology_evidence_kind_mismatch'],
+    });
+
+    // Omitting both kinds before pagination keeps the own-kind drift finding
+    // in the first page and computes totals/counts over retained rows only.
+    const filtered = await deps.registryCore.getOntologyRecertificationImpact({
+      ontology_kind: 'skill_area',
+      lifecycle: 'certified',
+      limit: 1,
+      other_kind_evidence: 'omit',
+      unreadable_evidence: 'omit',
+    });
+    expect(filtered).toMatchObject({
+      evaluated: true,
+      ontology_kind: 'skill_area',
+      total: 1,
+      limit: 1,
+      offset: 0,
+    });
+    expectCounts(filtered, {
+      scanned_count: 4,
+      skipped_count: 2,
+      impacted_count: 1,
+      aligned_count: 1,
+    });
+    expect(filtered.items).toHaveLength(1);
+    expect(filtered.items[0]).toMatchObject({
+      publication_urn: skillDrift.node.urn,
+      assessment: 'drift_detected',
+      reasons: ['operator_current_ontology_differs'],
+      bound_ontology_version: skillV1.ontology_version,
+    });
+    expect(filtered.drift_reports).toHaveLength(1);
+
+    const omitOtherOnly = await deps.registryCore.getOntologyRecertificationImpact({
+      ontology_kind: 'skill_area',
+      lifecycle: 'certified',
+      limit: 10,
+      other_kind_evidence: 'omit',
+    });
+    expect(omitOtherOnly.total).toBe(2);
+    expect(omitOtherOnly.items.map((item) => [item.publication_urn, item.assessment])).toEqual([
+      [missing.urn, 'ontology_unreadable'],
+      [skillDrift.node.urn, 'drift_detected'],
+    ]);
+    expectCounts(omitOtherOnly, {
+      scanned_count: 4,
+      skipped_count: 1,
+      impacted_count: 1,
+      aligned_count: 1,
+      unreadable_count: 1,
+    });
+  });
+
   it('records exact registry_shape fingerprints through real certification and evaluates drift', async () => {
     const { app, token, deps } = await buildTestApp();
     const shapeV1 = await createPackage(app, token, packageInput('shape-real/v1', {

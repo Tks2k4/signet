@@ -71,6 +71,8 @@ export class OntologyRecertificationImpact {
 
   async get(input: OntologyRecertificationImpactQuery): Promise<RegistryOntologyRecertificationImpact> {
     const ontologyKind = input.ontology_kind;
+    const otherKindEvidence = input.other_kind_evidence ?? 'mismatch';
+    const unreadableEvidence = input.unreadable_evidence ?? 'report';
     const current = await this.deps.getCurrent(ontologyKind);
     const lifecycle = input.lifecycle ?? 'certified';
     const counts = emptyCounts();
@@ -229,6 +231,10 @@ export class OntologyRecertificationImpact {
           ? target
           : await this.deps.resolvePackage(ontologyVersion);
       } catch {
+        if (unreadableEvidence === 'omit') {
+          counts.skipped_count += group.length;
+          continue;
+        }
         counts.unreadable_count += group.length;
         items.push(...group.map((candidate) => impactItem(candidate, {
           assessment: 'ontology_unreadable',
@@ -239,6 +245,10 @@ export class OntologyRecertificationImpact {
         continue;
       }
       if (base.package.ontology_kind !== ontologyKind) {
+        if (otherKindEvidence === 'omit') {
+          counts.skipped_count += group.length;
+          continue;
+        }
         counts.evidence_mismatch_count += group.length;
         items.push(...group.map((candidate) => impactItem(candidate, {
           assessment: 'evidence_mismatch',

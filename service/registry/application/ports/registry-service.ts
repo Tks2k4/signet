@@ -1995,6 +1995,10 @@ export type OntologyRecertificationImpactQuery = {
   base_ontology_version?: string;
   limit?: number;
   offset?: number;
+  /** Internal attention-inbox scan filter; not exposed on the HTTP contract. */
+  other_kind_evidence?: 'mismatch' | 'omit';
+  /** Internal attention-inbox scan filter; not exposed on the HTTP contract. */
+  unreadable_evidence?: 'report' | 'omit';
 };
 
 export type OntologyRecertificationImpactCurrent = {

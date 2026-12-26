@@ -38,6 +38,7 @@ export {
   serializeTufInstallState,
   verifyTufInstallState,
   tufClientStatePreviousInputs,
+  verifyTufClientState,
   verifyTufMirrorsMetadata,
   verifyTufRootMetadata,
   verifyTufSnapshotMetadata,
@@ -47,6 +48,9 @@ export {
 export type {
   TufClientState,
   TufClientStateEntry,
+  TufClientStateVerification,
+  TufClientStateVerificationChecks,
+  TufClientStateVerificationInput,
   TufClientRefreshInput,
   TufClientRefreshResult,
   TufClientStatePreviousInputs,

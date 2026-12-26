@@ -264,16 +264,16 @@ CLI reads and the anonymous read-only webapp page `/tuf` (local validation,
 fail-closed `Content-Digest` verification on raw reads) are delivered over the
 same core (metadata role input accepts `root`, `targets`, `snapshot`,
 `timestamp`, or `mirrors`, plus delegated role names), plus offline
-`registry-operator verify tuf-root|tuf-snapshot|tuf-timestamp|tuf-targets|tuf-mirrors`
-metadata verification (`--delegated-role name=file`, optional
+`registry-operator verify tuf-root|tuf-snapshot|tuf-timestamp|tuf-targets|tuf-mirrors|tuf-client-state`
+metadata/client-state verification (`--delegated-role name=file`, optional
 `--previous-delegated-role name=file`, optional `--previous-mirrors file`,
 optional `--select-kind metadata|target --select-path <path>`) and
 TypeScript/Python SDK verifier helpers
 (`verifyTufRootMetadata`/`verifyTufSnapshotMetadata`/
-`verifyTufTimestampMetadata`/`verifyTufTargetsMetadata`/`verifyTufMirrorsMetadata`,
+`verifyTufTimestampMetadata`/`verifyTufTargetsMetadata`/`verifyTufMirrorsMetadata`/`verifyTufClientState`,
 `verify_tuf_root_metadata`/`verify_tuf_snapshot_metadata`/
 `verify_tuf_timestamp_metadata`/`verify_tuf_targets_metadata`/
-`verify_tuf_mirrors_metadata`, plus
+`verify_tuf_mirrors_metadata`/`verify_tuf_client_state`, plus
 `selectTufMirrorCandidates`/`select_tuf_mirror_candidates`) for root pins,
 self/old-root thresholds, standalone root-bound snapshot/timestamp
 verification (optional binding checks against supplied targets/delegated/snapshot
@@ -346,10 +346,12 @@ client state persistence (SDK `createTufClientState`/`parseTufClientState`/
 `serializeTufClientState`/`tufClientStatePreviousInputs` and Python
 equivalents, plus optional `--state <file>` on `tuf sync-metadata`/
 `fetch-target`/`fetch-targets`; caller-managed local state, structural
-validation only, atomic write only on success). TUF writes remain API-only.
-Raw reads re-hash exact bytes locally and fail closed without a matching
-`Content-Digest`. Existing `PUBLIC_KEY` and publication verification semantics
-are unchanged. Authenticated client state custody,
+validation only, atomic write only on success), and offline client-state
+re-authentication against a pinned root (SDK `verifyTufClientState`/
+`verify_tuf_client_state`, CLI `verify tuf-client-state`). TUF writes remain
+API-only. Raw reads re-hash exact bytes locally and fail closed without a
+matching `Content-Digest`. Existing `PUBLIC_KEY` and publication verification
+semantics are unchanged. Remote authenticated client state custody,
 a complete install/update client protocol, online timestamp scheduling,
 automatic/unattended pruning or deletion, crash-atomic multi-file prune
 transactions, and full updater interoperability remain follow-up work.

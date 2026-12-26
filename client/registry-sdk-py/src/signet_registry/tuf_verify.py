@@ -593,6 +593,31 @@ class TufTargetsVerification:
 
 
 @dataclass(frozen=True)
+class TufClientStateVerificationChecks:
+    state_valid: bool
+    root_sha256_matches_pin: bool
+    state_root_sha256_matches: bool
+    state_root_version_matches: bool
+    state_repository_id_matches: bool
+    state_consistent_snapshot_matches: bool
+    metadata_verified: bool
+
+
+@dataclass(frozen=True)
+class TufClientStateVerification:
+    valid: bool
+    reason: str
+    state_version: int
+    repository_id: str
+    root_sha256: str
+    root_version: int
+    consistent_snapshot: bool
+    checks: TufClientStateVerificationChecks
+    message: Optional[str] = None
+    chain: Optional[TufTargetsVerification] = None
+
+
+@dataclass(frozen=True)
 class _ParsedMetadata:
     role: str
     envelope: dict[str, Any]
@@ -5642,6 +5667,168 @@ def tuf_client_state_previous_inputs(state: TufClientState) -> dict[str, Any]:
         }
     return result
 
+
+
+def verify_tuf_client_state(
+    *,
+    state: Union[TufClientState, Mapping[str, Any], BytesLike],
+    root: BytesLike,
+    expected_root_sha256: str,
+    repository_id: Optional[str] = None,
+    now: Optional[Union[datetime, str, int, float]] = None,
+    require_pqc: bool = True,
+) -> TufClientStateVerification:
+    """Re-authenticate a persisted TUF client state against a pinned root offline.
+
+    Parses/validates the state document, matches its root context against the
+    pinned root digest and root metadata, then runs the full TUF chain
+    verification over the embedded timestamp/snapshot/targets/delegated
+    metadata. Returns a structured verdict; profile/crypto failures return
+    ``valid=False`` rather than raising.
+    """
+    checks: dict[str, Any] = {
+        "state_valid": False,
+        "root_sha256_matches_pin": False,
+        "state_root_sha256_matches": False,
+        "state_root_version_matches": False,
+        "state_repository_id_matches": False,
+        "state_consistent_snapshot_matches": False,
+        "metadata_verified": False,
+    }
+    details: dict[str, Any] = {
+        "state_version": 1,
+        "repository_id": "",
+        "root_sha256": "",
+        "root_version": 0,
+        "consistent_snapshot": False,
+        "chain": None,
+    }
+    try:
+        if isinstance(state, TufClientState):
+            normalized = _validate_client_state_value(_client_state_payload(state))
+        elif isinstance(state, Mapping):
+            normalized = _validate_client_state_value(dict(state))
+        elif isinstance(state, (str, bytes, bytearray)):
+            normalized = parse_tuf_client_state(state)
+        else:
+            _invalid_client_state(
+                "TUF client state verification input must be a TUF client state, object, or document."
+            )
+        checks["state_valid"] = True
+        details.update(
+            state_version=1,
+            repository_id=normalized.repository_id,
+            root_sha256=normalized.root_sha256,
+            root_version=normalized.root_version,
+            consistent_snapshot=normalized.consistent_snapshot,
+        )
+
+        if not isinstance(expected_root_sha256, str) or _SHA256_HEX.fullmatch(expected_root_sha256) is None:
+            _fail(
+                "TUF_ROOT_SHA256_INVALID",
+                "Expected root SHA-256 must be 64 lowercase hex characters.",
+            )
+        root_bytes = _to_bytes(root)
+        root_sha = _sha256_hex(root_bytes)
+        checks["root_sha256_matches_pin"] = root_sha == expected_root_sha256
+        checks["state_root_sha256_matches"] = normalized.root_sha256 == root_sha
+        if not checks["root_sha256_matches_pin"]:
+            _fail(
+                "TUF_ROOT_SHA256_MISMATCH",
+                "Root document does not match the expected SHA-256.",
+            )
+        if not checks["state_root_sha256_matches"]:
+            _fail(
+                "TUF_CLIENT_STATE_INVALID",
+                "TUF client state root_sha256 does not match the pinned root document.",
+            )
+
+        root_parsed = _parse_root_metadata_bytes(root_bytes, repository_id)
+        root_signed = root_parsed.signed
+        checks["state_root_version_matches"] = (
+            normalized.root_version == int(float(root_signed["version"]))
+        )
+        checks["state_repository_id_matches"] = (
+            normalized.repository_id == root_signed["signet"]["repository_id"]
+        )
+        checks["state_consistent_snapshot_matches"] = (
+            normalized.consistent_snapshot
+            == (root_signed.get("consistent_snapshot") is True)
+        )
+        if not checks["state_root_version_matches"]:
+            _fail(
+                "TUF_CLIENT_STATE_INVALID",
+                "TUF client state root_version does not match the pinned root version.",
+            )
+        if not checks["state_repository_id_matches"]:
+            _fail(
+                "TUF_CLIENT_STATE_INVALID",
+                "TUF client state repository_id does not match the pinned root repository.",
+            )
+        if not checks["state_consistent_snapshot_matches"]:
+            _fail(
+                "TUF_CLIENT_STATE_INVALID",
+                "TUF client state consistent_snapshot does not match the pinned root.",
+            )
+
+        chain = verify_tuf_targets_metadata(
+            root=root_bytes,
+            targets=normalized.targets.text.encode("utf-8"),
+            expected_root_sha256=expected_root_sha256,
+            snapshot=(
+                normalized.snapshot.text.encode("utf-8")
+                if normalized.snapshot is not None
+                else None
+            ),
+            timestamp=(
+                normalized.timestamp.text.encode("utf-8")
+                if normalized.timestamp is not None
+                else None
+            ),
+            delegated_roles=(
+                {
+                    role_name: entry.text.encode("utf-8")
+                    for role_name, entry in normalized.delegated.items()
+                }
+                if normalized.delegated
+                else None
+            ),
+            repository_id=repository_id,
+            now=now,
+            require_pqc=require_pqc,
+        )
+        details["chain"] = chain
+        checks["metadata_verified"] = chain.valid
+        if not chain.valid:
+            return TufClientStateVerification(
+                valid=False,
+                reason=chain.reason,
+                message=chain.message,
+                checks=TufClientStateVerificationChecks(**checks),
+                **details,
+            )
+        return TufClientStateVerification(
+            valid=True,
+            reason="verified",
+            checks=TufClientStateVerificationChecks(**checks),
+            **details,
+        )
+    except TufClientStateError as error:
+        return TufClientStateVerification(
+            valid=False,
+            reason=error.code,
+            message=error.message,
+            checks=TufClientStateVerificationChecks(**checks),
+            **details,
+        )
+    except _TufError as error:
+        return TufClientStateVerification(
+            valid=False,
+            reason=error.code,
+            message=error.message,
+            checks=TufClientStateVerificationChecks(**checks),
+            **details,
+        )
 
 
 _TUF_INSTALL_STATE_MAX_BYTES = 1024 * 1024

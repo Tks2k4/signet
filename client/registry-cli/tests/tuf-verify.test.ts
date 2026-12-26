@@ -10,6 +10,7 @@ import { parseArgs, runCli } from '../src/operator.js';
 import { runTufCommand as runTufCommandRaw } from '../src/tuf.js';
 import {
   canonicalJsonString,
+  runVerifyTufClientStateCommand as runVerifyTufClientStateCommandRaw,
   runVerifyTufMirrorsCommand as runVerifyTufMirrorsCommandRaw,
   runVerifyTufRootCommand as runVerifyTufRootCommandRaw,
   runVerifyTufSnapshotCommand as runVerifyTufSnapshotCommandRaw,
@@ -42,6 +43,8 @@ const runVerifyTufTargetsCommand: typeof runVerifyTufTargetsCommandRaw = (args, 
   runVerifyTufTargetsCommandRaw({ 'allow-classical': true, ...args }, options);
 const runVerifyTufTimestampCommand: typeof runVerifyTufTimestampCommandRaw = (args, options) =>
   runVerifyTufTimestampCommandRaw({ 'allow-classical': true, ...args }, options);
+const runVerifyTufClientStateCommand: typeof runVerifyTufClientStateCommandRaw = (args, options) =>
+  runVerifyTufClientStateCommandRaw({ 'allow-classical': true, ...args }, options);
 const runVerifyTufMirrorsCommand: typeof runVerifyTufMirrorsCommandRaw = (args, options) =>
   runVerifyTufMirrorsCommandRaw({ 'allow-classical': true, ...args }, options);
 
@@ -1407,6 +1410,26 @@ describe('local TUF verification CLI commands', () => {
         root: '/tmp/root.json',
         'root-sha256': 'a'.repeat(64),
         targets: '/tmp/targets.json',
+      },
+    });
+    expect(
+      parseArgs([
+        'verify',
+        'tuf-client-state',
+        '--root',
+        '/tmp/root.json',
+        '--root-sha256',
+        'a'.repeat(64),
+        '--state',
+        '/tmp/state.json',
+      ]),
+    ).toEqual({
+      group: 'verify',
+      action: 'tuf-client-state',
+      args: {
+        root: '/tmp/root.json',
+        'root-sha256': 'a'.repeat(64),
+        state: '/tmp/state.json',
       },
     });
   });
@@ -3581,6 +3604,137 @@ describe('TUF sync-metadata CLI command', () => {
         { fetchFn, log: () => {} },
       ),
     ).rejects.toThrow(/--state cannot be combined with --previous-targets/);
+  });
+
+  it('authenticates persisted client state against the pinned root', async () => {
+    const repo = createSyncCliRepository(true);
+    const files = await localSyncFiles({
+      'root.json': repo.root.text,
+      'mirrors.json': repo.mirrors.text,
+      'bad-state.json': '{not-json',
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-verify-state-'));
+    tempDirs.push(outDir);
+    const outputDir = path.join(outDir, 'metadata');
+    const statePath = path.join(outDir, 'state.json');
+    const base = 'https://mirror.example.test/meta/';
+    const routes: Record<string, string> = {
+      [`${base}timestamp.json`]: repo.timestamp.text,
+      [`${base}1.snapshot.json`]: repo.snapshot.text,
+      [`${base}1.targets.json`]: repo.targets.text,
+      [`${base}2.skill-targets.json`]: repo.delegated!.text,
+    };
+    const fetchFn: typeof fetch = async (input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = routes[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    const seeded = await runTufCommand(
+      syncEnv,
+      'sync-metadata',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'output-dir': outputDir,
+        state: statePath,
+        now: NOW,
+      },
+      { fetchFn, log: () => {} },
+    );
+    expect(seeded).toMatchObject({ valid: true, state_file: statePath });
+
+    const logs: string[] = [];
+    const verified = await runVerifyTufClientStateCommand(
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root.document_sha256,
+        state: statePath,
+        now: NOW,
+      },
+      { log: (line) => logs.push(line) },
+    );
+    expect(verified).toMatchObject({
+      valid: true,
+      reason: 'verified',
+      state_version: 1,
+      repository_id: 'signet-local-test',
+      root_sha256: repo.root.document_sha256,
+      root_version: 1,
+      consistent_snapshot: true,
+      checks: {
+        state_valid: true,
+        root_sha256_matches_pin: true,
+        state_root_sha256_matches: true,
+        state_root_version_matches: true,
+        state_repository_id_matches: true,
+        state_consistent_snapshot_matches: true,
+        metadata_verified: true,
+      },
+      chain: {
+        valid: true,
+        reason: 'verified',
+        checks: { delegated_roles_verified: true },
+      },
+    });
+    expect(JSON.parse(logs[0]!)).toMatchObject({ valid: true, reason: 'verified' });
+
+    await expect(
+      runVerifyTufClientStateCommand(
+        {
+          root: files['root.json']!,
+          'root-sha256': 'cd'.repeat(32),
+          state: statePath,
+          now: NOW,
+        },
+        { log: () => {} },
+      ),
+    ).rejects.toThrow(/TUF client state verification failed: TUF_ROOT_SHA256_MISMATCH/);
+    await expect(
+      runVerifyTufClientStateCommand(
+        {
+          root: files['root.json']!,
+          'root-sha256': repo.root.document_sha256,
+          state: statePath,
+          now: ROOT_EXPIRES,
+        },
+        { log: () => {} },
+      ),
+    ).rejects.toThrow(/TUF client state verification failed: TUF_ROOT_EXPIRED/);
+    await expect(
+      runVerifyTufClientStateCommand(
+        {
+          root: files['root.json']!,
+          'root-sha256': repo.root.document_sha256,
+          state: files['bad-state.json']!,
+          now: NOW,
+        },
+        { log: () => {} },
+      ),
+    ).rejects.toThrow(/TUF client state verification failed: TUF_CLIENT_STATE_INVALID/);
+  });
+
+  it('validates verify tuf-client-state usage arguments', async () => {
+    await expect(
+      runVerifyTufClientStateCommand({}, { log: () => {} }),
+    ).rejects.toThrow(/Usage: registry-operator verify tuf-client-state.*missing required --root/);
+    await expect(
+      runVerifyTufClientStateCommand({ root: '/tmp/root.json' }, { log: () => {} }),
+    ).rejects.toThrow(/missing required --root-sha256/);
+    await expect(
+      runVerifyTufClientStateCommand(
+        { root: '/tmp/root.json', 'root-sha256': 'a'.repeat(64) },
+        { log: () => {} },
+      ),
+    ).rejects.toThrow(/missing required --state/);
+    await expect(
+      runVerifyTufClientStateCommand(
+        { root: '/tmp/root.json', 'root-sha256': 'A'.repeat(64), state: '/tmp/state.json' },
+        { log: () => {} },
+      ),
+    ).rejects.toThrow(/--root-sha256 must be 64 lowercase hex characters/);
   });
 
   it('rejects invalid, root-mismatched, or flag-conflicting client state before fetching', async () => {

@@ -318,10 +318,11 @@ Honest boundaries:
   publication envelopes, with read-only HTTP/MCP/SDK/CLI inspection surfaces
   and offline root/snapshot/timestamp/targets/delegated/mirrors metadata
   verification via `registry-operator verify
-  tuf-root|tuf-snapshot|tuf-timestamp|tuf-targets|tuf-mirrors`
+  tuf-root|tuf-snapshot|tuf-timestamp|tuf-targets|tuf-mirrors|tuf-client-state`
   (`--delegated-role name=file`, optional `--previous-delegated-role name=file`,
   optional `--previous-mirrors file`) and TypeScript/Python SDK verifier
-  helpers (including standalone snapshot/timestamp verification) plus offline
+  helpers (including standalone snapshot/timestamp verification and offline
+  client-state re-authentication against a pinned root) plus offline
   mirror candidate selection, bounded single-resource mirror
   fetch (`registry-operator tuf fetch`, `fetchTufMirrorResource`/
   `fetch_tuf_mirror_resource`), bounded verified root update
@@ -374,12 +375,13 @@ Honest boundaries:
   never read, directory checks inspect entries, backup identity verification
   with best-effort rollback, no automatic/wildcard deletion or unflagged
   recursive-directory/special-file removal), and bounded local
-  TUF client state persistence
-  (SDK state helpers plus `--state <file>` on `tuf sync-metadata`/
-  `tuf fetch-target`/`tuf fetch-targets`; caller-managed local state, structural validation only,
-  atomic write only on success; no TUF writes outside the API). It does not
-  replace `PUBLIC_KEY` or existing publication verification. Authenticated
-  client state custody, a complete install/update protocol, online timestamp
+  TUF client state persistence and offline re-authentication against a pinned
+  root (SDK state helpers plus `verifyTufClientState`/`verify_tuf_client_state`,
+  CLI `--state <file>` and `verify tuf-client-state`; caller-managed local
+  state, structural validation only, atomic write only on success; no TUF
+  writes outside the API). It does not
+  replace `PUBLIC_KEY` or existing publication verification. Remote
+  authenticated client state custody, a complete install/update protocol, online timestamp
   scheduling, automatic/unattended pruning or deletion, crash-atomic
   multi-file prune transactions, and `python-tuf`/`go-tuf` updater
   interoperability remain proposed; see

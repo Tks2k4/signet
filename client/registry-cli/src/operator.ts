@@ -57,6 +57,7 @@ import {
 } from './time-aware.js';
 import { runTufCommand } from './tuf.js';
 import {
+  runVerifyTufClientStateCommand,
   runVerifyTufMirrorsCommand,
   runVerifyTufRootCommand,
   runVerifyTufSnapshotCommand,
@@ -97,7 +98,7 @@ type CliCommand =
     }
   | {
       group: 'verify';
-      action: 'api' | 'mcp' | 'okta-config' | 'browser-session' | 'publication' | 'artifact' | 'provenance' | 'report-signatures' | 'lock' | 'tuf-root' | 'tuf-snapshot' | 'tuf-timestamp' | 'tuf-targets' | 'tuf-mirrors';
+      action: 'api' | 'mcp' | 'okta-config' | 'browser-session' | 'publication' | 'artifact' | 'provenance' | 'report-signatures' | 'lock' | 'tuf-root' | 'tuf-snapshot' | 'tuf-timestamp' | 'tuf-targets' | 'tuf-mirrors' | 'tuf-client-state';
       args: Record<string, string | boolean | string[] | undefined>;
     }
   | { group: 'bootstrap'; action: 'test'; args: Record<string, string | boolean | string[] | undefined> }
@@ -209,6 +210,7 @@ export async function runCli(argv: string[]) {
   if (command.action === 'tuf-root') return await runVerifyTufRootCommand(command.args);
   if (command.action === 'tuf-targets') return await runVerifyTufTargetsCommand(command.args);
   if (command.action === 'tuf-mirrors') return await runVerifyTufMirrorsCommand(command.args);
+  if (command.action === 'tuf-client-state') return await runVerifyTufClientStateCommand(command.args);
   if (command.action === 'tuf-snapshot') return await runVerifyTufSnapshotCommand(command.args);
   if (command.action === 'tuf-timestamp') return await runVerifyTufTimestampCommand(command.args);
       return await runVerifyBrowserSession(env, command.args);
@@ -332,7 +334,7 @@ export function parseArgs(argv: string[]): CliCommand {
   if (group === 'seed' && (action === 'skill' || action === 'agent' || action === 'bootstrap' || action === 'transparency-sample')) {
     return { group: 'seed', action, args };
   }
-  if (group === 'verify' && (action === 'api' || action === 'mcp' || action === 'okta-config' || action === 'browser-session' || action === 'publication' || action === 'artifact' || action === 'provenance' || action === 'report-signatures' || action === 'lock' || action === 'tuf-root' || action === 'tuf-snapshot' || action === 'tuf-timestamp' || action === 'tuf-targets' || action === 'tuf-mirrors')) {
+  if (group === 'verify' && (action === 'api' || action === 'mcp' || action === 'okta-config' || action === 'browser-session' || action === 'publication' || action === 'artifact' || action === 'provenance' || action === 'report-signatures' || action === 'lock' || action === 'tuf-root' || action === 'tuf-snapshot' || action === 'tuf-timestamp' || action === 'tuf-targets' || action === 'tuf-mirrors' || action === 'tuf-client-state')) {
     return { group: 'verify', action, args };
   }
   if (group === 'bootstrap' && action === 'test') {

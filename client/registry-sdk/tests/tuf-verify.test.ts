@@ -21,6 +21,7 @@ import {
   verifyTufInstallState,
   tufClientStatePreviousInputs,
   selectTufMirrorCandidates as selectTufMirrorCandidatesRaw,
+  verifyTufClientState as verifyTufClientStateRaw,
   verifyTufMirrorsMetadata as verifyTufMirrorsMetadataRaw,
   verifyTufRootMetadata as verifyTufRootMetadataRaw,
   verifyTufSnapshotMetadata as verifyTufSnapshotMetadataRaw,
@@ -43,6 +44,7 @@ const fetchTufVerifiedTarget = withClassicalOptOut(fetchTufVerifiedTargetRaw);
 const fetchTufVerifiedTargets = withClassicalOptOut(fetchTufVerifiedTargetsRaw);
 const refreshTufClient = withClassicalOptOut(refreshTufClientRaw);
 const selectTufMirrorCandidates = withClassicalOptOut(selectTufMirrorCandidatesRaw);
+const verifyTufClientState = withClassicalOptOut(verifyTufClientStateRaw);
 const verifyTufMirrorsMetadata = withClassicalOptOut(verifyTufMirrorsMetadataRaw);
 const verifyTufRootMetadata = withClassicalOptOut(verifyTufRootMetadataRaw);
 const verifyTufSnapshotMetadata = withClassicalOptOut(verifyTufSnapshotMetadataRaw);
@@ -4055,6 +4057,221 @@ describe('fetchTufVerifiedMetadata', () => {
     expect(
       parseTufClientState(serializeTufClientState(legacyChainNoDelegatedState)),
     ).toEqual(legacyChainNoDelegatedState);
+  });
+
+  it('re-authenticates persisted client state against a pinned root', async () => {
+    const repo = createSyncRepository({ consistentSnapshot: true, withDelegated: true });
+    const base = 'https://mirror.example.test/meta/';
+    const { fetchFn } = makeRouteFetch({
+      [`${base}timestamp.json`]: repo.timestamp!.text,
+      [`${base}1.snapshot.json`]: repo.snapshot!.text,
+      [`${base}1.targets.json`]: repo.targets.text,
+      [`${base}2.skill-targets.json`]: repo.delegated!.text,
+    });
+    const sync = await fetchTufVerifiedMetadata({
+      root: repo.root.text,
+      mirrors: repo.mirrors.text,
+      expectedRootSha256: repo.root.document_sha256,
+      now: NOW,
+      fetchFn,
+    });
+    expect(sync.valid).toBe(true);
+    const state = createTufClientState(sync);
+    const serialized = serializeTufClientState(state);
+
+    expect(
+      verifyTufClientState({
+        state: serialized,
+        root: Buffer.from(repo.root.text, 'utf8'),
+        expectedRootSha256: repo.root.document_sha256,
+        now: NOW,
+      }),
+    ).toMatchObject({
+      valid: true,
+      reason: 'verified',
+      state_version: 1,
+      repository_id: REPOSITORY_ID,
+      root_sha256: repo.root.document_sha256,
+      root_version: 1,
+      consistent_snapshot: true,
+      checks: {
+        state_valid: true,
+        root_sha256_matches_pin: true,
+        state_root_sha256_matches: true,
+        state_root_version_matches: true,
+        state_repository_id_matches: true,
+        state_consistent_snapshot_matches: true,
+        metadata_verified: true,
+      },
+      chain: {
+        valid: true,
+        reason: 'verified',
+        checks: { delegated_roles_verified: true },
+      },
+    });
+    expect(
+      verifyTufClientState({
+        state,
+        root: repo.root.text,
+        expectedRootSha256: repo.root.document_sha256,
+        now: NOW,
+      }),
+    ).toMatchObject({ valid: true, reason: 'verified' });
+
+    expect(
+      verifyTufClientState({
+        state: serialized,
+        root: repo.root.text,
+        expectedRootSha256: 'cd'.repeat(32),
+        now: NOW,
+      }),
+    ).toMatchObject({
+      valid: false,
+      reason: 'TUF_ROOT_SHA256_MISMATCH',
+      checks: {
+        state_valid: true,
+        root_sha256_matches_pin: false,
+        metadata_verified: false,
+      },
+    });
+
+    const other = createSyncRepository({ consistentSnapshot: true });
+    expect(
+      verifyTufClientState({
+        state: serialized,
+        root: other.root.text,
+        expectedRootSha256: other.root.document_sha256,
+        now: NOW,
+      }),
+    ).toMatchObject({
+      valid: false,
+      reason: 'TUF_CLIENT_STATE_INVALID',
+      checks: {
+        state_valid: true,
+        root_sha256_matches_pin: true,
+        state_root_sha256_matches: false,
+        metadata_verified: false,
+      },
+    });
+
+    expect(
+      verifyTufClientState({
+        state: serialized,
+        root: repo.root.text,
+        expectedRootSha256: repo.root.document_sha256,
+        now: ROOT_EXPIRES,
+      }),
+    ).toMatchObject({
+      valid: false,
+      reason: 'TUF_ROOT_EXPIRED',
+      checks: { state_valid: true, metadata_verified: false },
+      chain: { valid: false, reason: 'TUF_ROOT_EXPIRED' },
+    });
+  });
+
+  it('re-authenticates legacy root/targets client state and rejects malformed state', async () => {
+    const repo = createSyncRepository({ consistentSnapshot: false, withChain: false });
+    const base = 'https://mirror.example.test/meta/';
+    const { fetchFn } = makeRouteFetch({ [`${base}targets.json`]: repo.targets.text });
+    const sync = await fetchTufVerifiedMetadata({
+      root: repo.root.text,
+      mirrors: repo.mirrors.text,
+      expectedRootSha256: repo.root.document_sha256,
+      now: NOW,
+      fetchFn,
+    });
+    const state = serializeTufClientState(createTufClientState(sync));
+    expect(
+      verifyTufClientState({
+        state,
+        root: repo.root.text,
+        expectedRootSha256: repo.root.document_sha256,
+        now: NOW,
+      }),
+    ).toMatchObject({
+      valid: true,
+      reason: 'verified',
+      consistent_snapshot: false,
+      checks: { state_valid: true, metadata_verified: true },
+    });
+    expect(
+      verifyTufClientState({
+        state: '{not-json',
+        root: repo.root.text,
+        expectedRootSha256: repo.root.document_sha256,
+        now: NOW,
+      }),
+    ).toMatchObject({
+      valid: false,
+      reason: 'TUF_CLIENT_STATE_INVALID',
+      checks: { state_valid: false, metadata_verified: false },
+    });
+    expect(
+      verifyTufClientState({
+        state,
+        root: repo.root.text,
+        expectedRootSha256: 'not-a-sha',
+        now: NOW,
+      }),
+    ).toMatchObject({
+      valid: false,
+      reason: 'TUF_ROOT_SHA256_INVALID',
+      checks: { state_valid: true, metadata_verified: false },
+    });
+
+    const wrongRepository = verifyTufClientState({
+      state,
+      root: repo.root.text,
+      expectedRootSha256: repo.root.document_sha256,
+      repositoryId: 'other-repository',
+      now: NOW,
+    });
+    expect(wrongRepository.valid).toBe(false);
+    expect(wrongRepository.checks.state_valid).toBe(true);
+    expect(wrongRepository.checks.metadata_verified).toBe(false);
+
+    const pqcRequired = verifyTufClientState({
+      state,
+      root: repo.root.text,
+      expectedRootSha256: repo.root.document_sha256,
+      now: NOW,
+      requirePqc: true,
+    });
+    expect(pqcRequired).toMatchObject({
+      valid: false,
+      reason: 'TUF_PQC_THRESHOLD_NOT_MET',
+      checks: { state_valid: true, metadata_verified: false },
+      chain: { valid: false, reason: 'TUF_PQC_THRESHOLD_NOT_MET' },
+    });
+
+    // A structurally valid state with a forged embedded metadata signature
+    // passes parsing but fails full chain verification.
+    const tampered = JSON.parse(state) as {
+      targets: { text: string; length: number; sha256: string };
+    };
+    const tamperedTargets = JSON.parse(tampered.targets.text) as {
+      signatures: Array<{ sig: string }>;
+    };
+    const originalSig = tamperedTargets.signatures[0]!.sig;
+    tamperedTargets.signatures[0]!.sig =
+      (originalSig[0] === 'a' ? 'b' : 'a') + originalSig.slice(1);
+    const tamperedText = JSON.stringify(tamperedTargets, null, 2);
+    const tamperedBytes = Buffer.from(tamperedText, 'utf8');
+    tampered.targets.text = tamperedText;
+    tampered.targets.length = tamperedBytes.byteLength;
+    tampered.targets.sha256 = sha256Hex(tamperedBytes);
+    const forged = verifyTufClientState({
+      state: JSON.stringify(tampered),
+      root: repo.root.text,
+      expectedRootSha256: repo.root.document_sha256,
+      now: NOW,
+    });
+    expect(forged).toMatchObject({
+      valid: false,
+      reason: 'TUF_THRESHOLD_NOT_MET',
+      checks: { state_valid: true, metadata_verified: false },
+      chain: { valid: false, reason: 'TUF_THRESHOLD_NOT_MET' },
+    });
   });
 
   it('rejects malformed or tampered client state documents', async () => {

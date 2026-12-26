@@ -4530,6 +4530,38 @@ export async function runVerifyTufTimestampCommand(
   return result;
 }
 
+const CLIENT_STATE_USAGE =
+  'registry-operator verify tuf-client-state --root <file> --root-sha256 <hex> --state <file> [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]';
+
+export async function runVerifyTufClientStateCommand(
+  args: TufVerifyCliArgs,
+  options: RunTufVerifyCommandOptions = {},
+): Promise<TufClientStateVerification> {
+  const rootPath = requireStringArg(args, 'root', CLIENT_STATE_USAGE);
+  const expectedRootSha256 = requireSha256Arg(args, 'root-sha256', CLIENT_STATE_USAGE);
+  const statePath = requireStringArg(args, 'state', CLIENT_STATE_USAGE);
+  const repositoryId = readOptionalRepositoryIdArg(args, CLIENT_STATE_USAGE);
+  const now = readOptionalNowArg(args, CLIENT_STATE_USAGE);
+  const requirePqc = readTufRequirePqcFlag(args, CLIENT_STATE_USAGE);
+  const root = await readInputFile(rootPath, 'root');
+  const state = await readInputFile(statePath, 'state');
+
+  const result = verifyTufClientState({
+    root,
+    state,
+    expected_root_sha256: expectedRootSha256,
+    ...(repositoryId !== undefined ? { repository_id: repositoryId } : {}),
+    ...(now !== undefined ? { now } : {}),
+    require_pqc: requirePqc,
+  });
+  const log = options.log ?? console.log;
+  log(JSON.stringify(result, null, 2));
+  if (!result.valid) {
+    throw new Error(`TUF client state verification failed: ${result.reason}`);
+  }
+  return result;
+}
+
 export type TufSyncedMetadataDocument = {
   path: string;
   url: string;
@@ -6008,6 +6040,181 @@ export function tufClientStatePreviousInputs(state: TufClientState): TufClientSt
   }
   return result;
 }
+export type TufClientStateVerificationChecks = {
+  state_valid: boolean;
+  root_sha256_matches_pin: boolean;
+  state_root_sha256_matches: boolean;
+  state_root_version_matches: boolean;
+  state_repository_id_matches: boolean;
+  state_consistent_snapshot_matches: boolean;
+  metadata_verified: boolean;
+};
+
+export type TufClientStateVerification = {
+  valid: boolean;
+  reason: string;
+  message?: string;
+  state_version: 1;
+  repository_id: string;
+  root_sha256: string;
+  root_version: number;
+  consistent_snapshot: boolean;
+  checks: TufClientStateVerificationChecks;
+  /** Full chain verdict once embedded metadata verification runs. */
+  chain?: TufTargetsVerification;
+};
+
+export type TufClientStateVerificationInput = {
+  state: TufClientState | Uint8Array | string;
+  root: Uint8Array;
+  expected_root_sha256: string;
+  repository_id?: string;
+  now?: Date | number | string;
+  /** Require every role threshold to be met by valid ML-DSA-65 signatures alone (default true; false explicitly allows classical signatures). */
+  require_pqc?: boolean;
+};
+
+export function verifyTufClientState(
+  input: TufClientStateVerificationInput,
+): TufClientStateVerification {
+  const result: TufClientStateVerification = {
+    valid: false,
+    reason: 'TUF_VERIFICATION_FAILED',
+    state_version: 1,
+    repository_id: '',
+    root_sha256: '',
+    root_version: 0,
+    consistent_snapshot: false,
+    checks: {
+      state_valid: false,
+      root_sha256_matches_pin: false,
+      state_root_sha256_matches: false,
+      state_root_version_matches: false,
+      state_repository_id_matches: false,
+      state_consistent_snapshot_matches: false,
+      metadata_verified: false,
+    },
+  };
+  try {
+    if (typeof input !== 'object' || input === null) {
+      fail('TUF_CLIENT_STATE_INVALID', 'TUF client state verification input must be an object.');
+    }
+    let state: TufClientState;
+    try {
+      state =
+        typeof input.state === 'string' || input.state instanceof Uint8Array
+          ? parseTufClientState(input.state)
+          : validateTufClientStateValue(input.state);
+    } catch (error) {
+      if (error instanceof TufVerificationError) {
+        result.reason = error.code;
+        result.message = error.message;
+        return result;
+      }
+      throw error;
+    }
+    result.checks.state_valid = true;
+    result.state_version = state.state_version;
+    result.repository_id = state.repository_id;
+    result.root_sha256 = state.root_sha256;
+    result.root_version = state.root_version;
+    result.consistent_snapshot = state.consistent_snapshot;
+
+    if (
+      typeof input.expected_root_sha256 !== 'string' ||
+      !SHA256_HEX.test(input.expected_root_sha256)
+    ) {
+      fail(
+        'TUF_ROOT_SHA256_INVALID',
+        'Expected root SHA-256 must be 64 lowercase hex characters.',
+      );
+    }
+    if (!(input.root instanceof Uint8Array)) {
+      fail('TUF_DOCUMENT_INVALID', 'TUF root document must be bytes.');
+    }
+    const rootBytes = input.root;
+    const rootSha = sha256Hex(rootBytes);
+    result.checks.root_sha256_matches_pin = rootSha === input.expected_root_sha256;
+    result.checks.state_root_sha256_matches = state.root_sha256 === rootSha;
+    if (!result.checks.root_sha256_matches_pin) {
+      fail(
+        'TUF_ROOT_SHA256_MISMATCH',
+        'Root document does not match the expected SHA-256.',
+      );
+    }
+    if (!result.checks.state_root_sha256_matches) {
+      fail(
+        'TUF_CLIENT_STATE_INVALID',
+        'TUF client state root_sha256 does not match the pinned root document.',
+      );
+    }
+
+    const root = parseRootMetadataBytes(rootBytes, input.repository_id);
+    result.checks.state_root_version_matches = state.root_version === root.signed.version;
+    result.checks.state_repository_id_matches =
+      state.repository_id === root.signed.signet.repository_id;
+    result.checks.state_consistent_snapshot_matches =
+      state.consistent_snapshot === (root.signed.consistent_snapshot === true);
+    if (!result.checks.state_root_version_matches) {
+      fail(
+        'TUF_CLIENT_STATE_INVALID',
+        'TUF client state root_version does not match the pinned root version.',
+      );
+    }
+    if (!result.checks.state_repository_id_matches) {
+      fail(
+        'TUF_CLIENT_STATE_INVALID',
+        'TUF client state repository_id does not match the pinned root repository.',
+      );
+    }
+    if (!result.checks.state_consistent_snapshot_matches) {
+      fail(
+        'TUF_CLIENT_STATE_INVALID',
+        'TUF client state consistent_snapshot does not match the pinned root.',
+      );
+    }
+
+    const bytes = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'utf8'));
+    const delegatedRoles =
+      state.delegated !== undefined
+        ? Object.fromEntries(
+            Object.entries(state.delegated).map(([roleName, entry]) => [
+              roleName,
+              bytes(entry.text),
+            ]),
+          )
+        : undefined;
+    const chain = verifyTufTargetsMetadata({
+      root: rootBytes,
+      targets: bytes(state.targets.text),
+      ...(state.snapshot !== undefined ? { snapshot: bytes(state.snapshot.text) } : {}),
+      ...(state.timestamp !== undefined ? { timestamp: bytes(state.timestamp.text) } : {}),
+      ...(delegatedRoles !== undefined ? { delegated_roles: delegatedRoles } : {}),
+      expected_root_sha256: input.expected_root_sha256,
+      ...(input.repository_id !== undefined ? { repository_id: input.repository_id } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+      ...(input.require_pqc !== undefined ? { require_pqc: input.require_pqc } : {}),
+    });
+    result.chain = chain;
+    result.checks.metadata_verified = chain.valid;
+    if (!chain.valid) {
+      result.reason = chain.reason;
+      if (chain.message !== undefined) result.message = chain.message;
+      return result;
+    }
+    result.valid = true;
+    result.reason = 'verified';
+    return result;
+  } catch (error) {
+    if (error instanceof TufVerificationError) {
+      result.reason = error.code;
+      result.message = error.message;
+      return result;
+    }
+    throw error;
+  }
+}
+
 export type TufInstallStateTarget = {
   sha256: string;
   length: number;

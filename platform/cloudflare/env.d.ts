@@ -105,6 +105,7 @@ declare namespace Cloudflare {
     TUF_ROOT_BOOTSTRAP: string;
     OKTA_MODE: string;
     API_KEY_PEPPER: string;
+    API_KEY_PREVIOUS_PEPPER?: string;
   }
 }
 

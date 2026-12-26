@@ -24,6 +24,7 @@ One Secrets Manager secret per key, under `<secret_prefix>/` (default
 | `fuseki-admin-password` | `fuseki-admin-password` | fuseki |
 | `redis-url` | `redis-url` | api, mcp |
 | `api-key-pepper` | `api-key-pepper` | api, mcp |
+| `api-key-previous-pepper` | `api-key-previous-pepper` | api, mcp (pepper rotation window only) |
 | `tessera-log-private-key` | `tessera-log-private-key` | tessera-sidecar |
 | `tessera-log-note-key` | `tessera-log-note-key` | tessera-sidecar (note mode) |
 | `tessera-sidecar-auth-token` | `tessera-sidecar-auth-token` | api, tessera-sidecar |
@@ -44,6 +45,8 @@ AWS SDK picks up the web-identity credentials automatically. There are no
 - **Operator-seeded** (never in Terraform state, never in Helm values):
   `okta-client-secret`, `tessera-log-private-key`, `tessera-log-note-key`,
   `tessera-sidecar-auth-token`, `shacl-runtime-token`, `d1-api-token`,
+  `api-key-previous-pepper` (only versioned during a pepper rotation window;
+  see `docs/runbooks/secret-rotation.md`),
   `witness-gossip-api-key` (a registry API key with transparency write scope;
   only needed when `witnessGossip.enabled`).
 

@@ -114,10 +114,111 @@ fail until the new value lands.
 
 ## API key pepper (`api-key-pepper`)
 
-**Do not rotate today.** The hash verification accepts a single pepper, so
-rotation invalidates every existing API key. Rotating requires first shipping
-dual-pepper verification (accept old + new during a migration window) plus a
-rehash path — tracked as future work in the ecosystem review.
+API-key hashes are verified and transparently rehashed to the current pepper
+during a rotation window:
+
+- `API_KEY_PEPPER` is the current pepper (used for new keys, key rotations,
+  and the target of every rehash).
+- `API_KEY_PREVIOUS_PEPPER` optionally holds the **old** pepper during the
+  window. Verification tries the current pepper first, then the previous
+  pepper. A successful legacy or previous-pepper match is rehashed in place to
+  the current pepper; revoked/expired rows do not authenticate or rehash.
+- `API_KEY_PREVIOUS_PEPPER` must be paired with a different `API_KEY_PEPPER`
+  (startup fails if it is set without a current pepper or equals it). Once
+  every live key has authenticated at least once during the window, clear the
+  previous pepper; remaining old-pepper hashes stop verifying.
+- Lazy rehash has no dedicated progress counter: track the window until every
+  active key has made a successful request (or rotate/revoke idle keys through
+  `/v1/api-keys/{keyId}/rotate`). Include long-interval automation keys
+  (webhook drain, revalidation, witness gossip CronJobs) and use
+  `GET /v1/api-keys` `last_used_at` as a rough progress check. Keep api and mcp
+  on the same new+old pepper pair and restart both together; a key rehashed by
+  an updated pod is rejected by a not-yet-restarted pod that only knows the old
+  pepper.
+
+### Helm / ESO deployment
+
+1. Apply the module update if needed so the `api-key-previous-pepper` secret
+   container exists, then seed the old pepper as the previous-pepper secret
+   before changing the current value:
+
+   ```bash
+   OLD=$(aws secretsmanager get-secret-value --secret-id <prefix>/api-key-pepper \
+     --query SecretString --output text)
+   aws secretsmanager put-secret-value --secret-id <prefix>/api-key-previous-pepper \
+     --secret-string "$OLD"
+   ```
+
+2. Rotate `<prefix>/api-key-pepper` to the **new** pepper first (replace the
+   Terraform-managed `random_password.api_key_pepper`, e.g. with
+   `terraform apply -replace=<module>.random_password.api_key_pepper`, or
+   update the secret when it is operator-managed). Confirm the remote
+   `api-key-pepper` value now differs from the seeded previous pepper, then
+   set `secrets.external.syncPreviousPepper: true` in the environment values
+   so ESO maps `<prefix>/api-key-previous-pepper` into the release Secret.
+   Both api and mcp deployments already read optional
+   `API_KEY_PREVIOUS_PEPPER`. Enabling the sync before rotating the current
+   pepper would momentarily expose two identical values, which startup
+   validation rejects.
+3. Force-sync the ExternalSecret, confirm the synced `signet` Secret contains
+   the new current pepper and the old previous pepper (and that they differ),
+   then restart **api and mcp together**;
+
+   ```bash
+   kubectl -n signet annotate externalsecret signet force-sync=$(date +%s) --overwrite
+   kubectl -n signet rollout restart deploy/signet-api deploy/signet-mcp
+   kubectl -n signet rollout status deploy/signet-api deploy/signet-mcp
+   ```
+
+4. After the migration window (all live keys verified at least once), set
+   `secrets.external.syncPreviousPepper: false`, remove the remote previous
+   pepper version/key, force-sync, confirm `api-key-previous-pepper` is gone
+   from the `signet` Secret, and restart api/mcp again so the old pepper is no
+   longer loaded.
+
+For a local/non-ESO chart Secret (`secrets.create: true`, local/dev only —
+operator secrets never belong in production Helm values), set
+`secrets.apiKeyPepper` to the new value and `secrets.apiKeyPreviousPepper` to
+the old value for the window, then `helm upgrade` and restart
+`deploy/signet-api` and `deploy/signet-mcp` so pods load the change. Clearing
+requires the same `helm upgrade` + rollout restart; otherwise running pods
+keep accepting the old pepper until an unrelated restart.
+
+### Cloudflare-native lane
+
+The api and mcp Workers share the same D1 key store. Each `wrangler secret put`
+deploys a new Worker version immediately, so write **both** the new current
+pepper and the old previous pepper in one `wrangler secret bulk` call per
+Worker to avoid a version that rejects all existing keys. Prepare a private
+JSON file outside the repo (mode 600) containing both values:
+
+```json
+{ "API_KEY_PEPPER": "<new-pepper>", "API_KEY_PREVIOUS_PEPPER": "<old-pepper>" }
+```
+
+Then apply it to both Workers back-to-back during a low-traffic window:
+
+```bash
+npx wrangler secret bulk /secure/path/wrangler-pepper-secrets.json --config wrangler.toml
+npx wrangler secret bulk /secure/path/wrangler-pepper-secrets.json --config wrangler.api.toml
+```
+
+Securely delete the temporary JSON file (and avoid shell history) once both
+commands succeed.
+
+Between those two commands one Worker has new+old while the other is still
+old-only; a key rehashed by the updated Worker is rejected by the old-only
+Worker until the second command completes (clients should retry). Let the
+rehash window run, then remove the previous pepper explicitly from both
+Workers:
+
+```bash
+npx wrangler secret delete API_KEY_PREVIOUS_PEPPER --config wrangler.toml
+npx wrangler secret delete API_KEY_PREVIOUS_PEPPER --config wrangler.api.toml
+```
+
+This works with existing keys; if you want an immediate cutover instead,
+rotate/revoke the affected keys through the API-key management endpoints.
 
 ## Witness gossip API key (`witness-gossip-api-key`)
 

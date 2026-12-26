@@ -233,7 +233,10 @@ reads. The api's `GET /v1/skills` is public by design.)
 - `NODE_ENV=production` **refuses** `AUTH_MODE=api_key` — that is the
   service's posture, not a config bug.
 - The pepper must be identical on mcp and api, or API keys resolve on one
-  plane and 401 on the other.
+  plane and 401 on the other. For a rotation window, set the same
+  `API_KEY_PEPPER` (new) and `API_KEY_PREVIOUS_PEPPER` (old) secrets on both
+  Workers, then remove the previous pepper after existing keys have rehashed
+  (see `docs/runbooks/secret-rotation.md`).
 - Worker names are the identity: renaming after deploy creates a new Worker
   (old URLs/versions stay).
 - The sidecars Worker builds images locally on deploy (Docker) and pushes

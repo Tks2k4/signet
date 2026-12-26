@@ -1823,8 +1823,13 @@ Default scope is `read`; default TTL is `API_KEY_DEFAULT_TTL_DAYS`. Secrets are
 stored only as `scrypt` hashes with a random per-key salt and the
 `API_KEY_PEPPER` mixed into the salt material (the pepper is required in
 production); legacy pepper-salted hashes are verified and upgraded in place on
-their first successful use. The plaintext token (`agk_<key_id>_<secret>`) is
-returned once.
+their first successful use. During a pepper rotation window,
+`API_KEY_PREVIOUS_PEPPER` may hold the old pepper: verification accepts the
+current pepper first and then the previous pepper, and a successful legacy or
+previous-pepper match is transparently rehashed to the current pepper while
+updating `last_used_at` (revoked/expired rows never authenticate or rehash).
+`API_KEY_PREVIOUS_PEPPER` requires `API_KEY_PEPPER` and must differ from it.
+The plaintext token (`agk_<key_id>_<secret>`) is returned once.
 
 **Write scopes** are fine-grained per area: `skills:write`, `agents:write`,
 `advisories:write`, `attestations:write`, `public-keys:write`,

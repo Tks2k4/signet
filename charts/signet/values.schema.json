@@ -419,7 +419,11 @@
         },
         "apiKeyPepper": {
           "type": "string",
-          "description": "HMAC pepper for self-serve API-key hashing; required in production."
+          "description": "Scrypt pepper for self-serve API-key hashing; required in production."
+        },
+        "apiKeyPreviousPepper": {
+          "type": "string",
+          "description": "Optional previous pepper accepted during a rotation window; matches rehash to apiKeyPepper."
         },
         "redisUrl": {
           "type": "string"
@@ -457,6 +461,10 @@
             },
             "refreshInterval": {
               "type": "string"
+            },
+            "syncPreviousPepper": {
+              "type": "boolean",
+              "description": "Sync <prefix>/api-key-previous-pepper into the release Secret during a pepper rotation window."
             }
           }
         },

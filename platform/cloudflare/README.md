@@ -124,7 +124,8 @@ each against its own wrangler config, covering:
   each migration as one atomic batch (see `service/*/persistence/migrator.ts`).
 - **Config.** `wrangler.toml`'s `[vars]` carry the service configuration
   (`loadEnv` reads them; bindings are ignored). Production deployments
-  override `API_KEY_PEPPER`, set `NODE_ENV=production` (which the service
+  override `API_KEY_PEPPER` (and optionally set `API_KEY_PREVIOUS_PEPPER` on
+  both Workers during a rotation window), set `NODE_ENV=production` (which the service
   validates strictly: real Okta, CORS allowlist, explicit pepper), and keep
   secrets out of the committed file. The API Worker also exposes opt-in
   writer isolation via `REGISTRY_NAMESPACE_ENFORCEMENT` and

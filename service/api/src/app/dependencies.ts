@@ -231,7 +231,10 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
   const agentRegistry = new GraphAgentRegistry(registryCore.service);
   const skillRegistry = new GraphSkillRegistry(registryCore.service);
   const audit = new FanoutAuditPublisher([new LogAuditPublisher(baseLogger), new SqliteAuditPublisher(dbProvider)]);
-  const apiKeys = new SqliteApiKeyStore(dbProvider, env.API_KEY_PEPPER ? { pepper: env.API_KEY_PEPPER } : {});
+  const apiKeys = new SqliteApiKeyStore(dbProvider, {
+    ...(env.API_KEY_PEPPER ? { pepper: env.API_KEY_PEPPER } : {}),
+    ...(env.API_KEY_PREVIOUS_PEPPER ? { previousPepper: env.API_KEY_PREVIOUS_PEPPER } : {}),
+  });
 
   return {
     ready: dbProvider.ready,

@@ -61,7 +61,10 @@ that owns Terraform state and applies them.
   it into api/mcp, pins `sslmode=verify-full`). Without it, verified
   connections fail (never runs with an unverified fallback).
 - Secrets: signet-owned AWS Secrets Manager at `signet-<env>/runtime/*`, injected
-  into the `signet` Secret by ESO. See `charts/signet/SECRETS.md`.
+  into the `signet` Secret by ESO. See `charts/signet/SECRETS.md`. API-key
+  pepper rotation uses `API_KEY_PREVIOUS_PEPPER`; enable
+  `secrets.external.syncPreviousPepper` only during the rehash window (see
+  `docs/runbooks/secret-rotation.md`).
 - Exposure: internal ALB ingress with TLS at
   `signet{,.dev,.staging}.internal.example.com` (`ingress.className: alb`,
   `alb.ingress.kubernetes.io/scheme: internal`).

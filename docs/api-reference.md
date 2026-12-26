@@ -1391,8 +1391,9 @@ as a stale row; changes after the load remain outside this best-effort read
 snapshot. Counts distinguish skipped, unbound, invalid-evidence,
 evidence-mismatch, aligned, impacted, and unreadable rows. `scanned_count`
 covers all scanned version nodes; `skipped_count` reflects scan-time lifecycle
-or base-ontology filtering, while a candidate rejected by the fresh lifecycle
-check is counted as invalid evidence.
+or base-ontology filtering and internal attention-scan kind/unreadable
+omissions, while a candidate rejected by the fresh lifecycle check is counted
+as invalid evidence.
 
 With a verified operator-current target of the requested kind, the query
 groups candidates by bound version, resolves each package once, and compares it
@@ -1573,18 +1574,19 @@ nothing:
   `ontology_current_undeclared` / `ontology_current_cleared` item (no
   equivalent warning for `registry_shape`);
 - for each declared `skill_area` and/or `registry_shape` current, that kind's
-  certified impact queue is read (`lifecycle=certified`, `limit=200`) and each
-  row emits `ontology_impact_<assessment>` (`evidence_mismatch` is `critical`;
+  certified impact queue is read (`lifecycle=certified`, `limit=200`; when both
+  kinds are declared, legal evidence bound to the other kind is omitted inside
+  the core scan before pagination and totals, and unreadable evidence is
+  omitted from later declared-kind scans after a successful scan so an
+  identical `ontology_unreadable` row is emitted once) and each retained row
+  emits `ontology_impact_<assessment>` (`evidence_mismatch` is `critical`;
   `drift_detected` and `ontology_unreadable` are `warning`; `href`
   `/v1/recertification/ontology-impact?ontology_kind=<kind>`; the detail
-  carries lifecycle, bound/current ontology versions, and reasons); when both
-  kinds are declared, a legal publication bound to the other kind is never
-  surfaced as a cross-kind mismatch (even when it is aligned in its own kind
-  and emits no row), and an identical `ontology_unreadable` row for one
-  publication is emitted once across declared kinds; more effective rows than
-  returned rows adds one kind-labeled `info` `ontology_impact_truncated:<kind>`
-  item, and `evaluated: false` adds a kind-labeled `warning`
-  `ontology_impact_not_evaluated:<kind>` item with the current posture reason.
+  carries lifecycle, bound/current ontology versions, and reasons); more
+  retained rows than returned rows adds one kind-labeled `info`
+  `ontology_impact_truncated:<kind>` item, and `evaluated: false` adds a
+  kind-labeled `warning` `ontology_impact_not_evaluated:<kind>` item with the
+  current posture reason.
   If one declared kind's impact read fails while the other succeeds, the
   category stays `ok` with the successful items plus a kind-labeled warning
   `ontology_impact_unavailable:<kind>`; if every declared-kind impact read

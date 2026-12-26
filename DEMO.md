@@ -18,7 +18,7 @@ It describes the real first-user path we validated locally:
 
 ## What this demo seeds
 
-The blessed demo pack creates:
+The recommended demo pack creates:
 - one demo agent: `cursor:registry-agent`
 - one MCP usage skill: `skill:registry-mcp`
 - one fun proof skill: `skill:tame-llama`
@@ -96,7 +96,7 @@ Important local note:
 - if `3000` is already in use, the stack will not start cleanly
 - check with `lsof -nP -iTCP:3000 -sTCP:LISTEN`
 
-## 2. Run the blessed bootstrap
+## 2. Run the recommended bootstrap
 
 ```bash
 cd signet/client/registry-cli
@@ -105,7 +105,7 @@ npm run dev -- bootstrap test --reset --force --up
 ```
 
 What this does:
-- seeds the blessed demo manifest through `service/api`
+- seeds the recommended demo manifest through `service/api`
 - verifies the seeded entities through `service/api`
 - verifies discovery/load through `service/mcp`
 - mints local API and MCP bearer tokens
@@ -406,7 +406,7 @@ This also clears the operator run artifacts.
 
 ## Related docs
 
-- `docs/blessed-demo-path.md`
+- `docs/recommended-demo-path.md`
 - `docs/governance-model.md`
 - `docs/fuseki-query-pack.md`
 - `docs/local-development.md`

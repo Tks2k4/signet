@@ -5,7 +5,7 @@ These docs are the human-readable overview layer for **Signet**.
 ### Start here
 - quick value and killer-app roadmap: `quick-value-roadmap.md`
 - governance model: `governance-model.md`
-- blessed first-user demo path: `blessed-demo-path.md`
+- recommended first-user demo path: `recommended-demo-path.md`
 - **adopting Signet (deployed): `adoption.md`**
 - artifact storage and S3 prep: `artifact-storage.md`
 - Tessera explainer and local dev plan: `tessera.md`
@@ -52,7 +52,7 @@ These docs are the human-readable overview layer for **Signet**.
 ### Best order for a new human
 1. `quick-value-roadmap.md`
 2. `governance-model.md`
-3. `blessed-demo-path.md`
+3. `recommended-demo-path.md`
 4. `local-development.md`
 5. `service-map.md`
 6. `registry-model.md`

@@ -62,7 +62,7 @@ scripts/demo-local.sh demo
 
 This starts `service/api` (`:3100`), `service/mcp` (`:3000`), and the webapp
 (`:3200`) against local SQLite, JSON-file graph, and filesystem CAS backends,
-then seeds the blessed demo pack (one agent, two published skills validated
+then seeds the recommended demo pack (one agent, two published skills validated
 through W3C SHACL) with `registry-operator`.
 
 ```bash
@@ -74,7 +74,7 @@ curl -s http://localhost:3200/healthz
 See [`docs/local-demo.md`](docs/local-demo.md) for host, Docker Compose, and
 local Kubernetes (kind) variants plus the verified SHACL policy walkthrough.
 For the full Docker Compose demo story, use
-[`docs/blessed-demo-path.md`](docs/blessed-demo-path.md) and
+[`docs/recommended-demo-path.md`](docs/recommended-demo-path.md) and
 [`DEMO.md`](DEMO.md).
 
 A recorded 65-second walkthrough (policy registration, rejected draft,
@@ -222,7 +222,7 @@ for the AWS/EKS path. Deploy runbook:
 - Full docs index: [`docs/README.md`](docs/README.md)
 - Start here: [`docs/quick-value-roadmap.md`](docs/quick-value-roadmap.md),
   [`docs/governance-model.md`](docs/governance-model.md),
-  [`docs/blessed-demo-path.md`](docs/blessed-demo-path.md),
+  [`docs/recommended-demo-path.md`](docs/recommended-demo-path.md),
   [`docs/local-development.md`](docs/local-development.md)
 - Reference: [`docs/api-reference.md`](docs/api-reference.md),
   [`docs/mcp-onboarding.md`](docs/mcp-onboarding.md),

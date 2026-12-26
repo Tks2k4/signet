@@ -1,27 +1,27 @@
 {
   "pack": {
-    "pack_id": "blessed-first-user-demo",
+    "pack_id": "recommended-first-user-demo",
     "version": "0.1.1",
     "description": "The first-user demo pack for signet.",
     "owner": "registry-operator",
-    "tags": ["demo", "blessed", "mcp", "registry", "mock-okta"]
+    "tags": ["demo", "recommended", "mcp", "registry", "mock-okta"]
   },
   "defaults": {
     "skill": {
       "author": "registry-operator",
       "artifact_media_type": "text/markdown",
-      "validate_note": "validated during blessed demo bootstrap",
-      "publish_note": "published during blessed demo bootstrap",
+      "validate_note": "validated during recommended demo bootstrap",
+      "publish_note": "published during recommended demo bootstrap",
       "certify": true,
-      "certify_note": "certified during blessed demo bootstrap"
+      "certify_note": "certified during recommended demo bootstrap"
     },
     "agent": {
       "artifact_media_type": "text/markdown"
     }
   },
   "profiles": {
-    "blessed": {
-      "description": "Seed the full first-user blessed demo path.",
+    "recommended": {
+      "description": "Seed the full recommended first-user demo path.",
       "skill_item_ids": ["skill_registry_mcp", "skill_tame_llama"],
       "agent_item_ids": ["agent_registry"]
     },
@@ -48,8 +48,8 @@
         "upstream_skill_version_urns": [],
         "openlineage": {
           "job_namespace": "registry-operator",
-          "job_name": "blessed-demo-seed",
-          "run_id": "blessed-demo-registry-mcp"
+          "job_name": "recommended-demo-seed",
+          "run_id": "recommended-demo-registry-mcp"
         }
       }
     },
@@ -69,8 +69,8 @@
         "upstream_skill_version_urns": [],
         "openlineage": {
           "job_namespace": "registry-operator",
-          "job_name": "blessed-demo-seed",
-          "run_id": "blessed-demo-tame-llama"
+          "job_name": "recommended-demo-seed",
+          "run_id": "recommended-demo-tame-llama"
         }
       }
     }

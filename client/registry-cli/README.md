@@ -1442,9 +1442,9 @@ npm run dev -- bootstrap test --reset --force --up
 ```
 
 Default behavior:
-- `bootstrap test` now points at the blessed first-user demo manifest
+- `bootstrap test` now points at the recommended first-user demo manifest
 - default manifest: `examples/demo/demo.manifest.json`
-- source-of-truth walkthrough: `../../docs/blessed-demo-path.md`
+- source-of-truth walkthrough: `../../docs/recommended-demo-path.md`
 - CLI output now includes `graph_backend`, `cursor_mcp_config`, `next_prompts`, and token-safe artifact file paths
 - when `--up` is used, the CLI now waits for `api`, `mcp`, and SPARQL/Fuseki readiness before seeding
 - when `--reset` is used on a SPARQL-backed run, the CLI explicitly clears the dataset before bringing the stack back
@@ -1500,7 +1500,7 @@ Top-level policy gates require `shapes_format: "shacl-turtle"` (legacy JSON
 policies carry gates inside the shapes document). `ontology_kind` is required
 with `owl-turtle` and rejected for legacy JSON ontology documents.
 
-Blessed demo dry run:
+Recommended demo dry run:
 
 ```bash
 npm run dev -- bootstrap test --dry-run
@@ -1512,7 +1512,7 @@ Legacy example pack dry run:
 npm run dev -- seed bootstrap --manifest examples/bootstrap/bootstrap.manifest.json --profile minimal --api-token "<token>" --dry-run
 ```
 
-Blessed demo proof:
+Recommended demo proof:
 
 ```bash
 npm run dev -- bootstrap test --reset --force --up

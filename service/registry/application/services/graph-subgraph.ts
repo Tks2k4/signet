@@ -8,8 +8,9 @@ import type {
 
 /**
  * Read-only bounded graph projection rooted at one URN. Operator-only
- * configuration/delivery entities (webhooks, usage feedback reports) and their
- * relation edges are excluded from the public projection.
+ * configuration/delivery entities (webhooks, usage feedback reports) and
+ * per-principal TUF client-state custody pointers (plus their relation edges)
+ * are excluded from the public projection.
  */
 export async function readGraphSubgraph(
   graph: GraphStore,
@@ -87,7 +88,8 @@ function isOperatorOnlyGraphEntity(entityType: string): boolean {
   return (
     entityType === 'WEBHOOK_SUBSCRIPTION' ||
     entityType === 'WEBHOOK_DELIVERY' ||
-    entityType === 'USAGE_FEEDBACK_REPORT'
+    entityType === 'USAGE_FEEDBACK_REPORT' ||
+    entityType === 'TUF_CLIENT_STATE'
   );
 }
 

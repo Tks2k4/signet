@@ -75,9 +75,9 @@ All tools are read-only. The canonical list is the source of truth
   `root_urn` (optional `depth` 1..5, default 3): deterministic sorted nodes
   (`id`, `urn`, `entity_type`, `label`, `properties`) and outbound edges (`id`,
   `from_urn`, `to_urn`, `predicate`, `label`); operator-only webhook
-  configuration/delivery and usage-feedback entities and relation edges are
-  excluded; missing or operator-only roots return `GRAPH_ROOT_NOT_FOUND`; no
-  writes
+  configuration/delivery, usage-feedback, and TUF client-state custody entities
+  and relation edges are excluded; missing or operator-only roots return
+  `GRAPH_ROOT_NOT_FOUND`; no writes
 - `registry.list_commits` — read-only time-aware commit summaries with optional
   ISO-like `valid_at` and `transaction_as_of` temporal filters; no writes
 - `registry.get_commit` — read-only commit detail for `commit_id` (optional
@@ -320,6 +320,10 @@ API-only.
   resolution with `targets_role`, publication binding, artifact digests);
   returns `valid`/`reason` unchanged, including
   `TUF_REPOSITORY_NOT_BOOTSTRAPPED` when unbootstrapped
+
+TUF writes and authenticated per-principal TUF client-state custody are not
+exposed through MCP; custody is available only through the authenticated
+management API and TS/Python SDK clients (`/v1/tuf-client-state/{repositoryId}`).
 
 The ontology governance tools are advisory metadata reads: they never write,
 validate, certify, recertify, or change gates, record no usage signals, and are

@@ -28,6 +28,7 @@ const PATH_SCOPE_PREFIXES: ReadonlyArray<[prefix: string, scope: RegistryWriteSc
   ['/v1/attestations', 'attestations:write'],
   ['/v1/public-keys', 'public-keys:write'],
   ['/v1/tuf', 'tuf:write'],
+  ['/v1/tuf-client-state', 'tuf:write'],
   ['/v1/transparency-logs', 'transparency-logs:write'],
   ['/v1/time-aware', 'time-aware:write'],
   // Ontology packages, current declarations, and the de-facto vocabulary

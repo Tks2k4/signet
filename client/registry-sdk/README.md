@@ -119,16 +119,34 @@ Cloudflare Access service tokens).
 - `getPublishedOntologyImpact({ ontology_kind?, publication_urn, validation_report_artifact_urn, target_ontology_version? })` — one exact published or lifecycle-deprecated validation report against operator-current or an explicit target for `skill_area` (default) or `registry_shape` (`ontology_kind`; item preserves `lifecycle_status`)
 
 ### TUF metadata (read-only)
-Read-only inspection over the anonymous TUF GETs; no TUF writes or signing-key
-custody. The client propagates its configured `apiToken` and extra headers
-(e.g. Cloudflare Access service tokens), and exposes the API's explicit
-disabled/unbootstrapped errors as `RegistryClientError`.
+Read-only inspection over the anonymous TUF GETs; no TUF repository-metadata
+writes or signing-key custody. The client propagates its configured `apiToken`
+and extra headers (e.g. Cloudflare Access service tokens), and exposes the
+API's explicit disabled/unbootstrapped errors as `RegistryClientError`.
 
 - `getTufStatus(repositoryId)` — current root/targets plus optional snapshot/timestamp/mirrors/delegated metadata details and validity posture (`consistent_snapshot`, `delegated_targets`, optional `mirrors`, `root_valid`/`targets_valid`/`snapshot_valid`/`timestamp_valid`/`mirrors_valid`)
 - `fetchTufMetadata(repositoryId, { role, version?, roleName? })` — exact wire bytes, parsed document, local SHA-256, and `digest_verified` (`true` only when `Content-Digest` matches the local re-hash); roles are `root`, `targets`, `snapshot`, `timestamp`, or `mirrors`; delegated targets metadata uses `role: 'targets'` plus `roleName`
 - `getTufMetadata(repositoryId, { role, version?, roleName? })` — parsed document; fails closed (502) when the `Content-Digest` header is missing or mismatched
 - `fetchTufTargetContent(repositoryId, targetPath)` — exact signed target bytes with a local re-hash and `digest_verified` (resolves delegated roles)
 - `verifyTufTarget(repositoryId, targetPath)` — opt-in target/publication/artifact verification verdict including `targets_role` for delegated resolution (registry revocation still wins)
+
+### TUF client-state custody (authenticated, per-principal)
+Authenticated custody over `/v1/tuf-client-state/{repositoryId}` (the client
+must be constructed with an `apiToken`). Custody pointers and records are
+isolated to the authenticated principal and repository; reads require
+authentication and writes require the `tuf:write` scope. The server validates
+the minimal v1 state envelope, stores a canonical JCS JSON snapshot in CAS
+under a 1 MiB cap (raw request body 2 MiB), and advances a revisioned pointer
+with optimistic concurrency. Snapshot bytes live in the shared content-addressed
+artifact store and are retrievable by digest through the anonymous artifact API,
+so custody is not a secret store; do not place secrets in state. Custody does
+not run the SDK full schema/binding parser or cryptographically authenticate the
+state — verify retrieved state offline with `verifyTufClientState` against a
+pinned root before trusting it.
+
+- `getTufClientState(repositoryId)` — latest custody record (`repository_id`, `revision`, `state_sha256`, `length`, `state`, timestamps); 404 `TUF_CLIENT_STATE_NOT_FOUND` when absent or cleared
+- `putTufClientState(repositoryId, { state, expectedRevision? })` — create at revision 1 (201), or replace live state at `expectedRevision` (200); an `expectedRevision` on an absent record fails 404 `TUF_CLIENT_STATE_NOT_FOUND`, and missing/stale revisions fail 409 `TUF_CLIENT_STATE_CONFLICT`; after a clear, a PUT recreates at the next revision (with or without the tombstone `expectedRevision`); 400/413 validation/limit errors, 503 disabled/unbootstrapped
+- `deleteTufClientState(repositoryId, { expectedRevision })` — clear the pointer at the expected revision (monotonic tombstone; CAS snapshots remain immutable; a later PUT recreates at the next revision)
 
 ### Trust / transparency
 - `listPublicKeys({ limit?, offset? })` — read-only trusted public key summaries (optional pagination; `PUBLIC_KEY_NOT_FOUND` is a 404 on detail reads)
@@ -528,9 +546,9 @@ Non-boolean values fail with `TUF_OPTION_INVALID`.
   state_root_version_matches, state_repository_id_matches,
   state_consistent_snapshot_matches, metadata_verified }, chain? }`; failures
   return `valid: false` with an explicit reason and no writes/network calls.
-  This is offline local-state re-authentication, not remote state custody; it
-  does not enforce a trusted version high-water mark, so rollback/freshness
-  protection requires caller-maintained progression state.
+  This is offline local-state re-authentication (separate from the authenticated
+  custody methods above); it does not enforce a trusted version high-water mark,
+  so rollback/freshness protection requires caller-maintained progression state.
 - `verifyTufTargetsMetadata({ root, targets, snapshot?, timestamp?, delegatedRoles?, previousDelegatedRoles?, expectedRootSha256, previousTargets?, previousSnapshot?, previousTimestamp?, repositoryId?, now? })`
   verifies local targets offline against the required pinned root digest:
   root threshold/expiry, targets threshold under the root's targets role/keys,

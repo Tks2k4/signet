@@ -11,6 +11,7 @@ import { JsonFileGraphStore } from '../domain/signet/db/graph/freeform/registry/
 import { SparqlGraphStore } from '../domain/signet/db/graph/freeform/registry/sparql-graph-store.js';
 import { DefaultRegistryService } from './services/default-registry-service.js';
 import { TufMetadataService } from './services/tuf-metadata-service.js';
+import { TufClientStateService } from './services/tuf-client-state-service.js';
 import { fetchWithRetry } from './services/fetch-with-retry.js';
 import { HeuristicLlmValidator, HttpLlmValidator, OpenAiCompatibleLlmValidator } from './services/llm-validator.js';
 import {
@@ -256,12 +257,20 @@ export function buildRegistryCore(cfg: RegistryCoreConfig) {
       require_pqc: cfg.tuf?.require_pqc !== false,
     },
   });
+  const tufClientState = new TufClientStateService({
+    graph,
+    cas,
+    config: {
+      enabled: cfg.tuf?.enabled ?? false,
+    },
+  });
 
   return {
     graph,
     cas,
     service,
     tuf,
+    tufClientState,
   };
 }
 

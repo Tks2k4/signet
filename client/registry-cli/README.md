@@ -101,7 +101,9 @@ Its first job is local-first bootstrap:
 - `registry-operator verify tuf-client-state --root <file> --root-sha256 <hex> --state <file> [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
   — offline re-authentication of a persisted local TUF client state against a
   pinned root (state schema/context match + full embedded metadata chain
-  verification; no network or writes; remote state custody remains deferred)
+  verification; no network or writes; local `--state` files only — remote
+  authenticated custody is available through the API and TS/Python SDKs, not
+  this CLI)
 - `registry-operator tuf fetch --root <file> --root-sha256 <hex> --mirrors <file> --kind metadata|target --path <path> --output <file> [--previous-mirrors <file>] [--sha256 <hex>] [--length <n>] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
   — bounded single-resource download from verified mirror candidates (redirect
   refusal, size/timeout caps, optional expected length/SHA-256, output written
@@ -831,7 +833,7 @@ offline (no API/MCP request or token). They re-use the bounded
 verification prints the verdict and exits non-zero. `verify tuf-client-state`
 re-authenticates a persisted client state file against a pinned root digest and
 full embedded metadata chain (state root context must match; no network/writes;
-remote state custody is not provided). `verify tuf-mirrors`
+local `--state` files only). `verify tuf-mirrors`
 verifies root-authorized
 mirrors metadata against the pinned root digest, mirrors role threshold,
 root binding, expiry bounds, and optional previous-mirrors progression/replay.
@@ -1087,7 +1089,9 @@ client state, requires the root digest pin, matches the state root context
 pinned root metadata, and runs full TUF chain verification over embedded
 timestamp/snapshot/targets/delegated metadata. It prints a JSON verdict with
 `checks` and the `chain` verdict, exits non-zero on failure, performs no
-network calls or writes, and does not provide remote state custody. `tuf fetch` requires `--root`,
+network calls or writes. Remote authenticated client-state custody lives in the
+management API and TS/Python SDKs; this CLI keeps caller-managed local
+`--state` files. `tuf fetch` requires `--root`,
 `--root-sha256`, `--mirrors`, `--kind metadata|target`, `--path`, and
 `--output`; it verifies/selects mirror candidates, fetches the resource with
 redirect refusal, a shared timeout budget (`--timeout-ms`, 1..60000, default
@@ -1379,8 +1383,10 @@ root-rotation state; validation is structural (including root-context and
 chain/delegation bindings) and does not re-authenticate metadata signatures/root
 trust. Use `verify tuf-client-state` (or SDK `verifyTufClientState`/
 `verify_tuf_client_state`) to re-authenticate a persisted state file offline
-against a pinned root before trusting it; remote state custody remains
-deferred. Verified outputs and state are staged to temporary files
+against a pinned root before trusting it. Remote authenticated custody is
+provided by the management API and TS/Python SDKs (owner-scoped, revisioned
+CAS-backed storage); this CLI continues to use caller-managed local files and
+does not read or write remote custody. Verified outputs and state are staged to temporary files
 and committed together with best-effort rollback of prior files on write/rename
 failure; the JSON summary includes `state_file`, and write failures exit
 non-zero with structured `write_error` logging without committing new outputs.

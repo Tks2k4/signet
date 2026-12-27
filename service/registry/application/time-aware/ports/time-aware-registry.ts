@@ -62,10 +62,33 @@ export type TimeAwareTagDetails = {
   target_commit_parents: TimeAwareSummary[];
 };
 
+export type TimeAwareWorkspaceStatus = 'active' | 'promoted' | 'abandoned';
+
 export type TimeAwareWorkspaceDetails = {
   workspace: TimeAwareSummary;
   base_commit: TimeAwareSummary | null;
   base_commit_parents: TimeAwareSummary[];
+};
+
+export type TimeAwareWorkspaceHistory = {
+  workspace: TimeAwareSummary;
+  pointer_version: number;
+  history: TimeAwareSummary[];
+};
+
+export type TimeAwareWorkspaceTransitionInput = TimeAwareTemporalMetadataInput & {
+  workspace_id: string;
+  status: TimeAwareWorkspaceStatus;
+  author: string;
+  expected_version: number;
+  promotion_path?: string;
+};
+
+export type TimeAwareWorkspaceTransitionResult = {
+  value: TimeAwareSummary;
+  changed: boolean;
+  pointer_version: number;
+  history_entry: TimeAwareSummary;
 };
 
 export type TimeAwareArtifactManifestDetails = {
@@ -209,10 +232,12 @@ export interface TimeAwareRegistry {
   createWorkspace(input: TimeAwareWorkspaceInput): Promise<CreateResult<TimeAwareSummary>>;
   getWorkspace(input: { workspace_urn: string }): Promise<TimeAwareSummary | null>;
   getWorkspaceDetails(input: { workspace_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareWorkspaceDetails | null>;
+  getWorkspaceHistory(input: { workspace_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareWorkspaceHistory | null>;
   listWorkspaces(
     input?: { base_commit_urn?: string | undefined } & TimeAwareTemporalQuery,
   ): Promise<{ workspaces: TimeAwareSummary[] }>;
   createDraftWorkspaceFromRef(input: DraftWorkspaceFromRefInput): Promise<CreateResult<TimeAwareSummary>>;
+  transitionWorkspace(input: TimeAwareWorkspaceTransitionInput): Promise<TimeAwareWorkspaceTransitionResult>;
 
   createArtifactManifest(input: TimeAwareManifestInput): Promise<CreateResult<TimeAwareSummary>>;
   getArtifactManifest(input: { manifest_urn: string }): Promise<TimeAwareSummary | null>;

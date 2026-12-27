@@ -115,6 +115,10 @@ import type {
   RegistryGetWorkspaceOutput,
 } from '../../contracts/tools/registry-get-workspace.js';
 import type {
+  RegistryListWorkspaceHistoryInput,
+  RegistryListWorkspaceHistoryOutput,
+} from '../../contracts/tools/registry-list-workspace-history.js';
+import type {
   RegistryListArtifactManifestsInput,
   RegistryListArtifactManifestsOutput,
 } from '../../contracts/tools/registry-list-artifact-manifests.js';
@@ -673,6 +677,18 @@ export class RegistryServiceConnector implements RegistryConnector {
     _ctx: ExecutionContext,
   ): Promise<RegistryGetWorkspaceOutput> {
     const got = await this.requireTimeAware().getWorkspaceDetails({
+      workspace_urn: workspaceUrn(input.workspace_id),
+      ...temporalQuery(input),
+    });
+    if (!got) throw workspaceNotFoundError();
+    return got;
+  }
+
+  async listWorkspaceHistory(
+    input: RegistryListWorkspaceHistoryInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryListWorkspaceHistoryOutput> {
+    const got = await this.requireTimeAware().getWorkspaceHistory({
       workspace_urn: workspaceUrn(input.workspace_id),
       ...temporalQuery(input),
     });

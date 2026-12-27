@@ -517,6 +517,8 @@ export function buildApp(deps: AppDependencies) {
         'GET /v1/time-aware/tags/:tagName',
         'GET /v1/time-aware/workspaces',
         'GET /v1/time-aware/workspaces/:workspaceId',
+        'GET /v1/time-aware/workspaces/:workspaceId/history',
+        'POST /v1/time-aware/workspaces/:workspaceId/transition',
         'GET /v1/time-aware/manifests',
         'GET /v1/time-aware/manifests/:manifestId',
         'GET /v1/time-aware/retention-roots',

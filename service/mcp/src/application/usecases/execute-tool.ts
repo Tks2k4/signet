@@ -35,6 +35,7 @@ import type { RegistryListTagsInput } from '../../contracts/tools/registry-list-
 import type { RegistryGetTagInput } from '../../contracts/tools/registry-get-tag.js';
 import type { RegistryListWorkspacesInput } from '../../contracts/tools/registry-list-workspaces.js';
 import type { RegistryGetWorkspaceInput } from '../../contracts/tools/registry-get-workspace.js';
+import type { RegistryListWorkspaceHistoryInput } from '../../contracts/tools/registry-list-workspace-history.js';
 import type { RegistryListArtifactManifestsInput } from '../../contracts/tools/registry-list-artifact-manifests.js';
 import type { RegistryGetArtifactManifestInput } from '../../contracts/tools/registry-get-artifact-manifest.js';
 import type { RegistryListRetentionRootsInput } from '../../contracts/tools/registry-list-retention-roots.js';
@@ -374,6 +375,11 @@ async function executeToolByName(
     case ToolName.RegistryGetWorkspace:
       return await connectors.registry.getWorkspace(
         parsedInput as RegistryGetWorkspaceInput,
+        ctx,
+      );
+    case ToolName.RegistryListWorkspaceHistory:
+      return await connectors.registry.listWorkspaceHistory(
+        parsedInput as RegistryListWorkspaceHistoryInput,
         ctx,
       );
     case ToolName.RegistryListArtifactManifests:

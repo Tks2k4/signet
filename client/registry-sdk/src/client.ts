@@ -528,6 +528,17 @@ export class RegistryClient {
     );
   }
 
+  async getWorkspaceHistory(
+    workspaceId: string,
+    input?: { valid_at?: string; transaction_as_of?: string },
+  ) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/workspaces/{workspaceId}/history', {
+        params: { path: { workspaceId }, query: input ?? {} },
+      }),
+    );
+  }
+
   async listArtifactManifests() {
     return this.unwrap(await this.client.GET('/v1/time-aware/manifests', {}));
   }

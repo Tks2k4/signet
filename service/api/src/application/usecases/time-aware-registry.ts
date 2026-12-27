@@ -1,5 +1,8 @@
 import type { TimeAwareRegistry } from '../../../../registry/application/time-aware/ports/time-aware-registry.js';
-import type { CreateDraftWorkspaceFromRefInput } from '../../contracts/time-aware/workspaces.js';
+import type {
+  CreateDraftWorkspaceFromRefInput,
+  TransitionWorkspaceInput,
+} from '../../contracts/time-aware/workspaces.js';
 import type { MoveRefInput } from '../../contracts/time-aware/refs.js';
 
 export class TimeAwareRegistryUseCase {
@@ -57,10 +60,29 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.getWorkspaceDetails(input);
   }
 
+  async getWorkspaceHistory(
+    input: { workspace_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined },
+  ) {
+    return await this.registry.getWorkspaceHistory(input);
+  }
+
   async listWorkspaces(
     input?: { base_commit_urn?: string | undefined; valid_at?: string | undefined; transaction_as_of?: string | undefined },
   ) {
     return await this.registry.listWorkspaces(input);
+  }
+
+  async transitionWorkspace(input: { workspace_id: string } & TransitionWorkspaceInput) {
+    return await this.registry.transitionWorkspace({
+      workspace_id: input.workspace_id,
+      status: input.status,
+      author: input.author,
+      expected_version: input.expected_version,
+      ...(input.promotion_path !== undefined ? { promotion_path: input.promotion_path } : {}),
+      ...(input.transaction_time !== undefined ? { transaction_time: input.transaction_time } : {}),
+      ...(input.valid_from !== undefined ? { valid_from: input.valid_from } : {}),
+      ...(input.valid_to !== undefined ? { valid_to: input.valid_to } : {}),
+    });
   }
 
   async listArtifactManifests() {

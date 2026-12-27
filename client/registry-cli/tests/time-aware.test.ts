@@ -146,6 +146,13 @@ describe('time-aware CLI parsing', () => {
       action: 'workspaces-get',
       args: { 'workspace-id': 'team-alpha' },
     });
+    expect(
+      parseArgs(['time-aware', 'workspaces', 'history', '--workspace-id', 'team-alpha']),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'workspaces-history',
+      args: { 'workspace-id': 'team-alpha' },
+    });
     expect(parseArgs(['time-aware', 'manifests', 'list'])).toEqual({
       group: 'time-aware',
       action: 'manifests-list',
@@ -234,6 +241,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
     await client.getTag('release-1', { transactionAsOf: '2026-03-10T00:00:00Z' });
     await client.listWorkspaces({ baseCommitUrn: 'urn:sg:commit:c1' });
     await client.getWorkspace('team-alpha', { validAt: '2026-03-03T00:00:00Z' });
+    await client.getWorkspaceHistory('team-alpha', { transactionAsOf: '2026-03-10T00:00:00Z' });
     await client.listArtifactManifests();
     await client.getArtifactManifest('manifest/1');
     await client.listRetentionRoots();
@@ -253,6 +261,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       'https://api.example.test/v1/time-aware/tags/release-1?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/workspaces?base_commit_urn=urn%3Asg%3Acommit%3Ac1',
       'https://api.example.test/v1/time-aware/workspaces/team-alpha?valid_at=2026-03-03T00%3A00%3A00Z',
+      'https://api.example.test/v1/time-aware/workspaces/team-alpha/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/manifests',
       'https://api.example.test/v1/time-aware/manifests/manifest%2F1',
       'https://api.example.test/v1/time-aware/retention-roots',
@@ -371,6 +380,16 @@ describe('runTimeAwareCommand', () => {
       args: { 'workspace-id': 'team-alpha', 'valid-at': '2026-03-03T00:00:00Z' },
       url: 'https://api.example.test/v1/time-aware/workspaces/team-alpha?valid_at=2026-03-03T00%3A00%3A00Z',
       payload: { workspace: { urn: 'urn:sg:workspace:team-alpha', properties: {} } },
+    },
+    {
+      action: 'workspaces-history',
+      args: { 'workspace-id': 'team-alpha', 'transaction-as-of': '2026-03-10T00:00:00Z' },
+      url: 'https://api.example.test/v1/time-aware/workspaces/team-alpha/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
+      payload: {
+        workspace: { urn: 'urn:sg:workspace:team-alpha', properties: {} },
+        pointer_version: 2,
+        history: [],
+      },
     },
     {
       action: 'manifests-list',
@@ -557,6 +576,12 @@ describe('runTimeAwareCommand', () => {
       message: /missing required --workspace-id/,
     },
     {
+      action: 'workspaces-history',
+      name: 'missing workspace id for history',
+      args: {},
+      message: /missing required --workspace-id/,
+    },
+    {
       action: 'retention-roots-analysis',
       name: 'missing root id',
       args: {},
@@ -622,7 +647,7 @@ describe('runTimeAwareCommand', () => {
   }
 
   it('exports usage strings for every action', () => {
-    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(16);
+    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(17);
     expect(TIME_AWARE_USAGE['commits-list']).toBe(
       'registry-operator time-aware commits list [--valid-at <iso>] [--transaction-as-of <iso>]',
     );
@@ -634,6 +659,9 @@ describe('runTimeAwareCommand', () => {
     );
     expect(TIME_AWARE_USAGE['refs-history']).toBe(
       'registry-operator time-aware refs history --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',
+    );
+    expect(TIME_AWARE_USAGE['workspaces-history']).toBe(
+      'registry-operator time-aware workspaces history --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
     );
     expect(TIME_AWARE_USAGE['retention-roots-gc-plan']).toBe(
       'registry-operator time-aware retention-roots gc-plan --root-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',

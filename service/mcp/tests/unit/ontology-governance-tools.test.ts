@@ -646,6 +646,7 @@ function makeExecuteUseCase(overrides: {
     getTag: vi.fn(),
     listWorkspaces: vi.fn(),
     getWorkspace: vi.fn(),
+    listWorkspaceHistory: vi.fn(),
     listArtifactManifests: vi.fn(),
     getArtifactManifest: vi.fn(),
     listRetentionRoots: vi.fn(),

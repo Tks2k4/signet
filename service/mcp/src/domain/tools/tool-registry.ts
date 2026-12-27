@@ -71,6 +71,10 @@ import {
   RegistryGetWorkspaceOutputSchema,
 } from '../../contracts/tools/registry-get-workspace.js';
 import {
+  RegistryListWorkspaceHistoryInputSchema,
+  RegistryListWorkspaceHistoryOutputSchema,
+} from '../../contracts/tools/registry-list-workspace-history.js';
+import {
   RegistryListArtifactManifestsInputSchema,
   RegistryListArtifactManifestsOutputSchema,
 } from '../../contracts/tools/registry-list-artifact-manifests.js';
@@ -562,6 +566,15 @@ export class ToolRegistry {
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetWorkspaceInputSchema,
         outputSchema: RegistryGetWorkspaceOutputSchema,
+      },
+      {
+        name: ToolName.RegistryListWorkspaceHistory,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware workspace lifecycle history for workspace_id: current workspace summary and pointer_version plus version-sorted append-only WORKSPACE lifecycle snapshots (optional ISO-like valid_at/transaction_as_of filters history metadata and base commit visibility). Missing workspaces return WORKSPACE_NOT_FOUND; no writes.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryListWorkspaceHistoryInputSchema,
+        outputSchema: RegistryListWorkspaceHistoryOutputSchema,
       },
       {
         name: ToolName.RegistryListArtifactManifests,

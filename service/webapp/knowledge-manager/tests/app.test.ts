@@ -2716,6 +2716,9 @@ function makeRegistryApiClient(overrides?: Partial<RegistryApiClient>): Registry
     getWorkspace: async (workspaceId) => {
       throw new Error(`getWorkspace(${workspaceId}) not stubbed`);
     },
+    getWorkspaceHistory: async (workspaceId) => {
+      throw new Error(`getWorkspaceHistory(${workspaceId}) not stubbed`);
+    },
     listArtifactManifests: async () => ({ manifests: [] }),
     getArtifactManifest: async (manifestId) => {
       throw new Error(`getArtifactManifest(${manifestId}) not stubbed`);

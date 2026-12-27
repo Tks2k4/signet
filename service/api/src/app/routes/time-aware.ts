@@ -33,6 +33,9 @@ import {
   CreateDraftWorkspaceFromRefInputSchema,
   CreateDraftWorkspaceFromRefOutputSchema,
   ListWorkspacesOutputSchema,
+  TransitionWorkspaceInputSchema,
+  TransitionWorkspaceOutputSchema,
+  WorkspaceHistoryOutputSchema,
 } from '../../contracts/time-aware/workspaces.js';
 import {
   CreateGcJobInputSchema,
@@ -171,6 +174,36 @@ const getWorkspaceRoute = createRoute({
     200: { content: { 'application/json': { schema: TimeAwareWorkspaceDetailsSchema } }, description: 'Get workspace details' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid workspace id' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Workspace not found' },
+  },
+});
+
+const getWorkspaceHistoryRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/workspaces/{workspaceId}/history',
+  request: {
+    params: z.object({ workspaceId: z.string() }),
+    query: TimeAwareTemporalQuerySchema,
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: WorkspaceHistoryOutputSchema } }, description: 'Get workspace lifecycle history' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid workspace history query parameters' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Workspace not found' },
+  },
+});
+
+const transitionWorkspaceRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/workspaces/{workspaceId}/transition',
+  request: {
+    params: z.object({ workspaceId: z.string() }),
+    body: { content: { 'application/json': { schema: TransitionWorkspaceInputSchema } } },
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: TransitionWorkspaceOutputSchema } }, description: 'Workspace lifecycle transitioned (or idempotent replay)' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid workspace transition payload or temporal metadata' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Workspace not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Workspace lifecycle version or transition conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
 
@@ -530,6 +563,102 @@ export function registerTimeAwareRoutes(
     }
 
     return c.json(got, 200);
+  });
+  app.openapi(getWorkspaceHistoryRoute, async (c) => {
+    const workspaceId = c.req.param('workspaceId');
+    const parsed = TimeAwareTemporalQuerySchema.safeParse(c.req.query());
+    if (!workspaceId || !parsed.success) {
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid workspace history query parameters.' } },
+        400,
+      );
+    }
+
+    const got = await deps.timeAware.getWorkspaceHistory({
+      workspace_urn: workspaceUrn(workspaceId),
+      ...(parsed.data.valid_at ? { valid_at: parsed.data.valid_at } : {}),
+      ...(parsed.data.transaction_as_of
+        ? { transaction_as_of: parsed.data.transaction_as_of }
+        : {}),
+    });
+    if (!got) {
+      return c.json({ error: { code: 'WORKSPACE_NOT_FOUND', message: 'Workspace not found.' } }, 404);
+    }
+    return c.json(got, 200);
+  });
+  app.openapi(transitionWorkspaceRoute, async (c) => {
+    const raw = await parseJsonBody(c);
+    const parsed = TransitionWorkspaceInputSchema.safeParse(raw);
+    const principal = c.get('principal');
+    const workspaceId = c.req.param('workspaceId');
+    if (!parsed.success || !workspaceId) {
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: raw,
+          policy_effect: 'deny',
+          policy_reason: 'validation_error',
+          error_code: 'VALIDATION_ERROR',
+        });
+      }
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid workspace transition payload.' } },
+        400,
+      );
+    }
+    try {
+      const transitioned = await deps.timeAware.transitionWorkspace({
+        workspace_id: workspaceId,
+        ...parsed.data,
+      });
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'allow',
+          policy_reason: transitioned.changed ? 'transitioned' : 'idempotent',
+        });
+      }
+      return c.json(
+        {
+          workspace: transitioned.value,
+          pointer_version: transitioned.pointer_version,
+          changed: transitioned.changed,
+          history_entry: transitioned.history_entry,
+        },
+        200,
+      );
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'deny',
+          policy_reason: apiError.code,
+          error_code: apiError.code,
+        });
+      }
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 404 | 409 | 500,
+      );
+    }
   });
 
   app.openapi(listManifestsRoute, async (c) => c.json(await deps.timeAware.listArtifactManifests(), 200));

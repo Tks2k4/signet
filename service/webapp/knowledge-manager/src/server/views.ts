@@ -66,6 +66,7 @@ import type {
   TimeAwareSummary,
   TimeAwareTagDetails,
   TimeAwareWorkspaceDetails,
+  TimeAwareWorkspaceHistory,
   TrustedPublicKeyDetails,
   TrustedPublicKeySummary,
   TrustRootPosture,
@@ -4774,6 +4775,7 @@ export function renderTimeAware(input: {
   selectedRefHistory?: TimeAwareRefHistory;
   selectedTag?: TimeAwareTagDetails;
   selectedWorkspace?: TimeAwareWorkspaceDetails;
+  selectedWorkspaceHistory?: TimeAwareWorkspaceHistory;
   error?: string;
   values?: TimeAwareFormValues;
   page?: PageChromeInput;
@@ -4927,6 +4929,30 @@ export function renderTimeAware(input: {
         clearHref: buildTimeAwareHref(values, { workspaceId: '' }),
       })
     : '';
+  const selectedWorkspaceHistorySection = input.selectedWorkspaceHistory
+    ? `<section class="panel" id="time-aware-workspace-history-panel">
+        <h2>Workspace lifecycle history <code>${escapeHtml(
+          timeAwareEntityId(
+            input.selectedWorkspaceHistory.workspace,
+            'workspace_id',
+            'urn:sg:workspace:',
+          ) ||
+            input.selectedWorkspace?.workspace.urn ||
+            input.selectedWorkspaceHistory.workspace.urn,
+        )}</code></h2>
+        <p class="muted">Current workspace version ${escapeHtml(
+          String(input.selectedWorkspaceHistory.pointer_version),
+        )}; ${escapeHtml(String(input.selectedWorkspaceHistory.history.length))} recorded snapshot${
+          input.selectedWorkspaceHistory.history.length === 1 ? '' : 's'
+        } (version ascending). Optional temporal filters apply to history snapshot metadata and base commit visibility.</p>
+        ${renderTimeAwareSummaryTable(
+          'Lifecycle history',
+          input.selectedWorkspaceHistory.history,
+          'time-aware-workspace-history',
+          'No lifecycle history recorded.',
+        )}
+      </section>`
+    : '';
 
   return renderPage(
     'Time-aware',
@@ -4943,6 +4969,7 @@ export function renderTimeAware(input: {
       ${selectedTagSection}
       ${workspaceSection}
       ${selectedWorkspaceSection}
+      ${selectedWorkspaceHistorySection}
     `,
     input.page,
   );

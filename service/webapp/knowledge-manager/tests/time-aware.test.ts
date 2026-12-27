@@ -11,6 +11,7 @@ import {
   type TimeAwareSummary,
   type TimeAwareTagDetails,
   type TimeAwareWorkspaceDetails,
+  type TimeAwareWorkspaceHistory,
 } from '../src/server/clients/registry-api.js';
 import type { SemanticTurkeyClient } from '../src/server/clients/semantic-turkey.js';
 import { InMemoryOperatorSessionStore } from '../src/server/session-store.js';
@@ -102,6 +103,36 @@ const workspaceDetailsFixture: TimeAwareWorkspaceDetails = {
   base_commit: commitMain,
   base_commit_parents: [commitParent],
 };
+const workspaceHistoryFixture: TimeAwareWorkspaceHistory = {
+  workspace: workspaceWs1,
+  pointer_version: 2,
+  history: [
+    {
+      urn: 'urn:sg:pointer-history:workspace:ws-1:v1',
+      properties: {
+        pointer_kind: 'WORKSPACE',
+        pointer_name: 'ws-1',
+        pointer_version: 1,
+        operation: 'create',
+        status: 'active',
+        previous_status: null,
+        target_commit_urn: commitMain.urn,
+      },
+    },
+    {
+      urn: 'urn:sg:pointer-history:workspace:ws-1:v2',
+      properties: {
+        pointer_kind: 'WORKSPACE',
+        pointer_name: 'ws-1',
+        pointer_version: 2,
+        operation: 'transition',
+        status: 'promoted',
+        previous_status: 'active',
+        target_commit_urn: commitMain.urn,
+      },
+    },
+  ],
+};
 
 type TemporalOpts = { validAt?: string; transactionAsOf?: string };
 type RefFilterOpts = { commitUrn?: string; validAt?: string; transactionAsOf?: string };
@@ -122,6 +153,10 @@ function makeTimeAwareApp(
     getTag?: (tagName: string, opts?: TemporalOpts) => Promise<TimeAwareTagDetails>;
     listWorkspaces?: (opts?: WorkspaceFilterOpts) => Promise<{ workspaces: TimeAwareSummary[] }>;
     getWorkspace?: (workspaceId: string, opts?: TemporalOpts) => Promise<TimeAwareWorkspaceDetails>;
+    getWorkspaceHistory?: (
+      workspaceId: string,
+      opts?: TemporalOpts,
+    ) => Promise<TimeAwareWorkspaceHistory>;
   } = {},
 ) {
   const calls = {
@@ -134,6 +169,7 @@ function makeTimeAwareApp(
     getRefHistories: [] as Array<{ refName: string; opts: TemporalOpts | undefined }>,
     getTags: [] as Array<{ tagName: string; opts: TemporalOpts | undefined }>,
     getWorkspaces: [] as Array<{ workspaceId: string; opts: TemporalOpts | undefined }>,
+    getWorkspaceHistories: [] as Array<{ workspaceId: string; opts: TemporalOpts | undefined }>,
   };
   const registryApi = {
     listCommits: async (opts?: TemporalOpts) => {
@@ -208,6 +244,11 @@ function makeTimeAwareApp(
       if (options.getWorkspace) return await options.getWorkspace(workspaceId, opts);
       return workspaceDetailsFixture;
     },
+    getWorkspaceHistory: async (workspaceId: string, opts?: TemporalOpts) => {
+      calls.getWorkspaceHistories.push({ workspaceId, opts });
+      if (options.getWorkspaceHistory) return await options.getWorkspaceHistory(workspaceId, opts);
+      return workspaceHistoryFixture;
+    },
   } as unknown as RegistryApiClient;
   const app = buildApp({
     env,
@@ -243,6 +284,14 @@ describe('HttpRegistryApiClient time-aware reads', () => {
         if (pathname === '/v1/time-aware/commits') body = { commits: [commitMain] };
         else if (pathname.startsWith('/v1/time-aware/commits/')) body = commitDetailsFixture;
         else if (pathname === '/v1/time-aware/refs') body = { refs: [refMain] };
+        else if (pathname === '/v1/time-aware/workspaces/ws%2F1/history') body = {
+          workspace: workspaceWs1,
+          pointer_version: 2,
+          history: [
+            { urn: 'urn:sg:pointer-history:workspace:ws-1:v1', properties: { pointer_version: 1 } },
+            { urn: 'urn:sg:pointer-history:workspace:ws-1:v2', properties: { pointer_version: 2 } },
+          ],
+        };
         else if (pathname.endsWith('/history')) body = {
           ref: refMain,
           pointer_version: 2,
@@ -304,6 +353,12 @@ describe('HttpRegistryApiClient time-aware reads', () => {
     await expect(
       client.getWorkspace('ws/1', { validAt: '2026-03-03T00:00:00Z' }),
     ).resolves.toEqual(workspaceDetailsFixture);
+    await expect(
+      client.getWorkspaceHistory('ws/1', { transactionAsOf: '2026-03-10T00:00:00Z' }),
+    ).resolves.toMatchObject({
+      workspace: workspaceWs1,
+      pointer_version: 2,
+    });
 
     expect(seen.map((entry) => entry.url)).toEqual([
       `${apiOrigin}/v1/time-aware/commits`,
@@ -316,6 +371,7 @@ describe('HttpRegistryApiClient time-aware reads', () => {
       `${apiOrigin}/v1/time-aware/tags/release%2Fv1?transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/workspaces?base_commit_urn=urn%3Asg%3Acommit%3Ac-main&valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/workspaces/ws%2F1?valid_at=2026-03-03T00%3A00%3A00Z`,
+      `${apiOrigin}/v1/time-aware/workspaces/ws%2F1/history?transaction_as_of=2026-03-10T00%3A00%3A00Z`,
     ]);
     for (const entry of seen) {
       expect(entry.method).toBe('GET');
@@ -364,6 +420,7 @@ describe('GET /time-aware', () => {
     expect(calls.getRefs).toEqual([]);
     expect(calls.getTags).toEqual([]);
     expect(calls.getWorkspaces).toEqual([]);
+    expect(calls.getWorkspaceHistories).toEqual([]);
 
     expect(html).toContain(
       '<a class="nav-link" href="/time-aware" aria-current="page">Time-aware</a>',
@@ -481,6 +538,12 @@ describe('GET /time-aware', () => {
         opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
       },
     ]);
+    expect(calls.getWorkspaceHistories).toEqual([
+      {
+        workspaceId: 'ws-1',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
 
     expect(html).toContain('Selected commit <code>c-main</code>');
     expect(html).toContain('id="time-aware-commit-parents"');
@@ -499,6 +562,9 @@ describe('GET /time-aware', () => {
     expect(html).toContain('id="time-aware-ref-history"');
     expect(html).toContain('id="time-aware-tag-target-parents"');
     expect(html).toContain('id="time-aware-workspace-base-parents"');
+    expect(html).toContain('id="time-aware-workspace-history-panel"');
+    expect(html).toContain('id="time-aware-workspace-history"');
+    expect(html).toContain('urn:sg:pointer-history:workspace:ws-1:v2');
     expect(html).toContain('Selected ref <code>main</code>');
     expect(html).toContain('Selected tag <code>v1</code>');
     expect(html).toContain('Selected workspace <code>ws-1</code>');
@@ -603,6 +669,7 @@ describe('GET /time-aware', () => {
       getRefs: calls.getRefs.length,
       getTags: calls.getTags.length,
       getWorkspaces: calls.getWorkspaces.length,
+      getWorkspaceHistories: calls.getWorkspaceHistories.length,
     };
     const blank = await app.request(
       '/time-aware?valid_at=%20&transaction_as_of=%20&commit_urn=%20&base_commit_urn=%20&commit_id=%20&ref_name=%20&tag_name=%20&workspace_id=%20',
@@ -616,6 +683,7 @@ describe('GET /time-aware', () => {
     expect(calls.getRefs).toHaveLength(callsBeforeBlank.getRefs);
     expect(calls.getTags).toHaveLength(callsBeforeBlank.getTags);
     expect(calls.getWorkspaces).toHaveLength(callsBeforeBlank.getWorkspaces);
+    expect(calls.getWorkspaceHistories).toHaveLength(callsBeforeBlank.getWorkspaceHistories);
   });
 
   it('rejects invalid temporal values, overlong identifiers, and joined hostile errors locally', async () => {
@@ -678,6 +746,7 @@ describe('GET /time-aware', () => {
       getRefHistories: [],
       getTags: [],
       getWorkspaces: [],
+      getWorkspaceHistories: [],
     });
   });
 
@@ -762,6 +831,24 @@ describe('GET /time-aware', () => {
     expect(historyFailureHtml).toContain('Selected ref <code>main</code>');
     expect(historyFailureHtml).toContain('id="time-aware-commits-table"');
     expect(historyFailureHtml).not.toContain('id="time-aware-ref-history-panel"');
+
+    const workspaceHistoryFailure = makeTimeAwareApp({
+      getWorkspaceHistory: async () => {
+        throw new RegistryApiError(
+          'Workspace history unavailable.',
+          503,
+          'WORKSPACE_HISTORY_UNAVAILABLE',
+        );
+      },
+    });
+    const workspaceHistoryFailureRes = await workspaceHistoryFailure.app.request(
+      '/time-aware?workspace_id=ws-1',
+    );
+    expect(workspaceHistoryFailureRes.status).toBe(503);
+    const workspaceHistoryFailureHtml = await workspaceHistoryFailureRes.text();
+    expect(workspaceHistoryFailureHtml).toContain('Workspace history unavailable.');
+    expect(workspaceHistoryFailureHtml).toContain('Selected workspace <code>ws-1</code>');
+    expect(workspaceHistoryFailureHtml).not.toContain('id="time-aware-workspace-history-panel"');
 
     const mixed = makeTimeAwareApp({
       getCommit: async () => {

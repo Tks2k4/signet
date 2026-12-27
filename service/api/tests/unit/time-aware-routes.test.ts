@@ -911,4 +911,203 @@ describe('time-aware routes', () => {
       ],
     });
   });
+  it('transitions workspace lifecycle and serves read-only workspace history', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = {
+      'content-type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+    const c0 = await deps.timeAwareCore.createCommit({
+      commit_id: 'c0',
+      author: 'pablo',
+      message: 'base',
+    });
+    await deps.timeAwareCore.createWorkspace({
+      workspace_id: 'team-alpha',
+      base_commit_urn: c0.value.urn,
+      owner: 'pablo',
+      promotion_path: 'main>approved',
+    });
+
+    const initialHistory = await app.request('/v1/time-aware/workspaces/team-alpha/history');
+    expect(initialHistory.status).toBe(200);
+    await expect(initialHistory.json()).resolves.toMatchObject({
+      workspace: {
+        urn: 'urn:sg:workspace:team-alpha',
+        properties: { status: 'active', pointer_version: 1 },
+      },
+      pointer_version: 1,
+      history: [
+        {
+          urn: 'urn:sg:pointer-history:workspace:team-alpha:v1',
+          properties: {
+            pointer_kind: 'WORKSPACE',
+            pointer_version: 1,
+            operation: 'create',
+            status: 'active',
+          },
+        },
+      ],
+    });
+
+    const missingToken = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        status: 'promoted',
+        author: 'bob',
+        expected_version: 1,
+      }),
+    });
+    expect(missingToken.status).toBe(401);
+
+    const { token: readOnlyToken } = await deps.apiKeys.create({
+      owner_label: 'read only',
+      scopes: ['read'],
+    });
+    const readOnly = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${readOnlyToken}`,
+      },
+      body: JSON.stringify({
+        status: 'promoted',
+        author: 'bob',
+        expected_version: 1,
+      }),
+    });
+    expect(readOnly.status).toBe(403);
+
+    const invalidPayload = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        status: 'deleted',
+        author: 'bob',
+        expected_version: 1,
+      }),
+    });
+    expect(invalidPayload.status).toBe(400);
+
+    const transition = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        status: 'promoted',
+        author: 'bob',
+        expected_version: 1,
+        promotion_path: 'main>published',
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      }),
+    });
+    expect(transition.status).toBe(200);
+    await expect(transition.json()).resolves.toMatchObject({
+      workspace: {
+        urn: 'urn:sg:workspace:team-alpha',
+        properties: {
+          status: 'promoted',
+          pointer_version: 2,
+          promotion_path: 'main>published',
+        },
+      },
+      pointer_version: 2,
+      changed: true,
+      history_entry: {
+        urn: 'urn:sg:pointer-history:workspace:team-alpha:v2',
+        properties: {
+          operation: 'transition',
+          previous_status: 'active',
+          status: 'promoted',
+          author: 'bob',
+        },
+      },
+    });
+
+    const replay = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        status: 'promoted',
+        author: 'bob',
+        expected_version: 1,
+        promotion_path: 'main>published',
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      }),
+    });
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toMatchObject({
+      changed: false,
+      pointer_version: 2,
+      history_entry: { urn: 'urn:sg:pointer-history:workspace:team-alpha:v2' },
+    });
+
+    const stale = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        status: 'abandoned',
+        author: 'carol',
+        expected_version: 1,
+      }),
+    });
+    expect(stale.status).toBe(409);
+    await expect(stale.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_LIFECYCLE_CONFLICT' },
+    });
+
+    const terminal = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        status: 'abandoned',
+        author: 'carol',
+        expected_version: 2,
+      }),
+    });
+    expect(terminal.status).toBe(409);
+
+    const history = await app.request('/v1/time-aware/workspaces/team-alpha/history');
+    expect(history.status).toBe(200);
+    await expect(history.json()).resolves.toMatchObject({
+      pointer_version: 2,
+      history: [
+        { properties: { pointer_version: 1, status: 'active' } },
+        { properties: { pointer_version: 2, status: 'promoted' } },
+      ],
+    });
+    const earlyHistory = await app.request(
+      '/v1/time-aware/workspaces/team-alpha/history?valid_at=2026-03-03T00:00:00Z&transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    expect(earlyHistory.status).toBe(200);
+    await expect(earlyHistory.json()).resolves.toMatchObject({
+      pointer_version: 2,
+      history: [{ properties: { pointer_version: 1 } }],
+    });
+
+    const missing = await app.request('/v1/time-aware/workspaces/missing/history');
+    expect(missing.status).toBe(404);
+    await expect(missing.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_NOT_FOUND' },
+    });
+    const missingTransition = await app.request(
+      '/v1/time-aware/workspaces/missing/transition',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          status: 'abandoned',
+          author: 'bob',
+          expected_version: 1,
+        }),
+      },
+    );
+    expect(missingTransition.status).toBe(404);
+    await expect(missingTransition.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_NOT_FOUND' },
+    });
+  });
+
 });

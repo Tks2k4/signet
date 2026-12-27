@@ -41,7 +41,11 @@ import type {
   TimeAwareTagInput,
   TimeAwareTemporalQuery,
   TimeAwareWorkspaceDetails,
+  TimeAwareWorkspaceHistory,
   TimeAwareWorkspaceInput,
+  TimeAwareWorkspaceStatus,
+  TimeAwareWorkspaceTransitionInput,
+  TimeAwareWorkspaceTransitionResult,
 } from '../ports/time-aware-registry.js';
 
 export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
@@ -517,21 +521,86 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   async createWorkspace(input: TimeAwareWorkspaceInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = workspaceUrn(input.workspace_id);
     const temporal = validatedTemporalProperties(input);
-    return await this.upsertPointingNode({
-      urn,
-      entity_type: 'WORKSPACE',
-      properties: {
-        workspace_id: input.workspace_id,
-        owner: input.owner,
-        ...(input.expires_at ? { expires_at: input.expires_at } : {}),
-        ...(input.promotion_path ? { promotion_path: input.promotion_path } : {}),
-        ...temporal,
-      },
-      target_urn: input.base_commit_urn,
+    const existing = await this.deps.graph.getNode(urn);
+    if (existing) {
+      const existingEdges = await this.deps.graph.listEdgesFrom(urn, 'sg:basedOnCommit');
+      const matches =
+        existing.entity_type === 'WORKSPACE' &&
+        existing.properties['workspace_id'] === input.workspace_id &&
+        existing.properties['owner'] === input.owner &&
+        optionalPropertyMatches(existing.properties, 'expires_at', input.expires_at) &&
+        optionalPropertyMatches(existing.properties, 'promotion_path', input.promotion_path) &&
+        temporalPropertiesMatch(existing.properties, temporal) &&
+        workspaceStatusOf(existing.properties) === 'active' &&
+        pointerVersionOf(existing.properties) === 1 &&
+        existingEdges.length === 1 &&
+        existingEdges[0]?.to_urn === input.base_commit_urn;
+      if (matches) {
+        const recordedAt =
+          typeof existing.properties['updated_at'] === 'string'
+            ? existing.properties['updated_at']
+            : nowIso();
+        await this.ensureWorkspaceHistoryNode({
+          workspaceUrn: urn,
+          workspaceId: input.workspace_id,
+          pointerVersion: 1,
+          operation:
+            existing.properties['pointer_version'] === undefined ? 'baseline' : 'create',
+          previousTargetUrn: null,
+          targetCommitUrn: input.base_commit_urn,
+          previousStatus: null,
+          status: 'active',
+          promotionPath: input.promotion_path,
+          author: input.owner,
+          recordedAt,
+          temporal: existingTemporalProperties(existing.properties),
+          conflictCode: 'WORKSPACE_CREATE_CONFLICT',
+        });
+        return { value: toSummary(existing), created: false };
+      }
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_CREATE_CONFLICT',
+        'WORKSPACE already exists with different state.',
+      );
+    }
+
+    const recordedAt = nowIso();
+    const properties = {
+      workspace_id: input.workspace_id,
+      owner: input.owner,
+      ...(input.expires_at ? { expires_at: input.expires_at } : {}),
+      ...(input.promotion_path ? { promotion_path: input.promotion_path } : {}),
+      status: 'active',
+      pointer_version: 1,
+      updated_at: recordedAt,
+      ...temporal,
+    };
+    await this.deps.graph.upsertNode({ urn, entity_type: 'WORKSPACE', properties });
+    await this.deps.graph.upsertEdge({
+      from_urn: urn,
+      to_urn: input.base_commit_urn,
       predicate: 'sg:basedOnCommit',
-      conflictCode: 'WORKSPACE_CREATE_CONFLICT',
-      createdCode: 'WORKSPACE_CREATE_FAILED',
+      properties: {},
     });
+    await this.ensureWorkspaceHistoryNode({
+      workspaceUrn: urn,
+      workspaceId: input.workspace_id,
+      pointerVersion: 1,
+      operation: 'create',
+      previousTargetUrn: null,
+      targetCommitUrn: input.base_commit_urn,
+      previousStatus: null,
+      status: 'active',
+      promotionPath: input.promotion_path,
+      author: input.owner,
+      recordedAt,
+      temporal,
+      conflictCode: 'WORKSPACE_CREATE_CONFLICT',
+    });
+    return {
+      value: requiredSummary(await this.deps.graph.getNode(urn), 'WORKSPACE_CREATE_FAILED'),
+      created: true,
+    };
   }
 
   async createDraftWorkspaceFromRef(input: DraftWorkspaceFromRefInput): Promise<CreateResult<TimeAwareSummary>> {
@@ -577,9 +646,306 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     };
   }
 
+  async getWorkspaceHistory(
+    input: { workspace_urn: string } & TimeAwareTemporalQuery,
+  ): Promise<TimeAwareWorkspaceHistory | null> {
+    const workspace = await this.deps.graph.getNode(input.workspace_urn);
+    if (!workspace || workspace.entity_type !== 'WORKSPACE') return null;
+    const edges = await this.deps.graph.listEdgesFrom(workspace.urn, 'sg:hasPointerHistory');
+    const history: TimeAwareSummary[] = [];
+    for (const edge of edges) {
+      const node = await this.deps.graph.getNode(edge.to_urn);
+      if (
+        !node ||
+        node.entity_type !== 'POINTER_HISTORY' ||
+        node.properties['pointer_kind'] !== 'WORKSPACE' ||
+        node.properties['pointer_urn'] !== workspace.urn ||
+        !matchesTemporalProperties(node.properties, input)
+      ) {
+        continue;
+      }
+      const targetUrn = node.properties['target_commit_urn'];
+      if (typeof targetUrn !== 'string') continue;
+      const target = await this.deps.graph.getNode(targetUrn);
+      if (!target || !matchesTemporalQuery(target, input)) continue;
+      history.push(toSummary(node));
+    }
+    history.sort((left, right) => {
+      const leftVersion = pointerVersionOf(left.properties);
+      const rightVersion = pointerVersionOf(right.properties);
+      return leftVersion - rightVersion || left.urn.localeCompare(right.urn);
+    });
+    return {
+      workspace: toSummary(workspace),
+      pointer_version: pointerVersionOf(workspace.properties),
+      history,
+    };
+  }
+
   async listWorkspaces(input?: { base_commit_urn?: string } & TimeAwareTemporalQuery): Promise<{ workspaces: TimeAwareSummary[] }> {
     return {
       workspaces: await this.listPointersToCommit('WORKSPACE', 'sg:basedOnCommit', input?.base_commit_urn, input),
+    };
+  }
+
+  async transitionWorkspace(
+    input: TimeAwareWorkspaceTransitionInput,
+  ): Promise<TimeAwareWorkspaceTransitionResult> {
+    if (!Number.isSafeInteger(input.expected_version) || input.expected_version < 1) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        'expected_version must be a positive integer.',
+      );
+    }
+    if (
+      input.status !== 'active' &&
+      input.status !== 'promoted' &&
+      input.status !== 'abandoned'
+    ) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        `Unsupported workspace lifecycle status: ${String(input.status)}.`,
+      );
+    }
+    const temporal = validatedTemporalProperties(input);
+    const urn = workspaceUrn(input.workspace_id);
+    const workspace = await this.deps.graph.getNode(urn);
+    if (!workspace || workspace.entity_type !== 'WORKSPACE') {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_NOT_FOUND',
+        `Workspace not found: ${input.workspace_id}`,
+      );
+    }
+    const baseEdges = await this.deps.graph.listEdgesFrom(urn, 'sg:basedOnCommit');
+    const baseCommitUrn = baseEdges.length === 1 ? baseEdges[0]?.to_urn : undefined;
+    if (!baseCommitUrn) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        'Workspace must have exactly one base commit before transitioning lifecycle.',
+      );
+    }
+    const currentVersion = pointerVersionOf(workspace.properties);
+    const rawCurrentStatus = workspaceStatusOf(workspace.properties);
+    if (
+      rawCurrentStatus !== 'active' &&
+      rawCurrentStatus !== 'promoted' &&
+      rawCurrentStatus !== 'abandoned'
+    ) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        `Workspace has an invalid lifecycle status: ${String(rawCurrentStatus)}.`,
+      );
+    }
+    const currentStatus: TimeAwareWorkspaceStatus =
+      rawCurrentStatus === 'promoted' || rawCurrentStatus === 'abandoned'
+        ? rawCurrentStatus
+        : 'active';
+    const desiredVersion = input.expected_version + 1;
+    const historyUrn = pointerHistoryUrn('workspace', input.workspace_id, desiredVersion);
+    const existingHistory = await this.deps.graph.getNode(historyUrn);
+    const existingPromotionPath =
+      typeof workspace.properties['promotion_path'] === 'string'
+        ? workspace.properties['promotion_path']
+        : undefined;
+    const resultPromotionPath = input.promotion_path ?? existingPromotionPath;
+    const previousStatusForVersion = async (version: number): Promise<TimeAwareWorkspaceStatus> => {
+      if (version <= 1) return 'active';
+      const prior = await this.deps.graph.getNode(
+        pointerHistoryUrn('workspace', input.workspace_id, version),
+      );
+      const priorStatus = prior?.properties['status'];
+      return priorStatus === 'promoted' || priorStatus === 'abandoned' || priorStatus === 'active'
+        ? priorStatus
+        : 'active';
+    };
+
+    if (currentVersion === desiredVersion) {
+      const expectedPreviousStatus = await previousStatusForVersion(input.expected_version);
+      if (
+        !existingHistory ||
+        !isMatchingWorkspaceHistory(existingHistory, {
+          workspaceUrn: urn,
+          workspaceId: input.workspace_id,
+          pointerVersion: desiredVersion,
+          operation: 'transition',
+          previousTargetUrn: baseCommitUrn,
+          targetCommitUrn: baseCommitUrn,
+          previousStatus: expectedPreviousStatus,
+          status: input.status,
+          promotionPath: resultPromotionPath,
+          author: input.author,
+          temporal,
+        })
+      ) {
+        throw new TimeAwareRegistryError(
+          'WORKSPACE_LIFECYCLE_CONFLICT',
+          'WORKSPACE already advanced with different state.',
+        );
+      }
+      const settled = await this.reconcileWorkspaceHistory(urn, input.workspace_id);
+      if (
+        !settled ||
+        pointerVersionOf(settled.properties) !== desiredVersion ||
+        workspaceStatusOf(settled.properties) !== input.status
+      ) {
+        throw new TimeAwareRegistryError(
+          'WORKSPACE_LIFECYCLE_CONFLICT',
+          'WORKSPACE advanced concurrently with different state.',
+        );
+      }
+      return {
+        value: toSummary(settled),
+        changed: false,
+        pointer_version: desiredVersion,
+        history_entry: toSummary(existingHistory),
+      };
+    }
+
+    if (currentVersion !== input.expected_version) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        `WORKSPACE version conflict: expected ${input.expected_version}, found ${currentVersion}.`,
+      );
+    }
+    if (currentStatus !== 'active') {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        `WORKSPACE lifecycle is terminal (${currentStatus}).`,
+      );
+    }
+    if (input.status === currentStatus) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        `WORKSPACE is already ${currentStatus}.`,
+      );
+    }
+
+    await this.ensureCurrentWorkspaceHistory({
+      workspace,
+      workspaceUrn: urn,
+      workspaceId: input.workspace_id,
+      baseCommitUrn,
+      currentVersion,
+      currentStatus,
+    });
+
+    let historyEntry: GraphNode | null = existingHistory;
+    const expectedTransition = {
+      workspaceUrn: urn,
+      workspaceId: input.workspace_id,
+      pointerVersion: desiredVersion,
+      operation: 'transition' as const,
+      previousTargetUrn: baseCommitUrn,
+      targetCommitUrn: baseCommitUrn,
+      previousStatus: currentStatus,
+      status: input.status,
+      promotionPath: resultPromotionPath,
+      author: input.author,
+      temporal,
+    };
+    if (historyEntry !== null) {
+      if (!isMatchingWorkspaceHistory(historyEntry, expectedTransition)) {
+        throw new TimeAwareRegistryError(
+          'WORKSPACE_LIFECYCLE_CONFLICT',
+          'WORKSPACE lifecycle history conflicts with an existing transition.',
+        );
+      }
+    } else {
+      const recordedAt = nowIso();
+      const properties = {
+        pointer_kind: 'WORKSPACE',
+        pointer_urn: urn,
+        pointer_name: input.workspace_id,
+        pointer_version: desiredVersion,
+        operation: 'transition',
+        previous_target_urn: baseCommitUrn,
+        target_commit_urn: baseCommitUrn,
+        previous_status: currentStatus,
+        status: input.status,
+        promotion_path: resultPromotionPath ?? null,
+        author: input.author,
+        recorded_at: recordedAt,
+        ...temporal,
+      };
+      const allocation = await this.deps.graph.insertNodeIfAbsent({
+        urn: historyUrn,
+        entity_type: 'POINTER_HISTORY',
+        properties,
+      });
+      if (
+        !allocation.created &&
+        !isMatchingWorkspaceHistory(allocation.node, expectedTransition)
+      ) {
+        throw new TimeAwareRegistryError(
+          'WORKSPACE_LIFECYCLE_CONFLICT',
+          'WORKSPACE lifecycle history conflicts with an existing transition.',
+        );
+      }
+      historyEntry = allocation.node;
+    }
+    if (historyEntry === null) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_FAILED',
+        'WORKSPACE lifecycle history could not be materialized.',
+      );
+    }
+
+    const nextProperties = workspaceTransitionProperties(
+      workspace,
+      input.promotion_path,
+      historyEntry,
+      desiredVersion,
+      input.status,
+    );
+    const cas = await this.deps.graph.replaceNodeIfUnchanged(
+      { urn, entity_type: 'WORKSPACE', properties: nextProperties },
+      { entity_type: 'WORKSPACE', properties: workspace.properties },
+    );
+    if (!cas.updated) {
+      const current = cas.node ?? (await this.deps.graph.getNode(urn));
+      if (
+        current &&
+        current.entity_type === 'WORKSPACE' &&
+        pointerVersionOf(current.properties) === desiredVersion &&
+        workspaceStatusOf(current.properties) === input.status &&
+        isMatchingWorkspaceHistory(historyEntry, expectedTransition)
+      ) {
+        const settled = await this.reconcileWorkspaceHistory(urn, input.workspace_id);
+        if (
+          settled &&
+          pointerVersionOf(settled.properties) === desiredVersion &&
+          workspaceStatusOf(settled.properties) === input.status
+        ) {
+          return {
+            value: toSummary(settled),
+            changed: false,
+            pointer_version: desiredVersion,
+            history_entry: toSummary(historyEntry),
+          };
+        }
+      }
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        'WORKSPACE changed concurrently while applying the lifecycle transition.',
+      );
+    }
+
+    const settled = await this.reconcileWorkspaceHistory(urn, input.workspace_id);
+    if (
+      !settled ||
+      pointerVersionOf(settled.properties) !== desiredVersion ||
+      workspaceStatusOf(settled.properties) !== input.status
+    ) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        'WORKSPACE advanced concurrently with different state.',
+      );
+    }
+    return {
+      value: toSummary(settled),
+      changed: true,
+      pointer_version: desiredVersion,
+      history_entry: toSummary(historyEntry),
     };
   }
 
@@ -769,7 +1135,10 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       blockers: dedupeBlockers([
         ...this.pointerBlockers('REF', selected.refs),
         ...this.pointerBlockers('TAG', selected.tags),
-        ...this.pointerBlockers('WORKSPACE', selected.workspaces),
+        ...this.pointerBlockers(
+          'WORKSPACE',
+          selected.workspaces.filter((workspace) => workspaceBlocksGc(workspace.properties)),
+        ),
         ...other_root_blockers,
       ]),
     };
@@ -886,6 +1255,246 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }> {
     return { gc_jobs: await listType(this.deps.graph, 'GC_JOB') };
+  }
+
+  private async ensureWorkspaceHistoryNode(input: {
+    workspaceUrn: string;
+    workspaceId: string;
+    pointerVersion: number;
+    operation: 'create' | 'baseline' | 'transition';
+    previousTargetUrn: string | null;
+    targetCommitUrn: string;
+    previousStatus: TimeAwareWorkspaceStatus | null;
+    status: TimeAwareWorkspaceStatus;
+    promotionPath?: string | undefined;
+    author: string;
+    recordedAt: string;
+    temporal: Record<string, string>;
+    conflictCode: string;
+  }): Promise<TimeAwareSummary> {
+    const urn = pointerHistoryUrn('workspace', input.workspaceId, input.pointerVersion);
+    const properties = {
+      pointer_kind: 'WORKSPACE',
+      pointer_urn: input.workspaceUrn,
+      pointer_name: input.workspaceId,
+      pointer_version: input.pointerVersion,
+      operation: input.operation,
+      previous_target_urn: input.previousTargetUrn,
+      target_commit_urn: input.targetCommitUrn,
+      previous_status: input.previousStatus,
+      status: input.status,
+      promotion_path: input.promotionPath ?? null,
+      author: input.author,
+      recorded_at: input.recordedAt,
+      ...input.temporal,
+    };
+    const expected = {
+      workspaceUrn: input.workspaceUrn,
+      workspaceId: input.workspaceId,
+      pointerVersion: input.pointerVersion,
+      operation: input.operation,
+      previousTargetUrn: input.previousTargetUrn,
+      targetCommitUrn: input.targetCommitUrn,
+      previousStatus: input.previousStatus,
+      status: input.status,
+      promotionPath: input.promotionPath,
+      author: input.author,
+      temporal: input.temporal,
+    };
+    const existing = await this.deps.graph.getNode(urn);
+    if (existing) {
+      if (!isMatchingWorkspaceHistory(existing, expected)) {
+        throw new TimeAwareRegistryError(
+          input.conflictCode,
+          `WORKSPACE history version ${input.pointerVersion} already exists with different state.`,
+        );
+      }
+      await this.deps.graph.upsertEdge({
+        from_urn: input.workspaceUrn,
+        to_urn: urn,
+        predicate: 'sg:hasPointerHistory',
+        properties: {},
+      });
+      return toSummary(existing);
+    }
+    const allocation = await this.deps.graph.insertNodeIfAbsent({
+      urn,
+      entity_type: 'POINTER_HISTORY',
+      properties,
+    });
+    if (!allocation.created && !isMatchingWorkspaceHistory(allocation.node, expected)) {
+      throw new TimeAwareRegistryError(
+        input.conflictCode,
+        `WORKSPACE history version ${input.pointerVersion} already exists with different state.`,
+      );
+    }
+    await this.deps.graph.upsertEdge({
+      from_urn: input.workspaceUrn,
+      to_urn: urn,
+      predicate: 'sg:hasPointerHistory',
+      properties: {},
+    });
+    if (!allocation.node) {
+      throw new TimeAwareRegistryError(
+        input.conflictCode,
+        'WORKSPACE history allocation did not produce a node.',
+      );
+    }
+    return toSummary(allocation.node);
+  }
+
+  private async ensureCurrentWorkspaceHistory(input: {
+    workspace: GraphNode;
+    workspaceUrn: string;
+    workspaceId: string;
+    baseCommitUrn: string;
+    currentVersion: number;
+    currentStatus: TimeAwareWorkspaceStatus;
+  }): Promise<void> {
+    const currentHistoryUrn = pointerHistoryUrn(
+      'workspace',
+      input.workspaceId,
+      input.currentVersion,
+    );
+    const currentHistory = await this.deps.graph.getNode(currentHistoryUrn);
+    if (input.currentVersion === 1) {
+      const temporal = existingTemporalProperties(input.workspace.properties);
+      const promotionPath =
+        typeof input.workspace.properties['promotion_path'] === 'string'
+          ? input.workspace.properties['promotion_path']
+          : undefined;
+      const author =
+        typeof input.workspace.properties['owner'] === 'string'
+          ? input.workspace.properties['owner']
+          : 'unknown';
+      const recordedAt =
+        typeof input.workspace.properties['updated_at'] === 'string'
+          ? input.workspace.properties['updated_at']
+          : nowIso();
+      if (currentHistory) {
+        const matchingCreate = isMatchingWorkspaceHistory(currentHistory, {
+          workspaceUrn: input.workspaceUrn,
+          workspaceId: input.workspaceId,
+          pointerVersion: 1,
+          operation: 'create',
+          previousTargetUrn: null,
+          targetCommitUrn: input.baseCommitUrn,
+          previousStatus: null,
+          status: 'active',
+          promotionPath,
+          author,
+          temporal,
+        });
+        const matchingBaseline = isMatchingWorkspaceHistory(currentHistory, {
+          workspaceUrn: input.workspaceUrn,
+          workspaceId: input.workspaceId,
+          pointerVersion: 1,
+          operation: 'baseline',
+          previousTargetUrn: null,
+          targetCommitUrn: input.baseCommitUrn,
+          previousStatus: null,
+          status: 'active',
+          promotionPath,
+          author,
+          temporal,
+        });
+        if (!matchingCreate && !matchingBaseline) {
+          throw new TimeAwareRegistryError(
+            'WORKSPACE_LIFECYCLE_CONFLICT',
+            'WORKSPACE history version 1 already exists with different state.',
+          );
+        }
+        await this.deps.graph.upsertEdge({
+          from_urn: input.workspaceUrn,
+          to_urn: currentHistoryUrn,
+          predicate: 'sg:hasPointerHistory',
+          properties: {},
+        });
+        return;
+      }
+      await this.ensureWorkspaceHistoryNode({
+        workspaceUrn: input.workspaceUrn,
+        workspaceId: input.workspaceId,
+        pointerVersion: 1,
+        operation: 'baseline',
+        previousTargetUrn: null,
+        targetCommitUrn: input.baseCommitUrn,
+        previousStatus: null,
+        status: 'active',
+        promotionPath,
+        author,
+        recordedAt,
+        temporal,
+        conflictCode: 'WORKSPACE_LIFECYCLE_CONFLICT',
+      });
+      return;
+    }
+    if (
+      !currentHistory ||
+      !isWorkspaceHistorySnapshotForWorkspace(currentHistory, {
+        workspaceUrn: input.workspaceUrn,
+        workspaceId: input.workspaceId,
+        pointerVersion: input.currentVersion,
+        targetCommitUrn: input.baseCommitUrn,
+        status: input.currentStatus,
+      })
+    ) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        `WORKSPACE history version ${input.currentVersion} is missing or invalid.`,
+      );
+    }
+    await this.deps.graph.upsertEdge({
+      from_urn: input.workspaceUrn,
+      to_urn: currentHistoryUrn,
+      predicate: 'sg:hasPointerHistory',
+      properties: {},
+    });
+  }
+
+  private async reconcileWorkspaceHistory(
+    workspaceUrn: string,
+    workspaceId: string,
+  ): Promise<GraphNode | null> {
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const current = await this.deps.graph.getNode(workspaceUrn);
+      if (!current || current.entity_type !== 'WORKSPACE') return null;
+      const version = pointerVersionOf(current.properties);
+      const history = await this.deps.graph.getNode(
+        pointerHistoryUrn('workspace', workspaceId, version),
+      );
+      if (history && history.entity_type === 'POINTER_HISTORY') {
+        const target = history.properties['target_commit_urn'];
+        if (typeof target === 'string') {
+          await this.deps.graph.upsertEdge({
+            from_urn: workspaceUrn,
+            to_urn: target,
+            predicate: 'sg:basedOnCommit',
+            properties: {},
+          });
+          const baseEdges = await this.deps.graph.listEdgesFrom(workspaceUrn, 'sg:basedOnCommit');
+          for (const edge of baseEdges) {
+            if (edge.to_urn !== target) {
+              await this.deps.graph.deleteEdge(workspaceUrn, 'sg:basedOnCommit', edge.to_urn);
+            }
+          }
+        }
+        await this.deps.graph.upsertEdge({
+          from_urn: workspaceUrn,
+          to_urn: history.urn,
+          predicate: 'sg:hasPointerHistory',
+          properties: {},
+        });
+      }
+      const after = await this.deps.graph.getNode(workspaceUrn);
+      if (!after || after.entity_type !== 'WORKSPACE') return null;
+      if (pointerVersionOf(after.properties) !== version) continue;
+      return after;
+    }
+    throw new TimeAwareRegistryError(
+      'WORKSPACE_LIFECYCLE_CONFLICT',
+      'WORKSPACE changed concurrently while materializing lifecycle state.',
+    );
   }
 
   private async currentRefTarget(refUrn: string): Promise<string | null> {
@@ -1435,6 +2044,109 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     }
     return [...collected.values()].sort((a, b) => a.urn.localeCompare(b.urn));
   }
+}
+
+function workspaceStatusOf(properties: Record<string, unknown>): unknown {
+  const value = properties['status'];
+  return value === undefined ? 'active' : value;
+}
+
+// Fail safe for malformed records: only explicit terminal lifecycle states
+// stop blocking GC; legacy workspaces (no status) and unknown values still block.
+function workspaceBlocksGc(properties: Record<string, unknown>): boolean {
+  const status = workspaceStatusOf(properties);
+  return status !== 'promoted' && status !== 'abandoned';
+}
+
+function optionalPropertyMatches(
+  properties: Record<string, unknown>,
+  key: string,
+  expected: string | undefined,
+): boolean {
+  const current = properties[key];
+  if (expected === undefined) return current === undefined;
+  return current === expected;
+}
+
+function isWorkspaceHistorySnapshotForWorkspace(
+  node: GraphNode,
+  expected: {
+    workspaceUrn: string;
+    workspaceId: string;
+    pointerVersion: number;
+    targetCommitUrn: string;
+    status: TimeAwareWorkspaceStatus;
+  },
+): boolean {
+  if (node.entity_type !== 'POINTER_HISTORY') return false;
+  const properties = node.properties;
+  return (
+    properties['pointer_kind'] === 'WORKSPACE' &&
+    properties['pointer_urn'] === expected.workspaceUrn &&
+    properties['pointer_name'] === expected.workspaceId &&
+    properties['pointer_version'] === expected.pointerVersion &&
+    properties['target_commit_urn'] === expected.targetCommitUrn &&
+    properties['status'] === expected.status
+  );
+}
+
+function isMatchingWorkspaceHistory(
+  node: GraphNode,
+  expected: {
+    workspaceUrn: string;
+    workspaceId: string;
+    pointerVersion: number;
+    operation: 'create' | 'baseline' | 'transition';
+    previousTargetUrn: string | null;
+    targetCommitUrn: string;
+    previousStatus: TimeAwareWorkspaceStatus | null;
+    status: TimeAwareWorkspaceStatus;
+    promotionPath?: string | undefined;
+    author: string;
+    temporal: Record<string, string>;
+  },
+): boolean {
+  if (!isWorkspaceHistorySnapshotForWorkspace(node, expected)) return false;
+  const properties = node.properties;
+  if (
+    properties['operation'] !== expected.operation ||
+    properties['previous_target_urn'] !== expected.previousTargetUrn ||
+    properties['previous_status'] !== expected.previousStatus ||
+    properties['promotion_path'] !== (expected.promotionPath ?? null) ||
+    properties['author'] !== expected.author ||
+    !temporalPropertiesMatch(properties, expected.temporal)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function workspaceTransitionProperties(
+  workspace: GraphNode,
+  promotionPath: string | undefined,
+  historyEntry: GraphNode,
+  pointerVersion: number,
+  status: TimeAwareWorkspaceStatus,
+): Record<string, unknown> {
+  const recordedAt =
+    typeof historyEntry.properties['recorded_at'] === 'string'
+      ? historyEntry.properties['recorded_at']
+      : nowIso();
+  const nextProperties: Record<string, unknown> = {
+    ...workspace.properties,
+    status,
+    pointer_version: pointerVersion,
+    updated_at: recordedAt,
+  };
+  if (promotionPath !== undefined) {
+    nextProperties['promotion_path'] = promotionPath;
+  }
+  for (const key of ['transaction_time', 'valid_from', 'valid_to'] as const) {
+    const value = historyEntry.properties[key];
+    if (typeof value === 'string') nextProperties[key] = value;
+    else delete nextProperties[key];
+  }
+  return nextProperties;
 }
 
 function pointerVersionOf(properties: Record<string, unknown>): number {

@@ -959,6 +959,12 @@ export type TimeAwareWorkspaceDetails = {
   base_commit_parents: TimeAwareSummary[];
 };
 
+export type TimeAwareWorkspaceHistory = {
+  workspace: TimeAwareSummary;
+  pointer_version: number;
+  history: TimeAwareSummary[];
+};
+
 export type TimeAwareArtifactManifestDetails = {
   manifest: TimeAwareSummary;
   blobs: TimeAwareSummary[];
@@ -1626,6 +1632,10 @@ export interface RegistryApiClient {
     workspaceId: string,
     opts?: { validAt?: string; transactionAsOf?: string },
   ): Promise<TimeAwareWorkspaceDetails>;
+  getWorkspaceHistory(
+    workspaceId: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareWorkspaceHistory>;
   listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }>;
   getArtifactManifest(manifestId: string): Promise<TimeAwareArtifactManifestDetails>;
   listRetentionRoots(): Promise<{ retention_roots: TimeAwareSummary[] }>;
@@ -2164,6 +2174,15 @@ export class HttpRegistryApiClient implements RegistryApiClient {
   ): Promise<TimeAwareWorkspaceDetails> {
     return await this.fetchJson(
       `/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}${timeAwareQuery(opts ?? {})}`,
+    );
+  }
+
+  async getWorkspaceHistory(
+    workspaceId: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareWorkspaceHistory> {
+    return await this.fetchJson(
+      `/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}/history${timeAwareQuery(opts ?? {})}`,
     );
   }
 

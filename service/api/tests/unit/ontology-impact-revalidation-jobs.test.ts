@@ -414,6 +414,23 @@ describe('ontology-impact-targeted revalidation jobs', () => {
       }),
     ).rejects.toMatchObject({ code: 'REVALIDATION_JOB_SCOPE_INVALID' });
 
+    const reservedApi = await postJson(app, token, '/v1/revalidation-jobs', {
+      job_id: 'ontology-impact-manual',
+      author: 'ops',
+    });
+    expect(reservedApi.status).toBe(400);
+    await expect(reservedApi.json()).resolves.toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
+    await expect(
+      deps.registryCore.createRevalidationJob({
+        job_id: 'ontology-impact-skill_area-deadbeef',
+        author: 'ops',
+        scope: 'ontology_impact',
+        ontology_kind: 'skill_area',
+      }),
+    ).rejects.toMatchObject({ code: 'REVALIDATION_JOB_ID_RESERVED' });
+
     const request = {
       job_id: 'job-ontology-impact',
       author: 'ops',
@@ -1050,6 +1067,357 @@ describe('ontology-impact-targeted revalidation jobs', () => {
         expected?.properties['certification_evidence_sha256'],
       );
     }
+  });
+
+  it('auto-creates a deterministic planned ontology-impact job on current declarations, replays idempotently, and leaves clear/old replays job-free', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const v1 = await createOntology(app, token, 'auto-declare/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'auto-declare/v2', ['beta'], v1.ontology_version);
+    const v3 = await createOntology(app, token, 'auto-declare/v3', ['gamma'], v2.ontology_version);
+    await createPolicy(app, token, CERTIFICATION_POLICY_V1, v1.ontology_version);
+    const drift = await certifySkill(
+      app,
+      token,
+      'skill:auto-declare-drift',
+      v1.ontology_version,
+      CERTIFICATION_POLICY_V1,
+    );
+
+    const declareV2 = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'auto-declare-v2',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: null,
+      rationale: 'Declare v2 as current for the automatic job test.',
+      action: 'declare',
+      ontology_version: v2.ontology_version,
+    });
+    expect(declareV2.status, await declareV2.clone().text()).toBe(201);
+    const bodyV2 = (await declareV2.json()) as {
+      created: boolean;
+      declaration: {
+        declaration_id: string;
+        declaration_urn: string;
+        declaration_sha256: string;
+        declared_by: string;
+        ontology_kind: string;
+      };
+      auto_revalidation_job: {
+        created: boolean;
+        revalidation_job: { urn: string; properties: Record<string, unknown> };
+      } | null;
+    };
+    expect(bodyV2.created).toBe(true);
+    const declaration = bodyV2.declaration;
+    const expectedJobId = `ontology-impact-skill_area-${declaration.declaration_sha256}`;
+    expect(bodyV2.auto_revalidation_job).not.toBeNull();
+    expect(bodyV2.auto_revalidation_job?.created).toBe(true);
+    expect(bodyV2.auto_revalidation_job?.revalidation_job).toMatchObject({
+      urn: `urn:sg:revalidation-job:${expectedJobId}`,
+      properties: {
+        job_id: expectedJobId,
+        author: declaration.declared_by,
+        created_by: declaration.declared_by,
+        status: 'planned',
+        scope: 'ontology_impact',
+        ontology_kind: 'skill_area',
+        entity_type: 'all',
+        limit: 25,
+        mode: 'revalidate',
+        origin: 'ontology_current_declaration',
+        source_declaration_id: declaration.declaration_id,
+        source_declaration_urn: declaration.declaration_urn,
+        source_declaration_sha256: declaration.declaration_sha256,
+        source_ontology_version: v2.ontology_version,
+        revision: 1,
+      },
+    });
+
+    const replayV2 = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'auto-declare-v2',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: null,
+      rationale: 'Declare v2 as current for the automatic job test.',
+      action: 'declare',
+      ontology_version: v2.ontology_version,
+    });
+    expect(replayV2.status).toBe(200);
+    await expect(replayV2.json()).resolves.toMatchObject({
+      created: false,
+      auto_revalidation_job: {
+        created: false,
+        revalidation_job: { urn: `urn:sg:revalidation-job:${expectedJobId}` },
+      },
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(1);
+
+    const listing = await app.request('/v1/revalidation-jobs');
+    expect(listing.status).toBe(200);
+    await expect(listing.json()).resolves.toMatchObject({
+      jobs: [
+        {
+          urn: `urn:sg:revalidation-job:${expectedJobId}`,
+          properties: {
+            origin: 'ontology_current_declaration',
+            scope: 'ontology_impact',
+            ontology_kind: 'skill_area',
+          },
+        },
+      ],
+    });
+
+    const execute = await executeJob(app, token, expectedJobId);
+    expect(execute.status, await execute.clone().text()).toBe(200);
+    await expect(jobProperties(execute)).resolves.toMatchObject({
+      status: 'completed',
+      scope: 'ontology_impact',
+      ontology_kind: 'skill_area',
+      candidate_count: 1,
+      passed_count: 1,
+      execution_mode: 'revalidate',
+      current_ontology_version: v2.ontology_version,
+      current_ontology_declaration_sha256: declaration.declaration_sha256,
+      source_declaration_sha256: declaration.declaration_sha256,
+      source_ontology_version: v2.ontology_version,
+    });
+    expect((await deps.graph.getNode(drift))?.properties).toMatchObject({
+      lifecycle_status: 'certified',
+      revalidation_status: 'passed',
+    });
+
+    // A newer current declaration gets its own deterministic job.
+    const declareV3 = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'auto-declare-v3',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: declaration.declaration_sha256,
+      rationale: 'Advance current to v3.',
+      action: 'declare',
+      ontology_version: v3.ontology_version,
+    });
+    expect(declareV3.status).toBe(201);
+    const bodyV3 = (await declareV3.json()) as {
+      declaration: { declaration_sha256: string };
+      auto_revalidation_job: { created: boolean; revalidation_job: { urn: string } };
+    };
+    expect(bodyV3.auto_revalidation_job.created).toBe(true);
+    expect(bodyV3.auto_revalidation_job.revalidation_job.urn).toBe(
+      `urn:sg:revalidation-job:ontology-impact-skill_area-${bodyV3.declaration.declaration_sha256}`,
+    );
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(2);
+
+    // Replaying an old declaration never creates a job or claims the old
+    // declaration as current; clearing never creates a job either.
+    const oldReplay = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'auto-declare-v2',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: null,
+      rationale: 'Declare v2 as current for the automatic job test.',
+      action: 'declare',
+      ontology_version: v2.ontology_version,
+    });
+    expect(oldReplay.status).toBe(200);
+    await expect(oldReplay.json()).resolves.toMatchObject({
+      created: false,
+      auto_revalidation_job: null,
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(2);
+
+    const clear = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'auto-declare-clear',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: bodyV3.declaration.declaration_sha256,
+      rationale: 'Clear current skill-area ontology.',
+      action: 'clear',
+    });
+    expect(clear.status).toBe(201);
+    await expect(clear.json()).resolves.toMatchObject({
+      created: true,
+      auto_revalidation_job: null,
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(2);
+
+    // Registry-shape declarations trigger the matching kind as well.
+    const shape = await postJson(app, token, '/v1/ontology-packages', {
+      ontology_version: 'auto-declare-shape/v1',
+      author: AUTHOR,
+      ontology: {
+        kind: 'registry_shape',
+        concepts: [{ id: 'lifecycle' }],
+        disjoint: [],
+      },
+    });
+    expect(shape.status).toBe(201);
+    const shapeDeclare = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'auto-declare-shape',
+      ontology_kind: 'registry_shape',
+      expected_current_declaration_sha256: null,
+      rationale: 'Declare a registry-shape current ontology.',
+      action: 'declare',
+      ontology_version: 'auto-declare-shape/v1',
+    });
+    expect(shapeDeclare.status).toBe(201);
+    const shapeBody = (await shapeDeclare.json()) as {
+      declaration: { declaration_sha256: string };
+      auto_revalidation_job: {
+        created: boolean;
+        revalidation_job: { urn: string; properties: Record<string, unknown> };
+      };
+    };
+    expect(shapeBody.auto_revalidation_job.created).toBe(true);
+    expect(shapeBody.auto_revalidation_job.revalidation_job).toMatchObject({
+      urn: `urn:sg:revalidation-job:ontology-impact-registry_shape-${shapeBody.declaration.declaration_sha256}`,
+      properties: {
+        ontology_kind: 'registry_shape',
+        scope: 'ontology_impact',
+        source_ontology_version: 'auto-declare-shape/v1',
+      },
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(3);
+  });
+
+  it('repairs a missing automatic job on declaration replay after a job-write failure', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const pkg = await createOntology(app, token, 'auto-repair/v1', ['alpha']);
+    const request = {
+      declaration_id: 'auto-repair-current',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: null,
+      rationale: 'Declare current and repair automatic job creation on replay.',
+      action: 'declare',
+      ontology_version: pkg.ontology_version,
+    };
+
+    const originalInsert = deps.graph.insertNodeIfAbsent.bind(deps.graph);
+    let failedOnce = false;
+    deps.graph.insertNodeIfAbsent = async (node) => {
+      if (!failedOnce && node.entity_type === 'REVALIDATION_JOB') {
+        failedOnce = true;
+        throw new Error('injected automatic job write failure');
+      }
+      return await originalInsert(node);
+    };
+    let failed: Response;
+    try {
+      failed = await postJson(app, token, '/v1/ontology-current', request);
+    } finally {
+      deps.graph.insertNodeIfAbsent = originalInsert;
+    }
+    expect(failedOnce).toBe(true);
+    expect(failed.status).toBe(500);
+    await expect(failed.json()).resolves.toMatchObject({
+      error: { code: 'INTERNAL_ERROR' },
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toEqual([]);
+    const currentAfterFailure = await app.request('/v1/ontology-current');
+    const currentBody = (await currentAfterFailure.json()) as {
+      ontology_current: Array<{
+        ontology_kind: string;
+        status: string;
+        current_declaration: { declaration_id: string; declaration_sha256: string } | null;
+      }>;
+    };
+    const skillStatus = currentBody.ontology_current.find(
+      (entry) => entry.ontology_kind === 'skill_area',
+    );
+    expect(skillStatus).toMatchObject({
+      status: 'declared',
+      current_declaration: { declaration_id: 'auto-repair-current' },
+    });
+    const declarationSha = String(skillStatus?.current_declaration?.declaration_sha256);
+
+    const replay = await postJson(app, token, '/v1/ontology-current', request);
+    expect(replay.status).toBe(200);
+    const replayBody = (await replay.json()) as {
+      created: boolean;
+      auto_revalidation_job: {
+        created: boolean;
+        revalidation_job: { urn: string };
+      };
+    };
+    expect(replayBody.created).toBe(false);
+    expect(replayBody.auto_revalidation_job).toMatchObject({
+      created: true,
+      revalidation_job: {
+        urn: `urn:sg:revalidation-job:ontology-impact-skill_area-${declarationSha}`,
+      },
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(1);
+
+    const replayAgain = await postJson(app, token, '/v1/ontology-current', request);
+    expect(replayAgain.status).toBe(200);
+    await expect(replayAgain.json()).resolves.toMatchObject({
+      created: false,
+      auto_revalidation_job: { created: false },
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(1);
+  });
+
+  it('maps a pre-existing conflicting deterministic automatic job to 409 without overwriting it', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const pkg = await createOntology(app, token, 'auto-conflict/v1', ['alpha']);
+    const request = {
+      declaration_id: 'auto-conflict-current',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: null,
+      rationale: 'Declare current then simulate a conflicting reserved job record.',
+      action: 'declare',
+      ontology_version: pkg.ontology_version,
+    };
+    const originalInsert = deps.graph.insertNodeIfAbsent.bind(deps.graph);
+    let failedOnce = false;
+    deps.graph.insertNodeIfAbsent = async (node) => {
+      if (!failedOnce && node.entity_type === 'REVALIDATION_JOB') {
+        failedOnce = true;
+        throw new Error('injected automatic job write failure');
+      }
+      return await originalInsert(node);
+    };
+    try {
+      const failed = await postJson(app, token, '/v1/ontology-current', request);
+      expect(failed.status).toBe(500);
+    } finally {
+      deps.graph.insertNodeIfAbsent = originalInsert;
+    }
+    const currentResponse = await app.request('/v1/ontology-current');
+    const currentBody = (await currentResponse.json()) as {
+      ontology_current: Array<{
+        ontology_kind: string;
+        current_declaration: { declaration_sha256: string } | null;
+      }>;
+    };
+    const sha = String(
+      currentBody.ontology_current.find((entry) => entry.ontology_kind === 'skill_area')
+        ?.current_declaration?.declaration_sha256,
+    );
+    const conflictingJobId = `ontology-impact-skill_area-${sha}`;
+    await deps.graph.upsertNode({
+      urn: revalidationJobUrn(conflictingJobId),
+      entity_type: 'REVALIDATION_JOB',
+      properties: {
+        job_id: conflictingJobId,
+        author: 'other-actor',
+        created_by: 'other-actor',
+        status: 'planned',
+        scope: 'due',
+        entity_type: 'all',
+        limit: 5,
+        mode: 'revalidate',
+        revision: 1,
+        created_at: new Date().toISOString(),
+      },
+    });
+
+    const replay = await postJson(app, token, '/v1/ontology-current', request);
+    expect(replay.status).toBe(409);
+    await expect(replay.json()).resolves.toMatchObject({
+      error: { code: 'REVALIDATION_JOB_CREATE_CONFLICT' },
+    });
+    const stillConflicting = await deps.graph.getNode(revalidationJobUrn(conflictingJobId));
+    expect(stillConflicting?.properties).toMatchObject({
+      author: 'other-actor',
+      scope: 'due',
+      limit: 5,
+    });
+    expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(1);
   });
 
   it('fails closed and returns the job to planned when impact is unevaluable, too large, or changes across pages', async () => {

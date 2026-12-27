@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { CreateRevalidationJobOutputSchema } from './revalidation.js';
+
 const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const OntologyCurrentKindSchema = z.enum(['registry_shape', 'skill_area']);
@@ -64,6 +66,8 @@ export const CreateOntologyCurrentOutputSchema = z.object({
   ontology_current: z.array(OntologyCurrentStatusSchema),
   declaration: OntologyCurrentDeclarationSchema,
   created: z.boolean(),
+  /** Deterministic planned ontology-impact job created for accepted current-head declarations (null for clear or non-current replays). */
+  auto_revalidation_job: CreateRevalidationJobOutputSchema.nullable(),
 });
 
 export type CreateOntologyCurrentInput = z.infer<typeof CreateOntologyCurrentInputSchema>;

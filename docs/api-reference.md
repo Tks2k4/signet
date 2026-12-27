@@ -934,6 +934,38 @@ never displace a newer declaration. Missing packages return
 `ONTOLOGY_PACKAGE_NOT_FOUND` (404); wrong-kind or unreadable packages return
 `ONTOLOGY_CURRENT_INVALID` / `ONTOLOGY_PACKAGE_INVALID` (400).
 
+Every accepted `action: "declare"` declaration that is the current head also
+creates (or confirms) a deterministic planned revalidation job for the same
+`ontology_kind`:
+`job_id = "ontology-impact-<ontology_kind>-<declaration_sha256>"` with
+`scope: "ontology_impact"`, `entity_type: "all"`, `limit: 25`, `mode:
+"revalidate"`, `author`/`created_by` set to the declaration's principal-derived
+`declared_by`, `origin: "ontology_current_declaration"`,
+`source_declaration_id`, `source_declaration_urn`,
+`source_declaration_sha256`, and `source_ontology_version`. The create response
+includes `auto_revalidation_job: { revalidation_job, created }` for declaration
+responses, or `null` for clears and for replays of declarations that are no
+longer the current head. Creation is idempotent across exact replays; if a
+declaration was accepted but job creation failed, replaying that current
+declaration repairs the missing deterministic job (with `created: true` for the
+job) without duplicating it. Old declaration replays and clears never create a
+job. The deterministic `ontology-impact-` job-id prefix is reserved for these
+automatic jobs: manual `POST /v1/revalidation-jobs` requests using it fail with
+`400 VALIDATION_ERROR` (direct core calls fail with
+`REVALIDATION_JOB_ID_RESERVED`), and a pre-existing conflicting record at the
+deterministic URN fails automatic creation explicitly with
+`409 REVALIDATION_JOB_CREATE_CONFLICT` without being overwritten. The head is
+rechecked immediately before creating the job; under concurrent declaration
+advances automatic job creation is best-effort (a declaration superseded
+before that recheck creates none), and execution always evaluates the
+operator-current ontology at execution time and records that execution
+snapshot separately from the declaration origin/source provenance. Job
+creation itself is a planned, non-destructive `revalidate` write only:
+execution remains an explicit `POST /v1/revalidation-jobs/{jobId}/execute`
+call under the normal `revalidation:write`, namespace-authority, actor, and
+claim semantics (opt-in `mode: "recertify"` remains an explicit job request),
+and no job executes automatically from this trigger.
+
 The head and its immutable CAS history are operator evidence only. Creating a
 newer package, changing lineage, or promoting a de-facto term never advances the
 head implicitly. Package reads, validation, certification, exact
@@ -993,8 +1025,11 @@ The read-only MCP tool `registry.get_ontology_drift` and the typed SDK clients
 (`RegistryClient.getOntologyDrift` in TypeScript,
 `RegistryClient.get_ontology_drift` in Python) expose the same advisory
 comparison (explicit target or operator-current; non-comparison postures never
-fall back to latest). Automatic ontology-drift-driven recertification remains
-deferred (opt-in scheduled recertification jobs are available separately).
+fall back to latest). Accepted current-head declarations now automatically
+create a deterministic planned, non-destructive `ontology_impact` revalidation
+job (see the current-declaration section above); automatic job execution and
+opt-in `mode: "recertify"` execution remain explicit (scheduled recertification
+jobs are available separately).
 
 Policy packages come in two authoring formats, selected with
 `shapes_format`:
@@ -1458,6 +1493,8 @@ whose certification evidence is bound to that exact ontology version.
 `revalidate`. `ontology_kind` and `base_ontology_version` are forbidden on
 queue scopes, stored on the planned job, and included in job
 idempotency/conflict comparison with `scope`/`entity_type`/`limit`/`mode`.
+Manual job creation rejects the reserved `ontology-impact-` job-id prefix
+(`400 VALIDATION_ERROR`; direct core `REVALIDATION_JOB_ID_RESERVED`).
 
 Execution recomputes the same bounded exact-evidence ontology impact as
 `GET /v1/recertification/ontology-impact` with `lifecycle=certified` (read-only
@@ -1497,14 +1534,20 @@ records with `scope: "ontology_impact"` are refused with
 addition to the target fields; result entries add `assessment: "drift_detected"`,
 `bound_ontology_version`, and `drift_changes_sha256`, and the execution evidence
 artifact includes `ontology_kind`, `base_ontology_version` (or null), the
-current declaration/ontology snapshot, and per-candidate outcomes. Automatic
-job creation on an operator-current ontology declaration remains deferred;
-ontology-impact-targeted jobs are explicit API writes.
+current declaration/ontology snapshot, and per-candidate outcomes. Accepted
+current-head ontology declarations automatically create a deterministic planned
+revalidation job for the declared kind (`origin: "ontology_current_declaration"`,
+`source_declaration_*` provenance properties, `mode: "revalidate"`, limit 25;
+see the current-declaration section above); execution remains explicit and
+`mode: "recertify"` jobs are still explicit API writes.
 
 Job idempotency/conflict checks include `mode`, the ontology-impact target
-fields, and the principal-derived creator; the planned job records `mode`,
-`created_by`, `ontology_kind`/`base_ontology_version` for ontology-impact jobs,
-and `revision`, and completed jobs record `execution_mode` (plus
+fields, internal origin/source-declaration provenance when present, and the
+principal-derived creator; the planned job records `mode`, `created_by`,
+`ontology_kind`/`base_ontology_version` for ontology-impact jobs, optional
+`origin`/`source_declaration_id`/`source_declaration_urn`/
+`source_declaration_sha256`/`source_ontology_version` for automatically created
+jobs, and `revision`, and completed jobs record `execution_mode` (plus
 `results_sha256` and `results_artifact_urn` for the execution evidence
 artifact, which also records the mode and per-candidate outcomes). Both write
 routes require the `revalidation:write` API-key scope (legacy `write`/`lifecycle`
@@ -1583,9 +1626,11 @@ and accepts `registry_shape`), and the read-only MCP tool
 read-only advisory surfaces; explicit ontology-impact-targeted
 revalidation/recertification jobs (`POST /v1/revalidation-jobs` with
 `scope: "ontology_impact"`) select certified drift rows separately without
-rebinding ontology, while automatic job creation on a current-ontology
-declaration and corpus-wide latest-report inference remain deferred (queue- and
-impact-scoped scheduled recertification jobs are delivered separately); the
+rebinding ontology; accepted current-head declarations automatically create a
+deterministic planned revalidation job for their kind (execution remains
+explicit), while automatic job execution/recertification and corpus-wide
+latest-report inference remain deferred (queue- and impact-scoped scheduled
+recertification jobs are delivered separately); the
 attention inbox surfaces
 operator-current posture, certified impact rows for every declared current
 kind, and for each declared current a per-kind bounded scan of every strict
@@ -1928,6 +1973,7 @@ Common codes:
 - `VALIDATION_ERROR` — request failed schema validation (400)
 - `REVALIDATION_JOB_SCOPE_INVALID` — invalid revalidation job scope, ontology-impact target, or ontology fields on a queue scope (400)
 - `REVALIDATION_JOB_MODE_INVALID` — invalid revalidation job mode (400)
+- `REVALIDATION_JOB_ID_RESERVED` — manual revalidation job uses the reserved automatic `ontology-impact-` prefix (400; direct core calls; API schema returns `VALIDATION_ERROR`)
 - `ONTOLOGY_IMPACT_NOT_EVALUATED` — ontology-impact job execution could not evaluate or pin a stable current impact snapshot (409; claim released back to planned)
 - `TIME_AWARE_TEMPORAL_INVALID` — invalid time-aware pointer temporal metadata content/size or window (400; wrong JSON types remain `VALIDATION_ERROR`)
 - `AUTH_UNAUTHENTICATED` — missing/invalid bearer token (401)

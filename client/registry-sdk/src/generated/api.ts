@@ -4611,6 +4611,15 @@ export interface paths {
                                 } | null;
                             };
                             created: boolean;
+                            auto_revalidation_job: {
+                                revalidation_job: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                };
+                                created: boolean;
+                            } | null;
                         };
                     };
                 };
@@ -4714,6 +4723,15 @@ export interface paths {
                                 } | null;
                             };
                             created: boolean;
+                            auto_revalidation_job: {
+                                revalidation_job: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                };
+                                created: boolean;
+                            } | null;
                         };
                     };
                 };

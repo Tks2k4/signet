@@ -10,7 +10,7 @@ It is intended for:
 
 ### Current status
 - full lifecycle management plane for skills and agents: draft/validate/publish/promote/deprecate/certify/revoke/archive/review
-- bounded revalidation/recertification jobs over queue scopes (`due`/`approaching`/`all`) or explicit ontology-impact drift selection (`scope=ontology_impact` with required `ontology_kind` and optional `base_ontology_version`; certified `drift_detected` rows only, fail-closed claim release, no silent ontology rebind)
+- bounded revalidation/recertification jobs over queue scopes (`due`/`approaching`/`all`) or ontology-impact drift selection (`scope=ontology_impact` with required `ontology_kind` and optional `base_ontology_version`; certified `drift_detected` rows only, fail-closed claim release, no silent ontology rebind); accepted current-head ontology declarations auto-create or confirm a deterministic planned non-destructive ontology-impact revalidation job (returned in `auto_revalidation_job` and recorded with declaration origin/source provenance; reserved `ontology-impact-` job-id prefix; execution remains explicit)
 - certification state machine with deterministic draft rejection, supersession guards, and policy/ontology-bound certification
 - policy packages (legacy JSON + authored W3C SHACL Turtle), dual ontology packages, semantic compile, de facto vocabulary queue, and human review workflow
 - RFC 8785 (JCS) + RDFC-1.0 canonicalization with dual detached signatures and verification endpoints

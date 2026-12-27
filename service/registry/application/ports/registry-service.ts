@@ -556,6 +556,8 @@ export type RegistryRevalidationJobMode = 'revalidate' | 'recertify';
 
 export type RegistryRevalidationJobScope = RegistryRecertificationState | 'all' | 'ontology_impact';
 
+export type RegistryRevalidationJobOrigin = 'ontology_current_declaration';
+
 export type RegistryRevalidationJobAuthority = {
   actor: string;
   namespace_enforcement: boolean;
@@ -2298,6 +2300,10 @@ export interface RegistryService {
     ontology_current: RegistryOntologyCurrentStatus[];
     declaration: OntologyCurrentDeclaration;
     created: boolean;
+    auto_revalidation_job: {
+      revalidation_job: RegistryRevalidationJobSummary;
+      created: boolean;
+    } | null;
   }>;
   getOntologyDrift(input: {
     base_ontology_version: string;
@@ -2555,6 +2561,12 @@ export interface RegistryService {
     mode?: RegistryRevalidationJobMode;
     ontology_kind?: OntologyCurrentKind;
     base_ontology_version?: string;
+    /** Internal provenance for jobs created automatically by a current-ontology declaration. */
+    origin?: RegistryRevalidationJobOrigin;
+    source_declaration_id?: string;
+    source_declaration_urn?: string;
+    source_declaration_sha256?: string;
+    source_ontology_version?: string;
   }): Promise<CreateResult<RegistryRevalidationJobSummary>>;
   executeRevalidationJob(input: {
     job_id: string;

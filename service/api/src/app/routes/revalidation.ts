@@ -389,6 +389,7 @@ function toRevalidationApiError(err: unknown): ApiError {
         return new ApiError(err.code, 409, err.message);
       case 'REVALIDATION_JOB_MODE_INVALID':
       case 'REVALIDATION_JOB_SCOPE_INVALID':
+      case 'REVALIDATION_JOB_ID_RESERVED':
       case 'ONTOLOGY_CURRENT_INVALID':
       case 'ONTOLOGY_DRIFT_INVALID':
       case 'ONTOLOGY_PACKAGE_INVALID':

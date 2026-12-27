@@ -309,6 +309,10 @@ import type {
   RegistryGetRefOutput,
 } from '../../contracts/tools/registry-get-ref.js';
 import type {
+  RegistryListRefHistoryInput,
+  RegistryListRefHistoryOutput,
+} from '../../contracts/tools/registry-list-ref-history.js';
+import type {
   RegistryListTagsInput,
   RegistryListTagsOutput,
 } from '../../contracts/tools/registry-list-tags.js';
@@ -703,6 +707,18 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     _ctx: ExecutionContext,
   ): Promise<RegistryGetRefOutput> {
     const got = await this.timeAware.getRefDetails({
+      ref_urn: refUrn(input.ref_name),
+      ...temporalQuery(input),
+    });
+    if (!got) throw refNotFoundError();
+    return got;
+  }
+
+  async listRefHistory(
+    input: RegistryListRefHistoryInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryListRefHistoryOutput> {
+    const got = await this.timeAware.getRefHistory({
       ref_urn: refUrn(input.ref_name),
       ...temporalQuery(input),
     });

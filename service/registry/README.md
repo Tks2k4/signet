@@ -89,6 +89,13 @@ The shared time-aware core now supports:
 - first-class temporal metadata on refs, tags, and workspaces
   (`transaction_time`, `valid_from`, `valid_to`; validated ISO-like windows;
   pointer-aware list/detail/retention filtering)
+- mutable ref pointer moves with optimistic `expected_version`, optimistic
+  `POINTER_HISTORY` version allocation via `insertNodeIfAbsent`, exact-snapshot
+  `replaceNodeIfUnchanged` CAS for ref node advancement, bounded convergence
+  reconciliation of target/history edges (stale replays cannot roll back newer
+  moves; multi-step graph updates are idempotent-convergent, not a single
+  transaction), validated legacy baseline capture/relinking, and version-sorted
+  append-only history reads
 - commit-backed temporal query operators:
   - `valid_at`
   - `transaction_as_of`
@@ -105,7 +112,7 @@ The current public management-plane exposure through `service/api` includes:
 
 ### Current residual gaps
 Still intentionally incomplete:
-- mutable pointer history/versioning and richer workspace lifecycle time models remain future work (first-class pointer temporal metadata is implemented)
+- mutable ref pointer history/versioning is implemented; richer workspace lifecycle time models remain future work (first-class pointer temporal metadata is implemented)
 - manifest detail reads (contained blobs and including commits) and GC job detail reads (linked retention roots and plan-only execution state) are implemented; deeper GC job execution history and physical reclamation remain follow-up work
 - retention analysis is descriptive; GC planning preview and a durable, non-destructive GC job execution seam are implemented (`POST /v1/time-aware/gc-jobs`, `POST /v1/time-aware/gc-jobs/:jobId/execute`)
 

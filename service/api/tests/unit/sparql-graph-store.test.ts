@@ -128,6 +128,98 @@ describe('SparqlGraphStore', () => {
     expect(where).not.toContain(JSON.stringify(JSON.stringify(winner.properties)));
   });
 
+  it('conditionally replaces a node using a guarded update and ASK marker cleanup', async () => {
+    const bodies: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const body = String(init?.body ?? '');
+      bodies.push(body);
+      if (body.trimStart().startsWith('ASK')) return Response.json({ boolean: true });
+      if (body.includes('SELECT ?entity_type')) {
+        return Response.json({
+          results: {
+            bindings: [{
+              entity_type: { value: 'REF' },
+              properties: { value: JSON.stringify({ pointer_version: 2, author: 'bob' }) },
+            }],
+          },
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const store = new SparqlGraphStore({ query_url: 'http://localhost:3030/registry/sparql' });
+
+    await expect(
+      store.replaceNodeIfUnchanged(
+        {
+          urn: 'urn:sg:ref:main',
+          entity_type: 'REF',
+          properties: { pointer_version: 2, author: 'bob' },
+        },
+        { entity_type: 'REF', properties: { pointer_version: 1, author: 'alice' } },
+      ),
+    ).resolves.toMatchObject({ updated: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(bodies[0]).toContain('DELETE {');
+    expect(bodies[0]).toContain('INSERT {');
+    expect(bodies[0]).toContain('FILTER');
+    expect(bodies[0]).toContain(JSON.stringify(JSON.stringify({ pointer_version: 1, author: 'alice' })));
+    expect(bodies[1]).toContain('ASK');
+    expect(bodies[2]).toContain('DELETE DATA');
+    expect(bodies[3]).toContain('SELECT ?entity_type');
+  });
+
+  it('returns updated false when the guarded SPARQL marker was not inserted', async () => {
+    const bodies: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const body = String(init?.body ?? '');
+      bodies.push(body);
+      if (body.trimStart().startsWith('ASK')) return Response.json({ boolean: false });
+      if (body.includes('SELECT ?entity_type')) {
+        return Response.json({
+          results: {
+            bindings: [{
+              entity_type: { value: 'REF' },
+              properties: { value: JSON.stringify({ pointer_version: 2, author: 'concurrent' }) },
+            }],
+          },
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const store = new SparqlGraphStore({ query_url: 'http://localhost:3030/registry/sparql' });
+
+    await expect(
+      store.replaceNodeIfUnchanged(
+        { urn: 'urn:sg:ref:main', entity_type: 'REF', properties: { pointer_version: 2 } },
+        { entity_type: 'REF', properties: { pointer_version: 1 } },
+      ),
+    ).resolves.toMatchObject({
+      updated: false,
+      node: { properties: { pointer_version: 2, author: 'concurrent' } },
+    });
+    expect(bodies[2]).toContain('DELETE DATA');
+  });
+
+  it('issues a DELETE WHERE for the exact encoded edge IRI', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(null, { status: 204 }),
+    );
+    const store = new SparqlGraphStore({ query_url: 'http://localhost:3030/registry/sparql' });
+
+    await store.deleteEdge('urn:sg:ref:main', 'sg:pointsToCommit', 'urn:sg:commit:c0');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = String(fetchMock.mock.calls[0]?.[1]?.body ?? '');
+    const encoded = Buffer.from(
+      'urn:sg:ref:main|sg:pointsToCommit|urn:sg:commit:c0',
+      'utf8',
+    ).toString('base64url');
+    expect(body).toContain('DELETE WHERE');
+    expect(body).toContain(`<urn:sg:edge:${encoded}> ?p ?o`);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:3030/registry/update');
+  });
+
   it('rejects a replacement without the exact next revision', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch');
     const store = new SparqlGraphStore({ query_url: 'http://localhost:3030/registry/sparql' });

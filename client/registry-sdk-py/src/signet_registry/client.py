@@ -516,6 +516,20 @@ class RegistryClient:
             ),
         )
 
+    def get_ref_history(
+        self,
+        ref_name: str,
+        *,
+        valid_at: Optional[str] = None,
+        transaction_as_of: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._get_json(
+            f"/v1/time-aware/refs/{_segment(ref_name)}/history",
+            _without_none(
+                {"valid_at": valid_at, "transaction_as_of": transaction_as_of}
+            ),
+        )
+
     def list_tags(
         self,
         *,

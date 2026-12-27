@@ -36,6 +36,26 @@ export type TimeAwareRefDetails = {
   target_commit_parents: TimeAwareSummary[];
 };
 
+export type TimeAwareRefMoveInput = TimeAwareTemporalMetadataInput & {
+  ref_name: string;
+  commit_urn: string;
+  author: string;
+  expected_version: number;
+};
+
+export type TimeAwareRefMoveResult = {
+  value: TimeAwareSummary;
+  moved: boolean;
+  pointer_version: number;
+  history_entry: TimeAwareSummary;
+};
+
+export type TimeAwareRefHistory = {
+  ref: TimeAwareSummary;
+  pointer_version: number;
+  history: TimeAwareSummary[];
+};
+
 export type TimeAwareTagDetails = {
   tag: TimeAwareSummary;
   target_commit: TimeAwareSummary | null;
@@ -175,8 +195,10 @@ export interface TimeAwareRegistry {
   listCommits(input?: TimeAwareTemporalQuery): Promise<{ commits: TimeAwareSummary[] }>;
 
   createRef(input: TimeAwareRefInput): Promise<CreateResult<TimeAwareSummary>>;
+  moveRef(input: TimeAwareRefMoveInput): Promise<TimeAwareRefMoveResult>;
   getRef(input: { ref_urn: string }): Promise<TimeAwareSummary | null>;
   getRefDetails(input: { ref_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareRefDetails | null>;
+  getRefHistory(input: { ref_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareRefHistory | null>;
   listRefs(input?: { commit_urn?: string | undefined } & TimeAwareTemporalQuery): Promise<{ refs: TimeAwareSummary[] }>;
 
   createTag(input: TimeAwareTagInput): Promise<CreateResult<TimeAwareSummary>>;

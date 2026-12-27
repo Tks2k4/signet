@@ -9,6 +9,7 @@ export type EntityType =
   | 'ARTIFACT_MANIFEST'
   | 'COMMIT'
   | 'REF'
+  | 'POINTER_HISTORY'
   | 'TAG'
   | 'WORKSPACE'
   | 'RETENTION_ROOT'
@@ -79,10 +80,21 @@ export interface GraphStore {
    * durable current value after the operation, whether or not this writer won.
    */
   updateNodeIfRevision(node: GraphNode, expected_revision: number): Promise<UpdateNodeIfRevisionResult>;
+  /**
+   * Atomically replace a node only when its durable entity_type and
+   * properties still equal the expected snapshot. Used by optimistic
+   * multi-step writers that are not based on the numeric `revision` field.
+   * The returned node is always the durable current value after the attempt.
+   */
+  replaceNodeIfUnchanged(
+    node: GraphNode,
+    expected: { entity_type: EntityType; properties: Record<string, unknown> },
+  ): Promise<UpdateNodeIfRevisionResult>;
   getNode(urn: string): Promise<GraphNode | null>;
   listNodesByType(entity_type: EntityType, opts?: ListOptions): Promise<GraphNode[]>;
 
   upsertEdge(edge: GraphEdge): Promise<void>;
+  deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void>;
   listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]>;
   listEdgesTo(to_urn: string, predicate?: string): Promise<GraphEdge[]>;
 }
@@ -117,6 +129,23 @@ export class InMemoryGraphStore implements GraphStore {
     return { updated: true, node: cloneNode(updated) };
   }
 
+  async replaceNodeIfUnchanged(
+    node: GraphNode,
+    expected: { entity_type: EntityType; properties: Record<string, unknown> },
+  ): Promise<UpdateNodeIfRevisionResult> {
+    const existing = this.nodes.get(node.urn);
+    if (!existing) return { updated: false, node: null };
+    if (
+      existing.entity_type !== expected.entity_type ||
+      !graphPropertiesEqual(existing.properties, expected.properties)
+    ) {
+      return { updated: false, node: cloneNode(existing) };
+    }
+    const updated = cloneNode(node);
+    this.nodes.set(node.urn, updated);
+    return { updated: true, node: cloneNode(updated) };
+  }
+
   async getNode(urn: string): Promise<GraphNode | null> {
     const n = this.nodes.get(urn);
     return n ? { ...n, properties: { ...n.properties } } : null;
@@ -134,6 +163,13 @@ export class InMemoryGraphStore implements GraphStore {
     this.edges.set(key, { ...edge, properties: { ...edge.properties } });
     addIndex(this.edgesByFrom, edge.from_urn, key);
     addIndex(this.edgesByTo, edge.to_urn, key);
+  }
+
+  async deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void> {
+    const key = `${from_urn} ${predicate} ${to_urn}`;
+    if (!this.edges.delete(key)) return;
+    this.edgesByFrom.get(from_urn)?.delete(key);
+    this.edgesByTo.get(to_urn)?.delete(key);
   }
 
   async listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]> {
@@ -176,6 +212,26 @@ export function assertRevisionTransition(node: GraphNode, expected_revision: num
 
 function cloneNode(node: GraphNode): GraphNode {
   return { urn: node.urn, entity_type: node.entity_type, properties: { ...node.properties } };
+}
+
+export function graphPropertiesEqual(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+): boolean {
+  return JSON.stringify(canonicalizeProperties(left)) === JSON.stringify(canonicalizeProperties(right));
+}
+
+function canonicalizeProperties(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeProperties);
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      out[key] = canonicalizeProperties(record[key]);
+    }
+    return out;
+  }
+  return value;
 }
 
 function edgeKey(e: GraphEdge): string {

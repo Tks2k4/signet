@@ -307,6 +307,9 @@ Its first job is local-first bootstrap:
   `/refs/{refName}`, `/tags`, `/tags/{tagName}`, `/workspaces`,
   `/workspaces/{workspaceId}`; optional `--valid-at`/`--transaction-as-of`
   filters and commit/base-commit filters)
+- `registry-operator time-aware refs history --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]`
+  — read-only version-sorted append-only ref pointer history
+  (`GET /v1/time-aware/refs/{refName}/history`; ref moves remain API-only writes)
 - `registry-operator time-aware manifests|retention-roots|gc-jobs list`,
   `manifests get --manifest-id <id>`, `gc-jobs get --job-id <id>`, and
   `retention-roots analysis|gc-plan --root-id <id>`
@@ -477,8 +480,8 @@ registry-operator agent-versions active --agent-key agent:demo
 
 ### Time-aware reads
 
-`registry-operator time-aware commits|refs|tags|workspaces`, `manifests`,
-`retention-roots`, and `gc-jobs` wrap the anonymous read-only
+`registry-operator time-aware commits|refs|tags|workspaces`, `refs history`,
+`manifests`, `retention-roots`, and `gc-jobs` wrap the anonymous read-only
 `GET /v1/time-aware/*` management GETs (Cloudflare Access headers applied when
 configured, JSON stdout, no writes). Optional temporal filters `--valid-at`
 and `--transaction-as-of` are validated locally as ISO-like datetimes and apply
@@ -502,6 +505,7 @@ registry-operator time-aware commits get --commit-id c1 --transaction-as-of 2026
 registry-operator time-aware refs list --commit-urn urn:sg:commit:c1
 
 registry-operator time-aware refs get --ref-name main --valid-at 2026-03-03T00:00:00Z
+registry-operator time-aware refs history --ref-name main
 
 registry-operator time-aware tags get --tag-name release-1 --transaction-as-of 2026-03-10T00:00:00Z
 

@@ -6,6 +6,11 @@ import * as path from 'node:path';
 import { buildTimeAwareCore } from '../../../../service/registry/application/time-aware/build-time-aware-core.js';
 import { FsCasArtifactStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import { InMemoryGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/graph-store.js';
+import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
+import {
+  pointerHistoryUrn,
+  refUrn,
+} from '../../../../service/registry/domain/signet/db/graph/freeform/registry/urn.js';
 
 describe('time-aware registry core', () => {
   it('creates commit lineage and resolves navigation details', async () => {
@@ -525,6 +530,643 @@ describe('time-aware registry core', () => {
           valid_from: '2026-03-01T00:00:00Z'.padEnd(101, ' '),
         }),
       ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('moves ref pointers with optimistic versions and append-only history', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-ref-history-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({
+        commit_id: 'c0',
+        author: 'alice',
+        message: 'base',
+      });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+      });
+      const c2 = await core.createCommit({
+        commit_id: 'c2',
+        author: 'alice',
+        message: 'later',
+        parent_commit_urns: [c1.value.urn],
+      });
+
+      const created = await core.createRef({
+        ref_name: 'main',
+        commit_urn: c0.value.urn,
+        author: 'alice',
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+      });
+      expect(created.created).toBe(true);
+      expect(created.value.properties).toMatchObject({ pointer_version: 1 });
+      await expect(core.getRefHistory({ ref_urn: created.value.urn })).resolves.toMatchObject({
+        pointer_version: 1,
+        history: [
+          {
+            properties: {
+              pointer_kind: 'REF',
+              pointer_name: 'main',
+              pointer_version: 1,
+              operation: 'create',
+              previous_target_urn: null,
+              target_commit_urn: c0.value.urn,
+            },
+          },
+        ],
+      });
+
+      const moved = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      expect(moved.moved).toBe(true);
+      expect(moved.pointer_version).toBe(2);
+      expect(moved.history_entry.properties).toMatchObject({
+        pointer_version: 2,
+        operation: 'move',
+        previous_target_urn: c0.value.urn,
+        target_commit_urn: c1.value.urn,
+        author: 'bob',
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      expect(moved.value.properties).toMatchObject({
+        pointer_version: 2,
+        author: 'bob',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      await expect(core.getRefDetails({ ref_urn: created.value.urn })).resolves.toMatchObject({
+        target_commit: { urn: c1.value.urn },
+      });
+      await expect(core.listRefs({ commit_urn: c0.value.urn })).resolves.toEqual({ refs: [] });
+      await expect(core.listRefs({ commit_urn: c1.value.urn })).resolves.toMatchObject({
+        refs: [{ urn: created.value.urn }],
+      });
+
+      const history = await core.getRefHistory({ ref_urn: created.value.urn });
+      expect(history?.history.map((entry) => entry.properties['pointer_version'])).toEqual([1, 2]);
+      expect(history?.history.map((entry) => entry.properties['target_commit_urn'])).toEqual([
+        c0.value.urn,
+        c1.value.urn,
+      ]);
+      await expect(
+        core.getRefHistory({
+          ref_urn: created.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [{ properties: { pointer_version: 1, target_commit_urn: c0.value.urn } }],
+      });
+
+      const replay = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      expect(replay.moved).toBe(false);
+      expect(replay.pointer_version).toBe(2);
+      expect(replay.history_entry.urn).toBe(moved.history_entry.urn);
+
+      await expect(
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: c2.value.urn,
+          author: 'carol',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_MOVE_CONFLICT' });
+
+      const movedAgain = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c2.value.urn,
+        author: 'carol',
+        expected_version: 2,
+        transaction_time: '2026-03-08T00:00:00Z',
+        valid_from: '2026-03-08T00:00:00Z',
+      });
+      expect(movedAgain.moved).toBe(true);
+      expect(movedAgain.pointer_version).toBe(3);
+      await expect(core.getRefHistory({ ref_urn: created.value.urn })).resolves.toMatchObject({
+        pointer_version: 3,
+        history: [
+          { properties: { pointer_version: 1 } },
+          { properties: { pointer_version: 2, target_commit_urn: c1.value.urn } },
+          { properties: { pointer_version: 3, target_commit_urn: c2.value.urn } },
+        ],
+      });
+
+      // Legacy ref nodes predating pointer_version/history are treated as v1;
+      // the first move records a baseline v1 snapshot plus the v2 move.
+      const legacyUrn = refUrn('legacy');
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'REF',
+        properties: { ref_name: 'legacy', author: 'alice', updated_at: '2026-02-01T00:00:00Z' },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:pointsToCommit',
+        properties: {},
+      });
+      await expect(core.getRefHistory({ ref_urn: legacyUrn })).resolves.toMatchObject({
+        pointer_version: 1,
+        history: [],
+      });
+      const legacyMove = await core.moveRef({
+        ref_name: 'legacy',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(legacyMove.moved).toBe(true);
+      expect(legacyMove.pointer_version).toBe(2);
+      await expect(core.getRefHistory({ ref_urn: legacyUrn })).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [
+          {
+            properties: {
+              pointer_version: 1,
+              operation: 'baseline',
+              target_commit_urn: c0.value.urn,
+              recorded_at: '2026-02-01T00:00:00Z',
+            },
+          },
+          { properties: { pointer_version: 2, operation: 'move', target_commit_urn: c1.value.urn } },
+        ],
+      });
+
+      await expect(
+        core.moveRef({
+          ref_name: 'missing',
+          commit_urn: c1.value.urn,
+          author: 'bob',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_NOT_FOUND' });
+      await expect(
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: 'urn:sg:commit:missing',
+          author: 'bob',
+          expected_version: 3,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_TARGET_COMMIT_NOT_FOUND' });
+      await expect(
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: c0.value.urn,
+          author: 'bob',
+          expected_version: 3,
+          valid_from: 'not-a-date',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('repairs unlinked legacy baselines and rejects corrupted baseline snapshots', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-ref-baseline-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+      });
+
+      const legacyUrn = refUrn('legacy-unlinked');
+      const baselineUrn = pointerHistoryUrn('ref', 'legacy-unlinked', 1);
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'REF',
+        properties: {
+          ref_name: 'legacy-unlinked',
+          author: 'alice',
+          updated_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:pointsToCommit',
+        properties: {},
+      });
+      // Simulate a crash after snapshot allocation but before edge linking.
+      await graph.upsertNode({
+        urn: baselineUrn,
+        entity_type: 'POINTER_HISTORY',
+        properties: {
+          pointer_kind: 'REF',
+          pointer_urn: legacyUrn,
+          pointer_name: 'legacy-unlinked',
+          pointer_version: 1,
+          operation: 'baseline',
+          previous_target_urn: null,
+          target_commit_urn: c0.value.urn,
+          author: 'alice',
+          recorded_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await expect(graph.listEdgesFrom(legacyUrn, 'sg:hasPointerHistory')).resolves.toEqual([]);
+
+      const moved = await core.moveRef({
+        ref_name: 'legacy-unlinked',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(moved.moved).toBe(true);
+      const history = await core.getRefHistory({ ref_urn: legacyUrn });
+      expect(history?.history.map((entry) => entry.properties['pointer_version'])).toEqual([1, 2]);
+      expect(history?.history[0]?.properties).toMatchObject({
+        operation: 'baseline',
+        target_commit_urn: c0.value.urn,
+      });
+      expect(
+        (await graph.listEdgesFrom(legacyUrn, 'sg:hasPointerHistory')).map((edge) => edge.to_urn),
+      ).toEqual(
+        expect.arrayContaining([baselineUrn, pointerHistoryUrn('ref', 'legacy-unlinked', 2)]),
+      );
+
+      const corruptedUrn = refUrn('legacy-corrupt');
+      const corruptedBaselineUrn = pointerHistoryUrn('ref', 'legacy-corrupt', 1);
+      await graph.upsertNode({
+        urn: corruptedUrn,
+        entity_type: 'REF',
+        properties: {
+          ref_name: 'legacy-corrupt',
+          author: 'alice',
+          updated_at: '2026-02-02T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: corruptedUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:pointsToCommit',
+        properties: {},
+      });
+      await graph.upsertNode({
+        urn: corruptedBaselineUrn,
+        entity_type: 'POINTER_HISTORY',
+        properties: {
+          pointer_kind: 'REF',
+          pointer_urn: corruptedUrn,
+          pointer_name: 'legacy-corrupt',
+          pointer_version: 1,
+          operation: 'baseline',
+          previous_target_urn: null,
+          target_commit_urn: c1.value.urn,
+          author: 'alice',
+          recorded_at: '2026-02-02T00:00:00Z',
+        },
+      });
+      await expect(
+        core.moveRef({
+          ref_name: 'legacy-corrupt',
+          commit_urn: c1.value.urn,
+          author: 'bob',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_MOVE_CONFLICT' });
+      await expect(core.getRefDetails({ ref_urn: corruptedUrn })).resolves.toMatchObject({
+        ref: { properties: { ref_name: 'legacy-corrupt' } },
+        target_commit: { urn: c0.value.urn },
+      });
+      await expect(
+        core.getRefHistory({ ref_urn: corruptedUrn }),
+      ).resolves.toMatchObject({ pointer_version: 1 });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes concurrent identical and conflicting ref moves', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-ref-concurrent-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+      });
+      const c2 = await core.createCommit({
+        commit_id: 'c2',
+        author: 'alice',
+        message: 'later',
+        parent_commit_urns: [c1.value.urn],
+      });
+      await core.createRef({ ref_name: 'main', commit_urn: c0.value.urn, author: 'alice' });
+
+      const payload = {
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      };
+      const identical = await Promise.all([
+        core.moveRef(payload),
+        core.moveRef(payload),
+      ]);
+      expect(identical.map((result) => result.moved).sort()).toEqual([false, true]);
+      expect(identical.every((result) => result.pointer_version === 2)).toBe(true);
+      await expect(core.getRefDetails({ ref_urn: refUrn('main') })).resolves.toMatchObject({
+        ref: { properties: { pointer_version: 2 } },
+        target_commit: { urn: c1.value.urn },
+      });
+      await expect(core.getRefHistory({ ref_urn: refUrn('main') })).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [
+          { properties: { pointer_version: 1, target_commit_urn: c0.value.urn } },
+          { properties: { pointer_version: 2, target_commit_urn: c1.value.urn } },
+        ],
+      });
+
+      await expect(
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: c0.value.urn,
+          author: 'carol',
+          expected_version: 2,
+        }),
+      ).resolves.toMatchObject({ moved: true, pointer_version: 3 });
+
+      const conflicting = await Promise.allSettled([
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: c1.value.urn,
+          author: 'dave',
+          expected_version: 3,
+        }),
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: c2.value.urn,
+          author: 'erin',
+          expected_version: 3,
+        }),
+      ]);
+      const fulfilled = conflicting.filter(
+        (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof core.moveRef>>> =>
+          result.status === 'fulfilled',
+      );
+      const rejected = conflicting.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]?.reason).toMatchObject({ code: 'REF_MOVE_CONFLICT' });
+      const winnerTarget = fulfilled[0]!.value.history_entry.properties['target_commit_urn'];
+      await expect(core.getRefDetails({ ref_urn: refUrn('main') })).resolves.toMatchObject({
+        ref: { properties: { pointer_version: 4 } },
+        target_commit: { urn: winnerTarget },
+      });
+      const finalHistory = await core.getRefHistory({ ref_urn: refUrn('main') });
+      expect(finalHistory?.history.map((entry) => entry.properties['pointer_version'])).toEqual([
+        1, 2, 3, 4,
+      ]);
+      expect(finalHistory?.history[3]?.properties['target_commit_urn']).toBe(winnerTarget);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('converges pointer edges when a newer move finishes before an earlier move reconciles', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-ref-races-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+      });
+      const c2 = await core.createCommit({
+        commit_id: 'c2',
+        author: 'alice',
+        message: 'later',
+        parent_commit_urns: [c1.value.urn],
+      });
+      await core.createRef({ ref_name: 'main', commit_urn: c0.value.urn, author: 'alice' });
+
+      const originalCas = graph.replaceNodeIfUnchanged.bind(graph);
+      let releaseFirst!: () => void;
+      const releasePromise = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let signalPaused!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        signalPaused = resolve;
+      });
+      let pausedOnce = false;
+      graph.replaceNodeIfUnchanged = async (node, expected) => {
+        const result = await originalCas(node, expected);
+        if (!pausedOnce && node.properties['pointer_version'] === 2) {
+          pausedOnce = true;
+          signalPaused();
+          await releasePromise;
+        }
+        return result;
+      };
+
+      const first = core.moveRef({
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      });
+      await paused;
+      // First move's CAS applied (ref v2, history v2 target c1) but its edge
+      // reconciliation has not run yet; old edge still points at c0.
+      const second = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c2.value.urn,
+        author: 'carol',
+        expected_version: 2,
+      });
+      expect(second.moved).toBe(true);
+      expect(second.pointer_version).toBe(3);
+      expect(second.history_entry.properties['previous_target_urn']).toBe(c1.value.urn);
+
+      releaseFirst();
+      await expect(first).rejects.toMatchObject({ code: 'REF_MOVE_CONFLICT' });
+
+      await expect(core.getRefDetails({ ref_urn: refUrn('main') })).resolves.toMatchObject({
+        ref: { properties: { pointer_version: 3 } },
+        target_commit: { urn: c2.value.urn },
+      });
+      await expect(core.listRefs({ commit_urn: c0.value.urn })).resolves.toEqual({ refs: [] });
+      await expect(core.listRefs({ commit_urn: c1.value.urn })).resolves.toEqual({ refs: [] });
+      await expect(core.listRefs({ commit_urn: c2.value.urn })).resolves.toMatchObject({
+        refs: [{ urn: refUrn('main') }],
+      });
+      await expect(core.getRefHistory({ ref_urn: refUrn('main') })).resolves.toMatchObject({
+        pointer_version: 3,
+        history: [
+          { properties: { pointer_version: 1, target_commit_urn: c0.value.urn } },
+          { properties: { pointer_version: 2, target_commit_urn: c1.value.urn } },
+          { properties: { pointer_version: 3, target_commit_urn: c2.value.urn } },
+        ],
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not let a stale replay roll back a newer ref move', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-ref-replay-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+      });
+      const c2 = await core.createCommit({
+        commit_id: 'c2',
+        author: 'alice',
+        message: 'later',
+        parent_commit_urns: [c1.value.urn],
+      });
+      await core.createRef({ ref_name: 'main', commit_urn: c0.value.urn, author: 'alice' });
+      const v2Payload = {
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      };
+      await core.moveRef(v2Payload);
+
+      const mainUrn = refUrn('main');
+      const originalGetNode = graph.getNode.bind(graph);
+      let hookActive = false;
+      let releaseReplay!: () => void;
+      const releasePromise = new Promise<void>((resolve) => {
+        releaseReplay = resolve;
+      });
+      let signalCaptured!: () => void;
+      const captured = new Promise<void>((resolve) => {
+        signalCaptured = resolve;
+      });
+      graph.getNode = async (urn) => {
+        const node = await originalGetNode(urn);
+        if (hookActive && urn === mainUrn) {
+          hookActive = false;
+          signalCaptured();
+          await releasePromise;
+          return node;
+        }
+        return node;
+      };
+
+      hookActive = true;
+      const staleReplay = core.moveRef(v2Payload);
+      await captured;
+      const next = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c2.value.urn,
+        author: 'carol',
+        expected_version: 2,
+      });
+      expect(next.moved).toBe(true);
+      expect(next.pointer_version).toBe(3);
+      releaseReplay();
+      await expect(staleReplay).rejects.toMatchObject({ code: 'REF_MOVE_CONFLICT' });
+
+      const ref = await core.getRefDetails({ ref_urn: mainUrn });
+      expect(ref).toMatchObject({
+        ref: { properties: { pointer_version: 3 } },
+        target_commit: { urn: c2.value.urn },
+      });
+      await expect(core.getRefHistory({ ref_urn: mainUrn })).resolves.toMatchObject({
+        pointer_version: 3,
+        history: [
+          { properties: { target_commit_urn: c0.value.urn } },
+          { properties: { target_commit_urn: c1.value.urn } },
+          { properties: { target_commit_urn: c2.value.urn } },
+        ],
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('moves refs with JsonFileGraphStore and persists edge replacement/history', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-ref-json-'));
+    try {
+      const stateFile = path.join(tmp, 'time-aware.json');
+      const graph = new JsonFileGraphStore({ state_file: stateFile });
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+      });
+      await core.createRef({ ref_name: 'main', commit_urn: c0.value.urn, author: 'alice' });
+      await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      });
+
+      const reopenedGraph = new JsonFileGraphStore({ state_file: stateFile });
+      const reopened = buildTimeAwareCore({ graph: reopenedGraph, cas }).service;
+      await expect(reopened.getRefDetails({ ref_urn: refUrn('main') })).resolves.toMatchObject({
+        ref: { properties: { pointer_version: 2 } },
+        target_commit: { urn: c1.value.urn },
+      });
+      await expect(reopened.getRefHistory({ ref_urn: refUrn('main') })).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [
+          { properties: { pointer_version: 1, target_commit_urn: c0.value.urn } },
+          { properties: { pointer_version: 2, target_commit_urn: c1.value.urn } },
+        ],
+      });
+      await expect(reopened.listRefs({ commit_urn: c0.value.urn })).resolves.toEqual({ refs: [] });
+      await expect(reopened.listRefs({ commit_urn: c1.value.urn })).resolves.toMatchObject({
+        refs: [{ urn: refUrn('main') }],
+      });
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

@@ -23,6 +23,7 @@ export const ToolName = {
   RegistryGetCommit: 'registry.get_commit',
   RegistryListRefs: 'registry.list_refs',
   RegistryGetRef: 'registry.get_ref',
+  RegistryListRefHistory: 'registry.list_ref_history',
   RegistryListTags: 'registry.list_tags',
   RegistryGetTag: 'registry.get_tag',
   RegistryListWorkspaces: 'registry.list_workspaces',

@@ -1,5 +1,6 @@
 import type { TimeAwareRegistry } from '../../../../registry/application/time-aware/ports/time-aware-registry.js';
 import type { CreateDraftWorkspaceFromRefInput } from '../../contracts/time-aware/workspaces.js';
+import type { MoveRefInput } from '../../contracts/time-aware/refs.js';
 
 export class TimeAwareRegistryUseCase {
   constructor(private readonly registry: TimeAwareRegistry) {}
@@ -18,8 +19,26 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.getRefDetails(input);
   }
 
+  async getRefHistory(
+    input: { ref_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined },
+  ) {
+    return await this.registry.getRefHistory(input);
+  }
+
   async listRefs(input?: { commit_urn?: string | undefined; valid_at?: string | undefined; transaction_as_of?: string | undefined }) {
     return await this.registry.listRefs(input);
+  }
+
+  async moveRef(input: { ref_name: string } & MoveRefInput) {
+    return await this.registry.moveRef({
+      ref_name: input.ref_name,
+      commit_urn: input.commit_urn,
+      author: input.author,
+      expected_version: input.expected_version,
+      ...(input.transaction_time !== undefined ? { transaction_time: input.transaction_time } : {}),
+      ...(input.valid_from !== undefined ? { valid_from: input.valid_from } : {}),
+      ...(input.valid_to !== undefined ? { valid_to: input.valid_to } : {}),
+    });
   }
 
   async getTagDetails(

@@ -39,6 +39,11 @@ import {
   CreateGcJobOutputSchema,
   ExecuteGcJobInputSchema,
 } from '../../contracts/time-aware/gc-jobs.js';
+import {
+  MoveRefInputSchema,
+  MoveRefOutputSchema,
+  RefHistoryOutputSchema,
+} from '../../contracts/time-aware/refs.js';
 import { ErrorResponseSchema } from '../../contracts/error.js';
 import type { AppEnv } from '../server.js';
 import { auditApiWrite } from './audit.js';
@@ -88,6 +93,36 @@ const getRefRoute = createRoute({
     200: { content: { 'application/json': { schema: TimeAwareRefDetailsSchema } }, description: 'Get ref details' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid ref name' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ref not found' },
+  },
+});
+
+const getRefHistoryRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/refs/{refName}/history',
+  request: {
+    params: z.object({ refName: z.string() }),
+    query: TimeAwareTemporalQuerySchema,
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: RefHistoryOutputSchema } }, description: 'Get ref pointer history' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid ref history query parameters' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ref not found' },
+  },
+});
+
+const moveRefRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/refs/{refName}/move',
+  request: {
+    params: z.object({ refName: z.string() }),
+    body: { content: { 'application/json': { schema: MoveRefInputSchema } } },
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: MoveRefOutputSchema } }, description: 'Ref moved (or idempotent replay)' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid ref move payload or temporal metadata' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ref or target commit not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ref move version conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
 
@@ -334,6 +369,103 @@ export function registerTimeAwareRoutes(
     }
 
     return c.json(got, 200);
+  });
+
+  app.openapi(getRefHistoryRoute, async (c) => {
+    const refName = c.req.param('refName');
+    const parsed = TimeAwareTemporalQuerySchema.safeParse(c.req.query());
+    if (!refName || !parsed.success) {
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid ref history query parameters.' } },
+        400,
+      );
+    }
+    const got = await deps.timeAware.getRefHistory({
+      ref_urn: refUrn(refName),
+      ...(parsed.data.valid_at ? { valid_at: parsed.data.valid_at } : {}),
+      ...(parsed.data.transaction_as_of
+        ? { transaction_as_of: parsed.data.transaction_as_of }
+        : {}),
+    });
+    if (!got) {
+      return c.json({ error: { code: 'REF_NOT_FOUND', message: 'Ref not found.' } }, 404);
+    }
+    return c.json(got, 200);
+  });
+
+  app.openapi(moveRefRoute, async (c) => {
+    const raw = await parseJsonBody(c);
+    const parsed = MoveRefInputSchema.safeParse(raw);
+    const principal = c.get('principal');
+    const refName = c.req.param('refName');
+    if (!parsed.success || !refName) {
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: raw,
+          policy_effect: 'deny',
+          policy_reason: 'validation_error',
+          error_code: 'VALIDATION_ERROR',
+        });
+      }
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid ref move payload.' } },
+        400,
+      );
+    }
+    try {
+      const moved = await deps.timeAware.moveRef({
+        ref_name: refName,
+        ...parsed.data,
+      });
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'allow',
+          policy_reason: moved.moved ? 'moved' : 'idempotent',
+        });
+      }
+      return c.json(
+        {
+          ref: moved.value,
+          pointer_version: moved.pointer_version,
+          moved: moved.moved,
+          history_entry: moved.history_entry,
+        },
+        200,
+      );
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'deny',
+          policy_reason: apiError.code,
+          error_code: apiError.code,
+        });
+      }
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 404 | 409 | 500,
+      );
+    }
   });
 
   app.openapi(listTagsRoute, async (c) => {

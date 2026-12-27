@@ -30,6 +30,7 @@ import type { RegistryListCommitsInput } from '../../contracts/tools/registry-li
 import type { RegistryGetCommitInput } from '../../contracts/tools/registry-get-commit.js';
 import type { RegistryListRefsInput } from '../../contracts/tools/registry-list-refs.js';
 import type { RegistryGetRefInput } from '../../contracts/tools/registry-get-ref.js';
+import type { RegistryListRefHistoryInput } from '../../contracts/tools/registry-list-ref-history.js';
 import type { RegistryListTagsInput } from '../../contracts/tools/registry-list-tags.js';
 import type { RegistryGetTagInput } from '../../contracts/tools/registry-get-tag.js';
 import type { RegistryListWorkspacesInput } from '../../contracts/tools/registry-list-workspaces.js';
@@ -356,6 +357,11 @@ async function executeToolByName(
       return await connectors.registry.listRefs(parsedInput as RegistryListRefsInput, ctx);
     case ToolName.RegistryGetRef:
       return await connectors.registry.getRef(parsedInput as RegistryGetRefInput, ctx);
+    case ToolName.RegistryListRefHistory:
+      return await connectors.registry.listRefHistory(
+        parsedInput as RegistryListRefHistoryInput,
+        ctx,
+      );
     case ToolName.RegistryListTags:
       return await connectors.registry.listTags(parsedInput as RegistryListTagsInput, ctx);
     case ToolName.RegistryGetTag:

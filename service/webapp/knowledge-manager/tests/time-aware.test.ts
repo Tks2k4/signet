@@ -113,6 +113,11 @@ function makeTimeAwareApp(
     getCommit?: (commitId: string, opts?: TemporalOpts) => Promise<TimeAwareCommitDetails>;
     listRefs?: (opts?: RefFilterOpts) => Promise<{ refs: TimeAwareSummary[] }>;
     getRef?: (refName: string, opts?: TemporalOpts) => Promise<TimeAwareRefDetails>;
+    getRefHistory?: (refName: string, opts?: TemporalOpts) => Promise<{
+      ref: TimeAwareSummary;
+      pointer_version: number;
+      history: TimeAwareSummary[];
+    }>;
     listTags?: (opts?: RefFilterOpts) => Promise<{ tags: TimeAwareSummary[] }>;
     getTag?: (tagName: string, opts?: TemporalOpts) => Promise<TimeAwareTagDetails>;
     listWorkspaces?: (opts?: WorkspaceFilterOpts) => Promise<{ workspaces: TimeAwareSummary[] }>;
@@ -126,6 +131,7 @@ function makeTimeAwareApp(
     workspaces: [] as Array<WorkspaceFilterOpts | undefined>,
     getCommits: [] as Array<{ commitId: string; opts: TemporalOpts | undefined }>,
     getRefs: [] as Array<{ refName: string; opts: TemporalOpts | undefined }>,
+    getRefHistories: [] as Array<{ refName: string; opts: TemporalOpts | undefined }>,
     getTags: [] as Array<{ tagName: string; opts: TemporalOpts | undefined }>,
     getWorkspaces: [] as Array<{ workspaceId: string; opts: TemporalOpts | undefined }>,
   };
@@ -149,6 +155,38 @@ function makeTimeAwareApp(
       calls.getRefs.push({ refName, opts });
       if (options.getRef) return await options.getRef(refName, opts);
       return refDetailsFixture;
+    },
+    getRefHistory: async (refName: string, opts?: TemporalOpts) => {
+      calls.getRefHistories.push({ refName, opts });
+      if (options.getRefHistory) return await options.getRefHistory(refName, opts);
+      return {
+        ref: refMain,
+        pointer_version: 2,
+        history: [
+          {
+            urn: 'urn:sg:pointer-history:ref:main:v1',
+            properties: {
+              pointer_kind: 'REF',
+              pointer_name: 'main',
+              pointer_version: 1,
+              operation: 'create',
+              previous_target_urn: null,
+              target_commit_urn: commitParent.urn,
+            },
+          },
+          {
+            urn: 'urn:sg:pointer-history:ref:main:v2',
+            properties: {
+              pointer_kind: 'REF',
+              pointer_name: 'main',
+              pointer_version: 2,
+              operation: 'move',
+              previous_target_urn: commitParent.urn,
+              target_commit_urn: commitMain.urn,
+            },
+          },
+        ],
+      };
     },
     listTags: async (opts?: RefFilterOpts) => {
       calls.tags.push(opts);
@@ -205,6 +243,14 @@ describe('HttpRegistryApiClient time-aware reads', () => {
         if (pathname === '/v1/time-aware/commits') body = { commits: [commitMain] };
         else if (pathname.startsWith('/v1/time-aware/commits/')) body = commitDetailsFixture;
         else if (pathname === '/v1/time-aware/refs') body = { refs: [refMain] };
+        else if (pathname.endsWith('/history')) body = {
+          ref: refMain,
+          pointer_version: 2,
+          history: [
+            { urn: 'urn:sg:pointer-history:ref:main:v1', properties: { pointer_version: 1 } },
+            { urn: 'urn:sg:pointer-history:ref:main:v2', properties: { pointer_version: 2 } },
+          ],
+        };
         else if (pathname.startsWith('/v1/time-aware/refs/')) body = refDetailsFixture;
         else if (pathname === '/v1/time-aware/tags') body = { tags: [tagV1] };
         else if (pathname.startsWith('/v1/time-aware/tags/')) body = tagDetailsFixture;
@@ -231,6 +277,16 @@ describe('HttpRegistryApiClient time-aware reads', () => {
       client.getRef('refs/main', { validAt: '2026-03-03T00:00:00Z' }),
     ).resolves.toEqual(refDetailsFixture);
     await expect(
+      client.getRefHistory('refs/main', { transactionAsOf: '2026-03-10T00:00:00Z' }),
+    ).resolves.toEqual({
+      ref: refMain,
+      pointer_version: 2,
+      history: [
+        { urn: 'urn:sg:pointer-history:ref:main:v1', properties: { pointer_version: 1 } },
+        { urn: 'urn:sg:pointer-history:ref:main:v2', properties: { pointer_version: 2 } },
+      ],
+    });
+    await expect(
       client.listTags({
         commitUrn: 'urn:sg:commit:c-main',
         transactionAsOf: '2026-03-10T00:00:00Z',
@@ -255,6 +311,7 @@ describe('HttpRegistryApiClient time-aware reads', () => {
       `${apiOrigin}/v1/time-aware/commits/c%2F1?valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/refs?commit_urn=urn%3Asg%3Acommit%3Ac-main&valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/refs/refs%2Fmain?valid_at=2026-03-03T00%3A00%3A00Z`,
+      `${apiOrigin}/v1/time-aware/refs/refs%2Fmain/history?transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/tags?commit_urn=urn%3Asg%3Acommit%3Ac-main&transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/tags/release%2Fv1?transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/workspaces?base_commit_urn=urn%3Asg%3Acommit%3Ac-main&valid_at=2026-03-03T00%3A00%3A00Z`,
@@ -406,6 +463,12 @@ describe('GET /time-aware', () => {
         opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
       },
     ]);
+    expect(calls.getRefHistories).toEqual([
+      {
+        refName: 'main',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
     expect(calls.getTags).toEqual([
       {
         tagName: 'v1',
@@ -432,6 +495,8 @@ describe('GET /time-aware', () => {
     expect(html).toContain('urn:sg:artifact-manifest:m-1');
     expect(html).toContain(`urn:sg:artifact-blob:sha256:${blobSha}`);
     expect(html).toContain('id="time-aware-ref-target-parents"');
+    expect(html).toContain('id="time-aware-ref-history-panel"');
+    expect(html).toContain('id="time-aware-ref-history"');
     expect(html).toContain('id="time-aware-tag-target-parents"');
     expect(html).toContain('id="time-aware-workspace-base-parents"');
     expect(html).toContain('Selected ref <code>main</code>');
@@ -610,6 +675,7 @@ describe('GET /time-aware', () => {
       workspaces: [],
       getCommits: [],
       getRefs: [],
+      getRefHistories: [],
       getTags: [],
       getWorkspaces: [],
     });
@@ -679,7 +745,23 @@ describe('GET /time-aware', () => {
     expect(missingRefHtml).toContain('id="time-aware-workspaces-table"');
     expect(missingRefHtml).not.toContain('Selected ref');
     expect(missingRefHtml).toContain('value="missing"');
+    expect(missingRefHtml).toContain('id="time-aware-ref-history-panel"');
+    expect(missingRefHtml).toContain('urn:sg:pointer-history:ref:main:v2');
     expect(missingRef.calls.getRefs).toEqual([{ refName: 'missing', opts: {} }]);
+    expect(missingRef.calls.getRefHistories).toEqual([{ refName: 'missing', opts: {} }]);
+
+    const historyFailure = makeTimeAwareApp({
+      getRefHistory: async () => {
+        throw new RegistryApiError('Ref history unavailable.', 503, 'REF_HISTORY_UNAVAILABLE');
+      },
+    });
+    const historyFailureRes = await historyFailure.app.request('/time-aware?ref_name=main');
+    expect(historyFailureRes.status).toBe(503);
+    const historyFailureHtml = await historyFailureRes.text();
+    expect(historyFailureHtml).toContain('Ref history unavailable.');
+    expect(historyFailureHtml).toContain('Selected ref <code>main</code>');
+    expect(historyFailureHtml).toContain('id="time-aware-commits-table"');
+    expect(historyFailureHtml).not.toContain('id="time-aware-ref-history-panel"');
 
     const mixed = makeTimeAwareApp({
       getCommit: async () => {

@@ -75,7 +75,7 @@ if tools="$(mcp_get /v1/tools 2>/dev/null)"; then
       "registry.get_agent_gate_hints","registry.list_agent_versions","registry.get_active_agent_version",
       "registry.verify_publication",
       "registry.get_provenance","registry.get_graph_subgraph",
-      "registry.list_commits","registry.get_commit","registry.list_refs","registry.get_ref",
+      "registry.list_commits","registry.get_commit","registry.list_refs","registry.get_ref","registry.list_ref_history",
       "registry.list_tags","registry.get_tag","registry.list_workspaces","registry.get_workspace",
       "registry.list_artifact_manifests","registry.get_artifact_manifest",
       "registry.list_retention_roots",

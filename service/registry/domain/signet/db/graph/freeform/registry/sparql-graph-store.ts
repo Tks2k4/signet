@@ -104,6 +104,46 @@ WHERE {
     return { updated: applied, node: updated };
   }
 
+  async replaceNodeIfUnchanged(
+    node: GraphNode,
+    expected: { entity_type: GraphNode['entity_type']; properties: Record<string, unknown> },
+  ): Promise<UpdateNodeIfRevisionResult> {
+    const token = randomUUID();
+    const tokenPredicate = iri(PREDICATES.allocationToken);
+    await this.executeUpdate(`
+DELETE {
+  ${iri(node.urn)} ${iri(PREDICATES.entityType)} ?old_entity_type ;
+              ${iri(PREDICATES.properties)} ?old_properties .
+}
+INSERT {
+  ${iri(node.urn)} ${iri(PREDICATES.entityType)} ${literal(node.entity_type)} ;
+              ${iri(PREDICATES.properties)} ${literal(JSON.stringify(node.properties))} ;
+              ${tokenPredicate} ${literal(token)} .
+}
+WHERE {
+  ${iri(node.urn)} ${iri(PREDICATES.entityType)} ?old_entity_type ;
+              ${iri(PREDICATES.properties)} ?old_properties .
+  FILTER (
+    ?old_entity_type = ${literal(expected.entity_type)} &&
+    ?old_properties = ${literal(JSON.stringify(expected.properties))}
+  )
+}
+`);
+    let applied = false;
+    try {
+      applied = await this.executeAsk(`
+ASK {
+  ${iri(node.urn)} ${tokenPredicate} ${literal(token)} .
+}
+`);
+    } finally {
+      await this.executeUpdate(`DELETE DATA { ${iri(node.urn)} ${tokenPredicate} ${literal(token)} . }`)
+        .catch(() => undefined);
+    }
+    const existing = await this.getNode(node.urn);
+    return { updated: applied, node: existing };
+  }
+
   async getNode(urn: string): Promise<GraphNode | null> {
     const query = `
 SELECT ?entity_type ?properties
@@ -167,6 +207,15 @@ INSERT DATA {
 }
 `;
     await this.executeUpdate(query);
+  }
+
+  async deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void> {
+    const edgeIri = edgeIriFor({ from_urn, predicate, to_urn, properties: {} });
+    await this.executeUpdate(`
+DELETE WHERE {
+  ${iri(edgeIri)} ?p ?o .
+}
+`);
   }
 
   async listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]> {

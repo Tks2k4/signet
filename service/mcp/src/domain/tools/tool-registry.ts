@@ -51,6 +51,10 @@ import {
   RegistryGetRefOutputSchema,
 } from '../../contracts/tools/registry-get-ref.js';
 import {
+  RegistryListRefHistoryInputSchema,
+  RegistryListRefHistoryOutputSchema,
+} from '../../contracts/tools/registry-list-ref-history.js';
+import {
   RegistryListTagsInputSchema,
   RegistryListTagsOutputSchema,
 } from '../../contracts/tools/registry-list-tags.js';
@@ -513,6 +517,15 @@ export class ToolRegistry {
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetRefInputSchema,
         outputSchema: RegistryGetRefOutputSchema,
+      },
+      {
+        name: ToolName.RegistryListRefHistory,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware ref pointer history for ref_name: current ref summary and pointer_version plus version-sorted append-only pointer snapshots (optional ISO-like valid_at/transaction_as_of filters history metadata and target commit visibility). Missing refs return REF_NOT_FOUND; no writes.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryListRefHistoryInputSchema,
+        outputSchema: RegistryListRefHistoryOutputSchema,
       },
       {
         name: ToolName.RegistryListTags,

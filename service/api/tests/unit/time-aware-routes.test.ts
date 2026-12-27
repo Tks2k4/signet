@@ -178,6 +178,264 @@ describe('time-aware routes', () => {
     expect(invalidTemporalRefs.status).toBe(400);
   });
 
+  it('moves refs with optimistic history and serves read-only pointer history', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = {
+      'content-type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+    const c0 = await deps.timeAwareCore.createCommit({
+      commit_id: 'c0',
+      author: 'pablo',
+      message: 'base',
+    });
+    const c1 = await deps.timeAwareCore.createCommit({
+      commit_id: 'c1',
+      author: 'pablo',
+      message: 'next',
+      parent_commit_urns: [c0.value.urn],
+    });
+    await deps.timeAwareCore.createRef({
+      ref_name: 'main',
+      commit_urn: c0.value.urn,
+      author: 'pablo',
+      transaction_time: '2026-03-01T00:00:00Z',
+      valid_from: '2026-03-01T00:00:00Z',
+    });
+
+    const initialHistory = await app.request('/v1/time-aware/refs/main/history');
+    expect(initialHistory.status).toBe(200);
+    await expect(initialHistory.json()).resolves.toMatchObject({
+      ref: { urn: 'urn:sg:ref:main' },
+      pointer_version: 1,
+      history: [
+        {
+          urn: 'urn:sg:pointer-history:ref:main:v1',
+          properties: {
+            pointer_version: 1,
+            operation: 'create',
+            previous_target_urn: null,
+            target_commit_urn: c0.value.urn,
+          },
+        },
+      ],
+    });
+
+    const missingTokenMove = await app.request('/v1/time-aware/refs/main/move', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      }),
+    });
+    expect(missingTokenMove.status).toBe(401);
+
+    const { token: readOnlyToken } = await deps.apiKeys.create({
+      owner_label: 'read only',
+      scopes: ['read'],
+    });
+    const scopedMove = await app.request('/v1/time-aware/refs/main/move', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${readOnlyToken}`,
+      },
+      body: JSON.stringify({
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      }),
+    });
+    expect(scopedMove.status).toBe(403);
+    await expect(scopedMove.json()).resolves.toMatchObject({
+      error: { code: 'INSUFFICIENT_SCOPE' },
+    });
+
+    for (const invalid of [
+      {},
+      { commit_urn: c1.value.urn, author: 'bob' },
+      { commit_urn: c1.value.urn, author: 'bob', expected_version: 0 },
+      { commit_urn: '', author: 'bob', expected_version: 1 },
+    ]) {
+      const bad = await app.request('/v1/time-aware/refs/main/move', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(invalid),
+      });
+      expect(bad.status).toBe(400);
+      await expect(bad.json()).resolves.toMatchObject({
+        error: { code: 'VALIDATION_ERROR' },
+      });
+    }
+    const invalidTemporal = await app.request('/v1/time-aware/refs/main/move', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        valid_from: '',
+      }),
+    });
+    expect(invalidTemporal.status).toBe(400);
+    await expect(invalidTemporal.json()).resolves.toMatchObject({
+      error: { code: 'TIME_AWARE_TEMPORAL_INVALID' },
+    });
+
+    const move = await app.request('/v1/time-aware/refs/main/move', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      }),
+    });
+    expect(move.status, await move.clone().text()).toBe(200);
+    await expect(move.json()).resolves.toMatchObject({
+      ref: {
+        urn: 'urn:sg:ref:main',
+        properties: { pointer_version: 2, author: 'bob' },
+      },
+      pointer_version: 2,
+      moved: true,
+      history_entry: {
+        urn: 'urn:sg:pointer-history:ref:main:v2',
+        properties: {
+          pointer_version: 2,
+          operation: 'move',
+          previous_target_urn: c0.value.urn,
+          target_commit_urn: c1.value.urn,
+          author: 'bob',
+        },
+      },
+    });
+    const refAfter = await app.request('/v1/time-aware/refs/main');
+    expect(refAfter.status).toBe(200);
+    await expect(refAfter.json()).resolves.toMatchObject({
+      target_commit: { urn: c1.value.urn },
+    });
+
+    const replay = await app.request('/v1/time-aware/refs/main/move', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      }),
+    });
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toMatchObject({ pointer_version: 2, moved: false });
+
+    const conflict = await app.request('/v1/time-aware/refs/main/move', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        commit_urn: c0.value.urn,
+        author: 'carol',
+        expected_version: 1,
+      }),
+    });
+    expect(conflict.status).toBe(409);
+    await expect(conflict.json()).resolves.toMatchObject({
+      error: { code: 'REF_MOVE_CONFLICT' },
+    });
+
+    const missingCommit = await app.request('/v1/time-aware/refs/main/move', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        commit_urn: 'urn:sg:commit:missing',
+        author: 'bob',
+        expected_version: 2,
+      }),
+    });
+    expect(missingCommit.status).toBe(404);
+    await expect(missingCommit.json()).resolves.toMatchObject({
+      error: { code: 'REF_TARGET_COMMIT_NOT_FOUND' },
+    });
+
+    const history = await app.request(
+      '/v1/time-aware/refs/main/history?valid_at=2026-03-03T00:00:00Z&transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    expect(history.status).toBe(200);
+    await expect(history.json()).resolves.toMatchObject({
+      ref: { urn: 'urn:sg:ref:main' },
+      pointer_version: 2,
+      history: [
+        {
+          urn: 'urn:sg:pointer-history:ref:main:v1',
+          properties: { pointer_version: 1, target_commit_urn: c0.value.urn },
+        },
+      ],
+    });
+    const missingHistory = await app.request('/v1/time-aware/refs/missing/history');
+    expect(missingHistory.status).toBe(404);
+    await expect(missingHistory.json()).resolves.toMatchObject({
+      error: { code: 'REF_NOT_FOUND' },
+    });
+  });
+
+  it('moves and reads history for ref names containing slashes', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = { 'content-type': 'application/json', Authorization: `Bearer ${token}` };
+    const c0 = await deps.timeAwareCore.createCommit({
+      commit_id: 'c0',
+      author: 'pablo',
+      message: 'base',
+    });
+    const c1 = await deps.timeAwareCore.createCommit({
+      commit_id: 'c1',
+      author: 'pablo',
+      message: 'next',
+      parent_commit_urns: [c0.value.urn],
+    });
+    await deps.timeAwareCore.createRef({
+      ref_name: 'refs/heads/main',
+      commit_urn: c0.value.urn,
+      author: 'pablo',
+    });
+
+    const move = await app.request('/v1/time-aware/refs/refs%2Fheads%2Fmain/move', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      }),
+    });
+    expect(move.status).toBe(200);
+    await expect(move.json()).resolves.toMatchObject({
+      pointer_version: 2,
+      moved: true,
+      history_entry: { urn: 'urn:sg:pointer-history:ref:refs%2Fheads%2Fmain:v2' },
+    });
+
+    const history = await app.request('/v1/time-aware/refs/refs%2Fheads%2Fmain/history');
+    expect(history.status).toBe(200);
+    await expect(history.json()).resolves.toMatchObject({
+      pointer_version: 2,
+      history: [
+        {
+          urn: 'urn:sg:pointer-history:ref:refs%2Fheads%2Fmain:v1',
+          properties: { pointer_name: 'refs/heads/main', target_commit_urn: c0.value.urn },
+        },
+        {
+          urn: 'urn:sg:pointer-history:ref:refs%2Fheads%2Fmain:v2',
+          properties: { pointer_name: 'refs/heads/main', target_commit_urn: c1.value.urn },
+        },
+      ],
+    });
+  });
+
   it('filters pointer lists/details by first-class pointer temporal metadata', async () => {
     const { app, deps, token } = await buildTestApp();
     const base = await deps.timeAwareCore.createCommit({

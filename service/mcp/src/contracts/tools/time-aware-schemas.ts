@@ -46,6 +46,12 @@ export const TimeAwareRefDetailsSchema = z.object({
   target_commit_parents: z.array(TimeAwareSummarySchema),
 });
 
+export const TimeAwareRefHistorySchema = z.object({
+  ref: TimeAwareSummarySchema,
+  pointer_version: z.number().int().positive(),
+  history: z.array(TimeAwareSummarySchema),
+});
+
 export const TimeAwareTagDetailsSchema = z.object({
   tag: TimeAwareSummarySchema,
   target_commit: TimeAwareSummarySchema.nullable(),
@@ -111,6 +117,7 @@ export const TimeAwareGcPlanPreviewSchema = z.object({
 export type TimeAwareSummary = z.infer<typeof TimeAwareSummarySchema>;
 export type TimeAwareCommitDetails = z.infer<typeof TimeAwareCommitDetailsSchema>;
 export type TimeAwareRefDetails = z.infer<typeof TimeAwareRefDetailsSchema>;
+export type TimeAwareRefHistory = z.infer<typeof TimeAwareRefHistorySchema>;
 export type TimeAwareTagDetails = z.infer<typeof TimeAwareTagDetailsSchema>;
 export type TimeAwareWorkspaceDetails = z.infer<typeof TimeAwareWorkspaceDetailsSchema>;
 export type TimeAwareRetentionRootAnalysis = z.infer<typeof TimeAwareRetentionRootAnalysisSchema>;

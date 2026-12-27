@@ -42,7 +42,8 @@ Understand a candidate before loading it.
   `SKILL_VERSION_NOT_FOUND`/`SKILL_ACTIVE_VERSION_NOT_FOUND`/
   `AGENT_ACTIVE_VERSION_NOT_FOUND`; configured read gates apply; no writes.
 - Time-aware reads (read-only): `registry.list_commits`/`get_commit`,
-  `registry.list_refs`/`get_ref`, `registry.list_tags`/`get_tag`,
+  `registry.list_refs`/`get_ref`, `registry.list_ref_history`,
+  `registry.list_tags`/`get_tag`,
   `registry.list_workspaces`/`get_workspace`, `registry.list_artifact_manifests`/
   `get_artifact_manifest`, `registry.list_retention_roots`,
   `registry.analyze_retention_root`, `registry.preview_gc_plan`,
@@ -247,6 +248,7 @@ Re-run the trust step when a skill changes.
 - `registry.get_graph_subgraph`
 - `registry.list_commits` / `registry.get_commit`
 - `registry.list_refs` / `registry.get_ref`
+- `registry.list_ref_history`
 - `registry.list_tags` / `registry.get_tag`
 - `registry.list_workspaces` / `registry.get_workspace`
 - `registry.list_artifact_manifests`

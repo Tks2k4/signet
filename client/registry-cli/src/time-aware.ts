@@ -6,6 +6,7 @@ export type TimeAwareAction =
   | 'commits-get'
   | 'refs-list'
   | 'refs-get'
+  | 'refs-history'
   | 'tags-list'
   | 'tags-get'
   | 'workspaces-list'
@@ -27,7 +28,7 @@ export type RunTimeAwareOptions = {
 
 const RESOURCE_ACTIONS: Record<string, readonly string[]> = {
   commits: ['list', 'get'],
-  refs: ['list', 'get'],
+  refs: ['list', 'get', 'history'],
   tags: ['list', 'get'],
   workspaces: ['list', 'get'],
   manifests: ['list', 'get'],
@@ -44,6 +45,8 @@ export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
     'registry-operator time-aware refs list [--commit-urn <urn>] [--valid-at <iso>] [--transaction-as-of <iso>]',
   'refs-get':
     'registry-operator time-aware refs get --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',
+  'refs-history':
+    'registry-operator time-aware refs history --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'tags-list':
     'registry-operator time-aware tags list [--commit-urn <urn>] [--valid-at <iso>] [--transaction-as-of <iso>]',
   'tags-get':
@@ -174,6 +177,11 @@ export async function runTimeAwareCommand(
     case 'refs-get': {
       const refName = requireStringArg(args, 'ref-name', usage);
       result = await api.getRef(refName, readTemporalOptions(args, usage));
+      break;
+    }
+    case 'refs-history': {
+      const refName = requireStringArg(args, 'ref-name', usage);
+      result = await api.getRefHistory(refName, readTemporalOptions(args, usage));
       break;
     }
     case 'tags-list':

@@ -197,6 +197,10 @@ export type RegistryOperatorApiClient = {
     refName: string,
     options?: { validAt?: string; transactionAsOf?: string },
   ): Promise<Record<string, unknown>>;
+  getRefHistory(
+    refName: string,
+    options?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<Record<string, unknown>>;
   listTags(options?: {
     commitUrn?: string;
     validAt?: string;
@@ -926,6 +930,18 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
   ): Promise<Record<string, unknown>> {
     return await this.fetchJson(
       timeAwarePath(`/v1/time-aware/refs/${encodeURIComponent(refName)}`, {
+        valid_at: options.validAt,
+        transaction_as_of: options.transactionAsOf,
+      }),
+    );
+  }
+
+  async getRefHistory(
+    refName: string,
+    options: { validAt?: string; transactionAsOf?: string } = {},
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      timeAwarePath(`/v1/time-aware/refs/${encodeURIComponent(refName)}/history`, {
         valid_at: options.validAt,
         transaction_as_of: options.transactionAsOf,
       }),

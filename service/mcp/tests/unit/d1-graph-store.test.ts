@@ -230,6 +230,41 @@ describe('D1GraphStore (parity via a real SQLite engine)', () => {
     expect(toOther).toEqual([]);
   });
 
+  it('replaces a node only when the expected entity/properties snapshot matches', async () => {
+    const store = new D1GraphStore(client());
+    const original = {
+      urn: skillUrn('skill:cas-ref'),
+      entity_type: 'REF' as const,
+      properties: { pointer_version: 1, nested: { b: 2, a: 1 } },
+    };
+    const replacement = {
+      urn: original.urn,
+      entity_type: 'REF' as const,
+      properties: { pointer_version: 2, author: 'bob' },
+    };
+    await store.upsertNode(original);
+
+    await expect(
+      store.replaceNodeIfUnchanged(replacement, {
+        entity_type: 'REF',
+        properties: { pointer_version: 1, nested: { b: 2, a: 1 } },
+      }),
+    ).resolves.toEqual({ updated: true, node: replacement });
+    await expect(
+      store.replaceNodeIfUnchanged(
+        { ...replacement, properties: { pointer_version: 3 } },
+        { entity_type: 'REF', properties: original.properties },
+      ),
+    ).resolves.toEqual({ updated: false, node: replacement });
+    await expect(
+      store.replaceNodeIfUnchanged(
+        { ...replacement, properties: { pointer_version: 3 } },
+        { entity_type: 'TASK', properties: replacement.properties },
+      ),
+    ).resolves.toEqual({ updated: false, node: replacement });
+    await expect(store.getNode(original.urn)).resolves.toEqual(replacement);
+  });
+
   it('matches InMemoryGraphStore results for the shared port semantics', async () => {
     const operations = async (store: InMemoryGraphStore | D1GraphStore) => {
       await store.upsertNode({ urn: skillUrn('skill:a'), entity_type: 'SKILL', properties: { v: 1 } });
@@ -240,6 +275,13 @@ describe('D1GraphStore (parity via a real SQLite engine)', () => {
         predicate: 'sg:usesSkill',
         properties: { note: 'x' },
       });
+      await store.upsertEdge({
+        from_urn: agentUrn('cursor:a'),
+        to_urn: skillUrn('skill:b'),
+        predicate: 'sg:usesSkill',
+        properties: {},
+      });
+      await store.deleteEdge(agentUrn('cursor:a'), 'sg:usesSkill', skillUrn('skill:a'));
       return {
         node: await store.getNode(skillUrn('skill:a')),
         edgesFrom: await store.listEdgesFrom(agentUrn('cursor:a'), 'sg:usesSkill'),

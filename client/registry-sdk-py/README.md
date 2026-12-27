@@ -540,6 +540,7 @@ What you get:
   `get_commit(commit_id, valid_at=..., transaction_as_of=...)`,
   `list_refs(commit_urn=..., valid_at=..., transaction_as_of=...)`,
   `get_ref(ref_name, valid_at=..., transaction_as_of=...)`,
+  `get_ref_history(ref_name, valid_at=..., transaction_as_of=...)`,
   `list_tags(commit_urn=..., valid_at=..., transaction_as_of=...)`,
   `get_tag(tag_name, valid_at=..., transaction_as_of=...)`,
   `list_workspaces(base_commit_urn=..., valid_at=..., transaction_as_of=...)`,

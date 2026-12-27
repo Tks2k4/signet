@@ -85,6 +85,7 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 - `getCommit(commitId, { valid_at?, transaction_as_of? })`
 - `listRefs({ commit_urn?, valid_at?, transaction_as_of? })`
 - `getRef(refName, { valid_at?, transaction_as_of? })`
+- `getRefHistory(refName, { valid_at?, transaction_as_of? })`
 - `listTags({ commit_urn?, valid_at?, transaction_as_of? })`
 - `getTag(tagName, { valid_at?, transaction_as_of? })`
 - `listWorkspaces({ base_commit_urn?, valid_at?, transaction_as_of? })`

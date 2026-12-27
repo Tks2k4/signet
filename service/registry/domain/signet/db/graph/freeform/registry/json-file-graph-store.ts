@@ -3,6 +3,7 @@ import * as path from 'node:path';
 
 import {
   assertRevisionTransition,
+  graphPropertiesEqual,
   type GraphEdge,
   type GraphNode,
   type GraphStore,
@@ -76,6 +77,28 @@ export class JsonFileGraphStore implements GraphStore {
     });
   }
 
+  async replaceNodeIfUnchanged(
+    node: GraphNode,
+    expected: { entity_type: GraphNode['entity_type']; properties: Record<string, unknown> },
+  ): Promise<UpdateNodeIfRevisionResult> {
+    return await this.withWriteLock(async () => {
+      const state = await this.readState();
+      const idx = state.nodes.findIndex((n) => n.urn === node.urn);
+      if (idx < 0) return { updated: false, node: null };
+      const existing = state.nodes[idx]!;
+      if (
+        existing.entity_type !== expected.entity_type ||
+        !graphPropertiesEqual(existing.properties, expected.properties)
+      ) {
+        return { updated: false, node: cloneNode(existing) };
+      }
+      const updated = cloneNode(node);
+      state.nodes[idx] = updated;
+      await this.writeState(state);
+      return { updated: true, node: cloneNode(updated) };
+    });
+  }
+
   async getNode(urn: string): Promise<GraphNode | null> {
     const state = await this.readState();
     const node = state.nodes.find((n) => n.urn === urn);
@@ -102,6 +125,18 @@ export class JsonFileGraphStore implements GraphStore {
         state.edges.push(normalized);
       }
       await this.writeState(state);
+    });
+  }
+
+  async deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void> {
+    await this.withWriteLock(async () => {
+      const state = await this.readState();
+      const key = `${from_urn} ${predicate} ${to_urn}`;
+      const before = state.edges.length;
+      state.edges = state.edges.filter((edge) => edgeKey(edge) !== key);
+      if (state.edges.length !== before) {
+        await this.writeState(state);
+      }
     });
   }
 

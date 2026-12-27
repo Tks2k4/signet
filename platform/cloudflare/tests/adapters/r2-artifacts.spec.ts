@@ -46,6 +46,24 @@ describe('R2CasArtifactStore (workerd R2 binding)', () => {
     await expect(store.getBySha256('A'.repeat(64))).resolves.toBeNull();
   });
 
+  it('deletes objects by digest idempotently and rejects malformed addresses', async () => {
+    const store = new R2CasArtifactStore(env.BUCKET, { prefix: '/signet-delete/' });
+    const record = await store.put({ bytes: new TextEncoder().encode('r2-delete') });
+    await expect(store.deleteBySha256(record.sha256)).resolves.toEqual({
+      status: 'deleted',
+      sha256: record.sha256,
+    });
+    await expect(store.getBySha256(record.sha256)).resolves.toBeNull();
+    await expect(store.deleteBySha256(record.sha256)).resolves.toEqual({
+      status: 'not_found',
+      sha256: record.sha256,
+    });
+    await expect(store.deleteBySha256('../../etc/passwd')).resolves.toEqual({
+      status: 'not_found',
+      sha256: '../../etc/passwd',
+    });
+  });
+
   it('warn mode reports tampered bytes; enforce mode refuses them', async () => {
     const sha256 = sha256Hex(new TextEncoder().encode('original'));
     await env.BUCKET.put(

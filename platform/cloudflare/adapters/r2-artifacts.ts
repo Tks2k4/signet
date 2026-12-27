@@ -2,6 +2,7 @@ import {
   SHA256_PATTERN,
   sha256Hex,
   verifyReadDigest,
+  type ArtifactDeleteResult,
   type ArtifactIntegrityMode,
   type ArtifactRecord,
   type ArtifactStore,
@@ -23,7 +24,9 @@ import {
 // account-editable), so this store cannot report WORM state — the same
 // reason the file-system store omits it. Per-artifact retention reporting on
 // this lane would come from the bucket-lock administration API, not a read
-// path.
+// path. `deleteBySha256` is therefore an unguarded low-level primitive at the
+// R2 layer: callers must consult bucket-lock policy and the registry's global
+// CAS reference guard before invoking it.
 export type R2ArtifactStoreConfig = {
   /** Optional key prefix (mirrors `s3_prefix`). */
   prefix?: string;
@@ -81,6 +84,22 @@ export class R2CasArtifactStore implements ArtifactStore {
       bytes,
       ...verification,
     };
+  }
+
+  async deleteBySha256(sha256: string): Promise<ArtifactDeleteResult> {
+    if (!SHA256_PATTERN.test(sha256)) {
+      return { status: 'not_found', sha256 };
+    }
+    const key = this.objectKey(sha256);
+    if (typeof this.bucket.head === 'function') {
+      const existing = await this.bucket.head(key);
+      if (!existing) return { status: 'not_found', sha256 };
+    } else {
+      const existing = await this.bucket.get(key);
+      if (!existing) return { status: 'not_found', sha256 };
+    }
+    await this.bucket.delete(key);
+    return { status: 'deleted', sha256 };
   }
 
   private objectKey(sha256: string): string {

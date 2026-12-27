@@ -521,6 +521,14 @@ export class RegistryClient {
     return this.unwrap(await this.client.GET('/v1/time-aware/manifests', {}));
   }
 
+  async getArtifactManifest(manifestId: string) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/manifests/{manifestId}', {
+        params: { path: { manifestId } },
+      }),
+    );
+  }
+
   async listRetentionRoots() {
     return this.unwrap(await this.client.GET('/v1/time-aware/retention-roots', {}));
   }
@@ -549,6 +557,14 @@ export class RegistryClient {
 
   async listGcJobs() {
     return this.unwrap(await this.client.GET('/v1/time-aware/gc-jobs', {}));
+  }
+
+  async getGcJob(jobId: string) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/gc-jobs/{jobId}', {
+        params: { path: { jobId } },
+      }),
+    );
   }
 
   /**

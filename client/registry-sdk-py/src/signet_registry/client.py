@@ -583,6 +583,9 @@ class RegistryClient:
     def list_artifact_manifests(self) -> dict[str, Any]:
         return self._get_json("/v1/time-aware/manifests")
 
+    def get_artifact_manifest(self, manifest_id: str) -> dict[str, Any]:
+        return self._get_json(f"/v1/time-aware/manifests/{_segment(manifest_id)}")
+
     def list_retention_roots(self) -> dict[str, Any]:
         return self._get_json("/v1/time-aware/retention-roots")
 
@@ -616,6 +619,9 @@ class RegistryClient:
 
     def list_gc_jobs(self) -> dict[str, Any]:
         return self._get_json("/v1/time-aware/gc-jobs")
+
+    def get_gc_job(self, job_id: str) -> dict[str, Any]:
+        return self._get_json(f"/v1/time-aware/gc-jobs/{_segment(job_id)}")
 
     def get_attention(
         self,

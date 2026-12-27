@@ -640,6 +640,54 @@ describe('time-aware registry core', () => {
       await expect(core.listGcJobs()).resolves.toMatchObject({
         gc_jobs: [{ urn: 'urn:sg:gc-job:gc-1' }],
       });
+      await expect(
+        core.getArtifactManifestDetails({ manifest_urn: manifestCommit.value.urn }),
+      ).resolves.toMatchObject({
+        manifest: { urn: 'urn:sg:artifact-manifest:manifest-2' },
+        blobs: [
+          {
+            urn: 'urn:sg:artifact-blob:sha256:486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7',
+          },
+        ],
+        included_by_commits: [{ urn: 'urn:sg:commit:c2' }],
+      });
+      await expect(
+        core.getArtifactManifestDetails({ manifest_urn: manifestOrphan.value.urn }),
+      ).resolves.toMatchObject({
+        manifest: { urn: 'urn:sg:artifact-manifest:manifest-3' },
+        blobs: [
+          {
+            urn: 'urn:sg:artifact-blob:sha256:88f6811ab5d8fc6d3177f9b7609ae0fcebfda187e5046b62d38bb539e88b74d7',
+          },
+        ],
+        included_by_commits: [],
+      });
+      await expect(
+        core.getArtifactManifestDetails({ manifest_urn: 'urn:sg:artifact-manifest:missing' }),
+      ).resolves.toBeNull();
+      await graph.upsertNode({
+        urn: 'urn:sg:artifact-manifest:wrong-type',
+        entity_type: 'GC_JOB',
+        properties: {},
+      });
+      await graph.upsertNode({
+        urn: 'urn:sg:gc-job:wrong-type',
+        entity_type: 'TAG',
+        properties: {},
+      });
+      await expect(
+        core.getArtifactManifestDetails({ manifest_urn: 'urn:sg:artifact-manifest:wrong-type' }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getGcJobDetails({ gc_job_urn: 'urn:sg:gc-job:wrong-type' }),
+      ).resolves.toBeNull();
+      await expect(core.getGcJobDetails({ gc_job_urn: gc.value.urn })).resolves.toMatchObject({
+        gc_job: { urn: 'urn:sg:gc-job:gc-1' },
+        retention_roots: [{ urn: 'urn:sg:retention-root:root-1' }],
+      });
+      await expect(
+        core.getGcJobDetails({ gc_job_urn: 'urn:sg:gc-job:missing' }),
+      ).resolves.toBeNull();
       await expect(core.analyzeRetentionRoot({ retention_root_urn: root.value.urn })).resolves.toMatchObject({
         retention_root: { urn: 'urn:sg:retention-root:root-1' },
         direct_commits: [{ urn: 'urn:sg:commit:c2' }],

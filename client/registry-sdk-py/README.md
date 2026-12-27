@@ -543,11 +543,13 @@ What you get:
   `list_tags(commit_urn=..., valid_at=..., transaction_as_of=...)`,
   `get_tag(tag_name, valid_at=..., transaction_as_of=...)`,
   `list_workspaces(base_commit_urn=..., valid_at=..., transaction_as_of=...)`,
-  `get_workspace(workspace_id, valid_at=..., transaction_as_of=...)`, `list_artifact_manifests()`,
+  `get_workspace(workspace_id, valid_at=..., transaction_as_of=...)`,
+  `list_artifact_manifests()`, `get_artifact_manifest(manifest_id)`,
   `list_retention_roots()`,
   `analyze_retention_root(root_id, valid_at=..., transaction_as_of=...)`,
-  `preview_gc_plan(root_id, valid_at=..., transaction_as_of=...)`, and
-  `list_gc_jobs()`. These wrap the anonymous `/v1/time-aware/*` reads
+  `preview_gc_plan(root_id, valid_at=..., transaction_as_of=...)`,
+  `list_gc_jobs()`, and `get_gc_job(job_id)`. These wrap the anonymous
+  `/v1/time-aware/*` reads
   (pointer list/detail filters honor `transaction_time`/`valid_from`/`valid_to`
   metadata alongside target/base commit visibility) and never create
   commits/workspaces/GC jobs or execute GC.

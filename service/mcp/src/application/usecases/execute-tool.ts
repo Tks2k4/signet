@@ -35,10 +35,12 @@ import type { RegistryGetTagInput } from '../../contracts/tools/registry-get-tag
 import type { RegistryListWorkspacesInput } from '../../contracts/tools/registry-list-workspaces.js';
 import type { RegistryGetWorkspaceInput } from '../../contracts/tools/registry-get-workspace.js';
 import type { RegistryListArtifactManifestsInput } from '../../contracts/tools/registry-list-artifact-manifests.js';
+import type { RegistryGetArtifactManifestInput } from '../../contracts/tools/registry-get-artifact-manifest.js';
 import type { RegistryListRetentionRootsInput } from '../../contracts/tools/registry-list-retention-roots.js';
 import type { RegistryAnalyzeRetentionRootInput } from '../../contracts/tools/registry-analyze-retention-root.js';
 import type { RegistryPreviewGcPlanInput } from '../../contracts/tools/registry-preview-gc-plan.js';
 import type { RegistryListGcJobsInput } from '../../contracts/tools/registry-list-gc-jobs.js';
+import type { RegistryGetGcJobInput } from '../../contracts/tools/registry-get-gc-job.js';
 import type { RegistryVerifyPublicationInput } from '../../contracts/tools/registry-verify-publication.js';
 import type { RegistryGetAttestationsInput } from '../../contracts/tools/registry-get-attestations.js';
 import type { RegistryGetOntologyCurrentInput } from '../../contracts/tools/registry-get-ontology-current.js';
@@ -373,6 +375,11 @@ async function executeToolByName(
         parsedInput as RegistryListArtifactManifestsInput,
         ctx,
       );
+    case ToolName.RegistryGetArtifactManifest:
+      return await connectors.registry.getArtifactManifest(
+        parsedInput as RegistryGetArtifactManifestInput,
+        ctx,
+      );
     case ToolName.RegistryListRetentionRoots:
       return await connectors.registry.listRetentionRoots(
         parsedInput as RegistryListRetentionRootsInput,
@@ -391,6 +398,11 @@ async function executeToolByName(
     case ToolName.RegistryListGcJobs:
       return await connectors.registry.listGcJobs(
         parsedInput as RegistryListGcJobsInput,
+        ctx,
+      );
+    case ToolName.RegistryGetGcJob:
+      return await connectors.registry.getGcJob(
+        parsedInput as RegistryGetGcJobInput,
         ctx,
       );
     case ToolName.RegistryListTasks:

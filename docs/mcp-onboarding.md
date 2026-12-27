@@ -98,6 +98,10 @@ All tools are read-only. The canonical list is the source of truth
   return `WORKSPACE_NOT_FOUND`; no writes
 - `registry.list_artifact_manifests` — read-only list of time-aware artifact
   manifest summaries; no writes
+- `registry.get_artifact_manifest` — read-only artifact manifest detail for
+  `manifest_id`: manifest summary, contained blobs, and commits including the
+  manifest (sorted by URN); missing manifests return
+  `ARTIFACT_MANIFEST_NOT_FOUND`; no writes
 - `registry.list_retention_roots` — read-only list of time-aware retention-root
   summaries; no writes
 - `registry.analyze_retention_root` — read-only retention-root reachability
@@ -110,6 +114,9 @@ All tools are read-only. The canonical list is the source of truth
   `RETENTION_ROOT_NOT_FOUND`; preview only, no job execution or writes
 - `registry.list_gc_jobs` — read-only list of durable GC job summaries
   (including plan-only execution state); no writes, job creation, or execution
+- `registry.get_gc_job` — read-only GC job detail for `job_id`: job summary
+  (status/plan-only execution evidence) plus linked retention-root summaries;
+  missing jobs return `GC_JOB_NOT_FOUND`; no writes, job creation, or execution
 
 Time-aware tools mirror the API `TIME_AWARE_*` graph/CAS configuration
 (`TIME_AWARE_GRAPH_BACKEND`, `TIME_AWARE_GRAPH_STATE_FILE`,

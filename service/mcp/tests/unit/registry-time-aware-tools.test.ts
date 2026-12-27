@@ -61,6 +61,10 @@ import {
   RegistryListArtifactManifestsOutputSchema,
 } from '../../src/contracts/tools/registry-list-artifact-manifests.js';
 import {
+  RegistryGetArtifactManifestInputSchema,
+  RegistryGetArtifactManifestOutputSchema,
+} from '../../src/contracts/tools/registry-get-artifact-manifest.js';
+import {
   RegistryListRetentionRootsInputSchema,
   RegistryListRetentionRootsOutputSchema,
 } from '../../src/contracts/tools/registry-list-retention-roots.js';
@@ -76,6 +80,10 @@ import {
   RegistryListGcJobsInputSchema,
   RegistryListGcJobsOutputSchema,
 } from '../../src/contracts/tools/registry-list-gc-jobs.js';
+import {
+  RegistryGetGcJobInputSchema,
+  RegistryGetGcJobOutputSchema,
+} from '../../src/contracts/tools/registry-get-gc-job.js';
 import { ErrorCode } from '../../src/domain/errors/error-codes.js';
 import { ToolRegistry } from '../../src/domain/tools/tool-registry.js';
 import { InMemoryRegistryConnector } from '../../src/infrastructure/registry/inmemory-registry-connector.js';
@@ -290,6 +298,12 @@ async function seedTimeAwareGraph() {
     entity_type: 'GC_JOB',
     properties: { job_id: 'job-1', author: 'alice', status: 'planned' },
   });
+  await graph.upsertEdge({
+    from_urn: JOB,
+    to_urn: ROOT_1,
+    predicate: 'sg:analyzesRetentionRoot',
+    properties: {},
+  });
   return graph;
 }
 
@@ -389,6 +403,18 @@ describe('time-aware tool schemas', () => {
       expect(schema.safeParse(null).success).toBe(false);
       expect(schema.safeParse([]).success).toBe(false);
     }
+    for (const payload of [{ manifest_id: 'manifest-1' }, { manifest_id: 'x'.repeat(500) }]) {
+      expect(RegistryGetArtifactManifestInputSchema.safeParse(payload).success).toBe(true);
+    }
+    for (const payload of [{}, { manifest_id: '' }, { manifest_id: 'x'.repeat(501) }]) {
+      expect(RegistryGetArtifactManifestInputSchema.safeParse(payload).success).toBe(false);
+    }
+    for (const payload of [{ job_id: 'job-1' }, { job_id: 'x'.repeat(500) }]) {
+      expect(RegistryGetGcJobInputSchema.safeParse(payload).success).toBe(true);
+    }
+    for (const payload of [{}, { job_id: '' }, { job_id: 'x'.repeat(501) }]) {
+      expect(RegistryGetGcJobInputSchema.safeParse(payload).success).toBe(false);
+    }
   });
 
   it('parses every time-aware output contract and rejects malformed shapes', () => {
@@ -414,6 +440,19 @@ describe('time-aware tool schemas', () => {
     expect(RegistryListGcJobsOutputSchema.safeParse({ gc_jobs: [summary(JOB)] }).success).toBe(
       true,
     );
+    expect(
+      RegistryGetArtifactManifestOutputSchema.safeParse({
+        manifest: summary(M1),
+        blobs: [summary(B1)],
+        included_by_commits: [summary(C0)],
+      }).success,
+    ).toBe(true);
+    expect(
+      RegistryGetGcJobOutputSchema.safeParse({
+        gc_job: summary(JOB),
+        retention_roots: [summary(ROOT_1)],
+      }).success,
+    ).toBe(true);
 
     for (const payload of [
       null,
@@ -453,6 +492,15 @@ describe('time-aware tool schemas', () => {
     expect(
       RegistryListGcJobsOutputSchema.safeParse({ gc_jobs: [{ urn: 1, properties: {} }] }).success,
     ).toBe(false);
+    expect(
+      RegistryGetArtifactManifestOutputSchema.safeParse({
+        manifest: summary(M1),
+        blobs: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      RegistryGetGcJobOutputSchema.safeParse({ gc_job: summary(JOB) }).success,
+    ).toBe(false);
   });
 
   it('emits JSON Schema for every input and output contract', () => {
@@ -475,6 +523,8 @@ describe('time-aware tool schemas', () => {
       RegistryGetWorkspaceOutputSchema,
       RegistryListArtifactManifestsInputSchema,
       RegistryListArtifactManifestsOutputSchema,
+      RegistryGetArtifactManifestInputSchema,
+      RegistryGetArtifactManifestOutputSchema,
       RegistryListRetentionRootsInputSchema,
       RegistryListRetentionRootsOutputSchema,
       RegistryAnalyzeRetentionRootInputSchema,
@@ -483,6 +533,8 @@ describe('time-aware tool schemas', () => {
       RegistryPreviewGcPlanOutputSchema,
       RegistryListGcJobsInputSchema,
       RegistryListGcJobsOutputSchema,
+      RegistryGetGcJobInputSchema,
+      RegistryGetGcJobOutputSchema,
     ]) {
       expect(z.toJSONSchema(schema)).toBeTypeOf('object');
     }
@@ -518,7 +570,7 @@ describe('time-aware read core factory', () => {
 });
 
 describe('time-aware tool registry metadata', () => {
-  it('registers thirteen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
+  it('registers fifteen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
     const registry = ToolRegistry.buildDefault();
     const names = registry.list().map((entry) => entry.name);
     const graphSubgraph = names.indexOf('registry.get_graph_subgraph');
@@ -532,10 +584,12 @@ describe('time-aware tool registry metadata', () => {
       'registry.list_workspaces',
       'registry.get_workspace',
       'registry.list_artifact_manifests',
+      'registry.get_artifact_manifest',
       'registry.list_retention_roots',
       'registry.analyze_retention_root',
       'registry.preview_gc_plan',
       'registry.list_gc_jobs',
+      'registry.get_gc_job',
     ] as const;
     expected.forEach((name, index) => {
       expect(names.indexOf(name)).toBe(graphSubgraph + 1 + index);
@@ -547,7 +601,7 @@ describe('time-aware tool registry metadata', () => {
       expect(description, name).toContain('read-only');
       expect(description, name).toContain('no writes');
     });
-    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 14);
+    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 16);
     expect(registry.get('registry.get_commit')?.description).toContain('COMMIT_NOT_FOUND');
     expect(registry.get('registry.get_ref')?.description).toContain('REF_NOT_FOUND');
     expect(registry.get('registry.get_tag')?.description).toContain('TAG_NOT_FOUND');
@@ -560,6 +614,10 @@ describe('time-aware tool registry metadata', () => {
     expect(registry.get('registry.preview_gc_plan')?.description).toContain(
       'RETENTION_ROOT_NOT_FOUND',
     );
+    expect(registry.get('registry.get_artifact_manifest')?.description).toContain(
+      'ARTIFACT_MANIFEST_NOT_FOUND',
+    );
+    expect(registry.get('registry.get_gc_job')?.description).toContain('GC_JOB_NOT_FOUND');
   });
 });
 
@@ -585,10 +643,19 @@ describe('RegistryServiceConnector time-aware reads', () => {
       listWorkspaces: vi.fn(async () => ({ workspaces: [summary(WORKSPACE)] })),
       getWorkspaceDetails: vi.fn(async () => workspaceDetails),
       listArtifactManifests: vi.fn(async () => ({ manifests: [summary(M1)] })),
+      getArtifactManifestDetails: vi.fn(async () => ({
+        manifest: summary(M1),
+        blobs: [summary(B1)],
+        included_by_commits: [summary(C0)],
+      })),
       listRetentionRoots: vi.fn(async () => ({ retention_roots: [summary(ROOT_1)] })),
       analyzeRetentionRoot: vi.fn(async () => analysis),
       previewGcPlan: vi.fn(async () => gcPlan),
       listGcJobs: vi.fn(async () => ({ gc_jobs: [summary(JOB)] })),
+      getGcJobDetails: vi.fn(async () => ({
+        gc_job: summary(JOB),
+        retention_roots: [summary(ROOT_1)],
+      })),
     };
     const connector = makeServiceConnector(timeAware);
 
@@ -651,6 +718,16 @@ describe('RegistryServiceConnector time-aware reads', () => {
     await expect(connector.listArtifactManifests({}, ctx)).resolves.toEqual({
       manifests: [summary(M1)],
     });
+    await expect(
+      connector.getArtifactManifest({ manifest_id: 'manifest-1' }, ctx),
+    ).resolves.toEqual({
+      manifest: summary(M1),
+      blobs: [summary(B1)],
+      included_by_commits: [summary(C0)],
+    });
+    expect(timeAware.getArtifactManifestDetails).toHaveBeenCalledWith({
+      manifest_urn: M1,
+    });
     await expect(connector.listRetentionRoots({}, ctx)).resolves.toEqual({
       retention_roots: [summary(ROOT_1)],
     });
@@ -675,6 +752,11 @@ describe('RegistryServiceConnector time-aware reads', () => {
       transaction_as_of: '2026-03-10T00:00:00Z',
     });
     await expect(connector.listGcJobs({}, ctx)).resolves.toEqual({ gc_jobs: [summary(JOB)] });
+    await expect(connector.getGcJob({ job_id: 'job-1' }, ctx)).resolves.toEqual({
+      gc_job: summary(JOB),
+      retention_roots: [summary(ROOT_1)],
+    });
+    expect(timeAware.getGcJobDetails).toHaveBeenCalledWith({ gc_job_urn: JOB });
   });
 
   it('maps missing time-aware entities to explicit 404 errors', async () => {
@@ -683,8 +765,10 @@ describe('RegistryServiceConnector time-aware reads', () => {
       getRefDetails: vi.fn(async () => null),
       getTagDetails: vi.fn(async () => null),
       getWorkspaceDetails: vi.fn(async () => null),
+      getArtifactManifestDetails: vi.fn(async () => null),
       analyzeRetentionRoot: vi.fn(async () => null),
       previewGcPlan: vi.fn(async () => null),
+      getGcJobDetails: vi.fn(async () => null),
     });
 
     for (const [call, code, message] of [
@@ -717,6 +801,16 @@ describe('RegistryServiceConnector time-aware reads', () => {
         () => connector.previewGcPlan({ root_id: 'missing' }, ctx),
         ErrorCode.RetentionRootNotFound,
         'Retention root not found.',
+      ],
+      [
+        () => connector.getArtifactManifest({ manifest_id: 'missing' }, ctx),
+        ErrorCode.ArtifactManifestNotFound,
+        'Artifact manifest not found.',
+      ],
+      [
+        () => connector.getGcJob({ job_id: 'missing' }, ctx),
+        ErrorCode.GcJobNotFound,
+        'GC job not found.',
       ],
     ] as const) {
       await expect(call()).rejects.toMatchObject({ code, httpStatus: 404, safeMessage: message });
@@ -815,11 +909,28 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
       M2,
       M3,
     ]);
+    expect(
+      await connector.getArtifactManifest({ manifest_id: 'manifest-1' }, ctx),
+    ).toMatchObject({
+      manifest: { urn: M1 },
+      blobs: [{ urn: B1 }],
+      included_by_commits: [{ urn: C0 }],
+    });
+    await expect(
+      connector.getArtifactManifest({ manifest_id: 'missing' }, ctx),
+    ).rejects.toMatchObject({ code: ErrorCode.ArtifactManifestNotFound });
     expect((await connector.listRetentionRoots({}, ctx)).retention_roots.map((item) => item.urn)).toEqual([
       ROOT_1,
       ROOT_2,
     ]);
     expect((await connector.listGcJobs({}, ctx)).gc_jobs.map((item) => item.urn)).toEqual([JOB]);
+    expect(await connector.getGcJob({ job_id: 'job-1' }, ctx)).toMatchObject({
+      gc_job: { urn: JOB },
+      retention_roots: [{ urn: ROOT_1 }],
+    });
+    await expect(
+      connector.getGcJob({ job_id: 'missing' }, ctx),
+    ).rejects.toMatchObject({ code: ErrorCode.GcJobNotFound });
 
     const analyzed = RegistryAnalyzeRetentionRootOutputSchema.parse(
       await connector.analyzeRetentionRoot({ root_id: 'root-1' }, ctx),
@@ -905,10 +1016,12 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     listWorkspaces: vi.fn(),
     getWorkspace: vi.fn(),
     listArtifactManifests: vi.fn(),
+    getArtifactManifest: vi.fn(),
     listRetentionRoots: vi.fn(),
     analyzeRetentionRoot: vi.fn(),
     previewGcPlan: vi.fn(),
     listGcJobs: vi.fn(),
+    getGcJob: vi.fn(),
     listTasks: vi.fn(),
     getTask: vi.fn(),
     verifyPublication: vi.fn(),
@@ -1039,6 +1152,16 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       result: { manifests: [summary(M1)] },
     },
     {
+      tool_name: 'registry.get_artifact_manifest',
+      connector_key: 'getArtifactManifest' as const,
+      raw_input: { manifest_id: 'manifest-1' },
+      result: {
+        manifest: summary(M1),
+        blobs: [summary(B1)],
+        included_by_commits: [summary(C0)],
+      },
+    },
+    {
       tool_name: 'registry.list_retention_roots',
       connector_key: 'listRetentionRoots' as const,
       raw_input: {},
@@ -1061,6 +1184,12 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       connector_key: 'listGcJobs' as const,
       raw_input: {},
       result: { gc_jobs: [summary(JOB)] },
+    },
+    {
+      tool_name: 'registry.get_gc_job',
+      connector_key: 'getGcJob' as const,
+      raw_input: { job_id: 'job-1' },
+      result: { gc_job: summary(JOB), retention_roots: [summary(ROOT_1)] },
     },
   ];
 
@@ -1099,12 +1228,16 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       ['registry.list_workspaces', { base_commit_urn: '' }],
       ['registry.get_workspace', {}],
       ['registry.list_artifact_manifests', null],
+      ['registry.get_artifact_manifest', {}],
+      ['registry.get_artifact_manifest', { manifest_id: '' }],
       ['registry.list_retention_roots', []],
       ['registry.analyze_retention_root', {}],
       ['registry.analyze_retention_root', { root_id: 'root-1', valid_at: 'not-a-date' }],
       ['registry.preview_gc_plan', {}],
       ['registry.preview_gc_plan', { root_id: 'root-1', transaction_as_of: 5 }],
       ['registry.list_gc_jobs', null],
+      ['registry.get_gc_job', {}],
+      ['registry.get_gc_job', { job_id: '' }],
     ] as const) {
       const { useCase, policy, connector, audit } = makeExecuteUseCase();
       await expect(

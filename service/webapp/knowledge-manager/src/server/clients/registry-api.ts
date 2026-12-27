@@ -953,6 +953,17 @@ export type TimeAwareWorkspaceDetails = {
   base_commit_parents: TimeAwareSummary[];
 };
 
+export type TimeAwareArtifactManifestDetails = {
+  manifest: TimeAwareSummary;
+  blobs: TimeAwareSummary[];
+  included_by_commits: TimeAwareSummary[];
+};
+
+export type TimeAwareGcJobDetails = {
+  gc_job: TimeAwareSummary;
+  retention_roots: TimeAwareSummary[];
+};
+
 export type TimeAwareGcPlanReason = {
   code: string;
   detail: string;
@@ -1606,6 +1617,7 @@ export interface RegistryApiClient {
     opts?: { validAt?: string; transactionAsOf?: string },
   ): Promise<TimeAwareWorkspaceDetails>;
   listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }>;
+  getArtifactManifest(manifestId: string): Promise<TimeAwareArtifactManifestDetails>;
   listRetentionRoots(): Promise<{ retention_roots: TimeAwareSummary[] }>;
   analyzeRetentionRoot(
     rootId: string,
@@ -1616,6 +1628,7 @@ export interface RegistryApiClient {
     opts?: { validAt?: string; transactionAsOf?: string },
   ): Promise<TimeAwareGcPlanPreview>;
   listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }>;
+  getGcJob(jobId: string): Promise<TimeAwareGcJobDetails>;
   getArtifactRetention(sha256: string): Promise<RegistryArtifactRetention>;
   fetchArtifactBytes(sha256: string): Promise<ArtifactBytesFetch>;
   listSkillAttestations(
@@ -2139,6 +2152,10 @@ export class HttpRegistryApiClient implements RegistryApiClient {
     return await this.fetchJson('/v1/time-aware/manifests');
   }
 
+  async getArtifactManifest(manifestId: string): Promise<TimeAwareArtifactManifestDetails> {
+    return await this.fetchJson(`/v1/time-aware/manifests/${encodeURIComponent(manifestId)}`);
+  }
+
   async listRetentionRoots(): Promise<{ retention_roots: TimeAwareSummary[] }> {
     return await this.fetchJson('/v1/time-aware/retention-roots');
   }
@@ -2167,6 +2184,10 @@ export class HttpRegistryApiClient implements RegistryApiClient {
 
   async listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }> {
     return await this.fetchJson('/v1/time-aware/gc-jobs');
+  }
+
+  async getGcJob(jobId: string): Promise<TimeAwareGcJobDetails> {
+    return await this.fetchJson(`/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}`);
   }
 
   async getArtifactRetention(sha256: string): Promise<RegistryArtifactRetention> {

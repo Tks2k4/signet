@@ -225,10 +225,12 @@ graph/subgraph are all implemented and documented in the reference.
 - `GET /v1/time-aware/workspaces`
 - `GET /v1/time-aware/workspaces/:workspaceId`
 - `GET /v1/time-aware/manifests`
+- `GET /v1/time-aware/manifests/:manifestId`
 - `GET /v1/time-aware/retention-roots`
 - `GET /v1/time-aware/retention-roots/:rootId/analysis`
 - `GET /v1/time-aware/retention-roots/:rootId/gc-plan`
 - `GET /v1/time-aware/gc-jobs`
+- `GET /v1/time-aware/gc-jobs/:jobId`
 - `POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft`
 
 ### Current write trust boundary
@@ -380,11 +382,11 @@ Current scope:
 - get tag details and filter tags by target commit and optional pointer temporal metadata
 - list workspaces
 - get workspace details and filter workspaces by base commit and optional pointer temporal metadata
-- list artifact manifests
+- list artifact manifests and get manifest details (contained blobs and including commits)
 - list retention roots
 - analyze a retention root across direct and inherited commit retention plus commit-linked manifests/blobs
 - preview a read-only GC plan from a retention root
-- list GC jobs
+- list GC jobs and get GC job details (linked retention roots and plan-only execution state)
 - create a draft workspace from a ref
 
 Temporal query operators now supported on commit- and pointer-backed time-aware reads:

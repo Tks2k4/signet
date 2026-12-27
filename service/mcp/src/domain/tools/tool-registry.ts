@@ -71,6 +71,10 @@ import {
   RegistryListArtifactManifestsOutputSchema,
 } from '../../contracts/tools/registry-list-artifact-manifests.js';
 import {
+  RegistryGetArtifactManifestInputSchema,
+  RegistryGetArtifactManifestOutputSchema,
+} from '../../contracts/tools/registry-get-artifact-manifest.js';
+import {
   RegistryListRetentionRootsInputSchema,
   RegistryListRetentionRootsOutputSchema,
 } from '../../contracts/tools/registry-list-retention-roots.js';
@@ -86,6 +90,10 @@ import {
   RegistryListGcJobsInputSchema,
   RegistryListGcJobsOutputSchema,
 } from '../../contracts/tools/registry-list-gc-jobs.js';
+import {
+  RegistryGetGcJobInputSchema,
+  RegistryGetGcJobOutputSchema,
+} from '../../contracts/tools/registry-get-gc-job.js';
 import {
   RegistryVerifyPublicationInputSchema,
   RegistryVerifyPublicationOutputSchema,
@@ -551,6 +559,15 @@ export class ToolRegistry {
         outputSchema: RegistryListArtifactManifestsOutputSchema,
       },
       {
+        name: ToolName.RegistryGetArtifactManifest,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware artifact manifest detail for manifest_id: manifest summary, contained blobs (sorted by URN), and commits including the manifest (sorted by URN). Missing manifests return ARTIFACT_MANIFEST_NOT_FOUND; no writes.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryGetArtifactManifestInputSchema,
+        outputSchema: RegistryGetArtifactManifestOutputSchema,
+      },
+      {
         name: ToolName.RegistryListRetentionRoots,
         version: '1.0.0',
         description: 'Read-only list of time-aware retention root summaries. No writes.',
@@ -584,6 +601,15 @@ export class ToolRegistry {
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListGcJobsInputSchema,
         outputSchema: RegistryListGcJobsOutputSchema,
+      },
+      {
+        name: ToolName.RegistryGetGcJob,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware GC job detail for job_id: durable GC job summary (status, grace period, plan-only execution evidence) plus linked retention-root summaries. Missing jobs return GC_JOB_NOT_FOUND; no writes, job creation, or execution.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryGetGcJobInputSchema,
+        outputSchema: RegistryGetGcJobOutputSchema,
       },
       {
         name: ToolName.RegistryListTasks,

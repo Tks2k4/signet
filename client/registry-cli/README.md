@@ -307,12 +307,15 @@ Its first job is local-first bootstrap:
   `/refs/{refName}`, `/tags`, `/tags/{tagName}`, `/workspaces`,
   `/workspaces/{workspaceId}`; optional `--valid-at`/`--transaction-as-of`
   filters and commit/base-commit filters)
-- `registry-operator time-aware manifests|retention-roots|gc-jobs list` and
-  `registry-operator time-aware retention-roots analysis|gc-plan --root-id <id>`
-  — read-only manifest/retention-root/GC-job lists, retention reachability
-  analysis, and GC plan preview (`GET /v1/time-aware/manifests`,
+- `registry-operator time-aware manifests|retention-roots|gc-jobs list`,
+  `manifests get --manifest-id <id>`, `gc-jobs get --job-id <id>`, and
+  `retention-roots analysis|gc-plan --root-id <id>`
+  — read-only manifest/retention-root/GC-job lists and manifest/GC job details,
+  retention reachability analysis, and GC plan preview
+  (`GET /v1/time-aware/manifests`, `/manifests/{manifestId}`,
   `/retention-roots`, `/retention-roots/{rootId}/analysis`,
-  `/retention-roots/{rootId}/gc-plan`, `/gc-jobs`; no job execution or writes)
+  `/retention-roots/{rootId}/gc-plan`, `/gc-jobs`, `/gc-jobs/{jobId}`; no job
+  execution or writes)
 - `registry-operator graph subgraph --root-urn <urn> [--depth 1..5]`
   — read-only bounded graph subgraph rooted at a URN
   (`GET /v1/graph/subgraph`; operator-only webhook/usage-feedback entities
@@ -483,12 +486,13 @@ to both list and detail reads (pointer lists/details honor first-class pointer
 metadata + target/base commit visibility);
 `refs list`/`tags list` accept `--commit-urn`, and `workspaces list` accepts
 `--base-commit-urn`. Detail/analysis commands require their exact identifier
-(`--commit-id`, `--ref-name`, `--tag-name`, `--workspace-id`, `--root-id`);
-identifiers/URNs are capped at 500 characters and temporal values at 100
-characters locally.
+(`--commit-id`, `--ref-name`, `--tag-name`, `--workspace-id`, `--root-id`,
+`--manifest-id`, `--job-id`); identifiers/URNs are capped at 500 characters and
+temporal values at 100 characters locally.
 Missing entities surface the API's `COMMIT_NOT_FOUND`/`REF_NOT_FOUND`/
-`TAG_NOT_FOUND`/`WORKSPACE_NOT_FOUND`/`RETENTION_ROOT_NOT_FOUND` errors. No
-creation, job execution, or draft-workspace writes are exposed.
+`TAG_NOT_FOUND`/`WORKSPACE_NOT_FOUND`/`RETENTION_ROOT_NOT_FOUND`/
+`ARTIFACT_MANIFEST_NOT_FOUND`/`GC_JOB_NOT_FOUND` errors. No creation, job
+execution, or draft-workspace writes are exposed.
 
 ```bash
 registry-operator time-aware commits list --valid-at 2026-03-03T00:00:00Z
@@ -505,6 +509,8 @@ registry-operator time-aware workspaces get --workspace-id team-alpha --valid-at
 
 registry-operator time-aware manifests list
 
+registry-operator time-aware manifests get --manifest-id manifest-1
+
 registry-operator time-aware retention-roots list
 
 registry-operator time-aware retention-roots analysis --root-id root-1
@@ -512,6 +518,8 @@ registry-operator time-aware retention-roots analysis --root-id root-1
 registry-operator time-aware retention-roots gc-plan --root-id root-1
 
 registry-operator time-aware gc-jobs list
+
+registry-operator time-aware gc-jobs get --job-id job-1
 ```
 
 ### Trusted public-key records

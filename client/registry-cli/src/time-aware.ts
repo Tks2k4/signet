@@ -11,10 +11,12 @@ export type TimeAwareAction =
   | 'workspaces-list'
   | 'workspaces-get'
   | 'manifests-list'
+  | 'manifests-get'
   | 'retention-roots-list'
   | 'retention-roots-analysis'
   | 'retention-roots-gc-plan'
-  | 'gc-jobs-list';
+  | 'gc-jobs-list'
+  | 'gc-jobs-get';
 
 export type TimeAwareCliArgs = Record<string, string | boolean | string[] | undefined>;
 
@@ -28,9 +30,9 @@ const RESOURCE_ACTIONS: Record<string, readonly string[]> = {
   refs: ['list', 'get'],
   tags: ['list', 'get'],
   workspaces: ['list', 'get'],
-  manifests: ['list'],
+  manifests: ['list', 'get'],
   'retention-roots': ['list', 'analysis', 'gc-plan'],
-  'gc-jobs': ['list'],
+  'gc-jobs': ['list', 'get'],
 };
 
 export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
@@ -51,12 +53,14 @@ export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
   'workspaces-get':
     'registry-operator time-aware workspaces get --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'manifests-list': 'registry-operator time-aware manifests list',
+  'manifests-get': 'registry-operator time-aware manifests get --manifest-id <id>',
   'retention-roots-list': 'registry-operator time-aware retention-roots list',
   'retention-roots-analysis':
     'registry-operator time-aware retention-roots analysis --root-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'retention-roots-gc-plan':
     'registry-operator time-aware retention-roots gc-plan --root-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'gc-jobs-list': 'registry-operator time-aware gc-jobs list',
+  'gc-jobs-get': 'registry-operator time-aware gc-jobs get --job-id <id>',
 };
 
 export function resolveTimeAwareAction(
@@ -193,6 +197,11 @@ export async function runTimeAwareCommand(
     case 'manifests-list':
       result = await api.listArtifactManifests();
       break;
+    case 'manifests-get': {
+      const manifestId = requireStringArg(args, 'manifest-id', usage);
+      result = await api.getArtifactManifest(manifestId);
+      break;
+    }
     case 'retention-roots-list':
       result = await api.listRetentionRoots();
       break;
@@ -209,6 +218,11 @@ export async function runTimeAwareCommand(
     case 'gc-jobs-list':
       result = await api.listGcJobs();
       break;
+    case 'gc-jobs-get': {
+      const jobId = requireStringArg(args, 'job-id', usage);
+      result = await api.getGcJob(jobId);
+      break;
+    }
   }
 
   const log = options.log ?? console.log;

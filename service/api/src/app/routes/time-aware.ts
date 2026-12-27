@@ -7,7 +7,9 @@ import type { AuditPublisher } from '../../application/ports/audit-publisher.js'
 import type { TimeAwareRegistryUseCase } from '../../application/usecases/time-aware-registry.js';
 import { ApiError } from '../../domain/errors/api-error.js';
 import {
+  artifactManifestUrn,
   commitUrn,
+  gcJobUrn,
   refUrn,
   retentionRootUrn,
   tagUrn,
@@ -15,9 +17,11 @@ import {
 } from '../../../../registry/domain/signet/db/graph/freeform/registry/urn.js';
 import { TimeAwareRegistryError } from '../../../../registry/application/time-aware/errors/time-aware-registry-error.js';
 import {
+  TimeAwareArtifactManifestDetailsSchema,
   TimeAwareBaseCommitFilterSchema,
   TimeAwareCommitDetailsSchema,
   TimeAwareCommitFilterSchema,
+  TimeAwareGcJobDetailsSchema,
   TimeAwareGcPlanPreviewSchema,
   TimeAwareRefDetailsSchema,
   TimeAwareRetentionRootAnalysisSchema,
@@ -143,6 +147,17 @@ const listManifestsRoute = createRoute({
   },
 });
 
+const getManifestRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/manifests/{manifestId}',
+  request: { params: z.object({ manifestId: z.string() }) },
+  responses: {
+    200: { content: { 'application/json': { schema: TimeAwareArtifactManifestDetailsSchema } }, description: 'Get artifact manifest details' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid manifest id' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Artifact manifest not found' },
+  },
+});
+
 const listRetentionRootsRoute = createRoute({
   method: 'get',
   path: '/v1/time-aware/retention-roots',
@@ -184,6 +199,17 @@ const listGcJobsRoute = createRoute({
   path: '/v1/time-aware/gc-jobs',
   responses: {
     200: { content: { 'application/json': { schema: z.any() } }, description: 'List GC jobs' },
+  },
+});
+
+const getGcJobRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/gc-jobs/{jobId}',
+  request: { params: z.object({ jobId: z.string() }) },
+  responses: {
+    200: { content: { 'application/json': { schema: TimeAwareGcJobDetailsSchema } }, description: 'Get GC job details' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job id' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
   },
 });
 
@@ -375,6 +401,22 @@ export function registerTimeAwareRoutes(
   });
 
   app.openapi(listManifestsRoute, async (c) => c.json(await deps.timeAware.listArtifactManifests(), 200));
+  app.openapi(getManifestRoute, async (c) => {
+    const manifestId = c.req.param('manifestId');
+    if (!manifestId) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid manifest id.' } }, 400);
+    }
+    const got = await deps.timeAware.getArtifactManifestDetails({
+      manifest_urn: artifactManifestUrn(manifestId),
+    });
+    if (!got) {
+      return c.json(
+        { error: { code: 'ARTIFACT_MANIFEST_NOT_FOUND', message: 'Artifact manifest not found.' } },
+        404,
+      );
+    }
+    return c.json(got, 200);
+  });
   app.openapi(listRetentionRootsRoute, async (c) => c.json(await deps.timeAware.listRetentionRoots(), 200));
   app.openapi(analyzeRetentionRootRoute, async (c) => {
     const rootId = c.req.param('rootId');
@@ -413,6 +455,17 @@ export function registerTimeAwareRoutes(
     return c.json(got, 200);
   });
   app.openapi(listGcJobsRoute, async (c) => c.json(await deps.timeAware.listGcJobs(), 200));
+  app.openapi(getGcJobRoute, async (c) => {
+    const jobId = c.req.param('jobId');
+    if (!jobId) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid GC job id.' } }, 400);
+    }
+    const got = await deps.timeAware.getGcJobDetails({ gc_job_urn: gcJobUrn(jobId) });
+    if (!got) {
+      return c.json({ error: { code: 'GC_JOB_NOT_FOUND', message: 'GC job not found.' } }, 404);
+    }
+    return c.json(got, 200);
+  });
 
   app.openapi(createGcJobRoute, async (c) => {
     const raw = await parseJsonBody(c);

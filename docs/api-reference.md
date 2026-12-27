@@ -1891,10 +1891,12 @@ it never changes claim metadata, trust, certification, or read gates.
 | GET | `/v1/time-aware/workspaces` | List workspaces |
 | GET | `/v1/time-aware/workspaces/{workspaceId}` | Get workspace |
 | GET | `/v1/time-aware/manifests` | List artifact manifests |
+| GET | `/v1/time-aware/manifests/{manifestId}` | Get artifact manifest details (manifest, blobs, including commits) |
 | GET | `/v1/time-aware/retention-roots` | List retention roots |
 | GET | `/v1/time-aware/retention-roots/{rootId}/analysis` | Retention analysis |
 | GET | `/v1/time-aware/retention-roots/{rootId}/gc-plan` | GC plan preview |
 | GET | `/v1/time-aware/gc-jobs` | List GC jobs |
+| GET | `/v1/time-aware/gc-jobs/{jobId}` | Get GC job details (job, linked retention roots) |
 | POST | `/v1/time-aware/gc-jobs` | Create GC job |
 | POST | `/v1/time-aware/gc-jobs/{jobId}/execute` | Execute GC job |
 | POST | `/v1/time-aware/refs/{refName}/workspaces/{workspaceId}/draft` | Create draft workspace |
@@ -1914,34 +1916,53 @@ commit parents by the query); commit-detail linked pointers, retention-root
 analyses, and GC plan blockers honor pointer temporal metadata as well.
 Existing objects without temporal fields keep their prior behavior.
 
+Manifest and GC job detail reads are deterministic and read-only:
+`GET /v1/time-aware/manifests/{manifestId}` returns `{ manifest, blobs,
+included_by_commits }` where blobs are resolved from `sg:containsBlob` and
+commits from incoming `sg:includesManifest` edges (both sorted by URN; missing
+manifest returns 404 `ARTIFACT_MANIFEST_NOT_FOUND`), and
+`GET /v1/time-aware/gc-jobs/{jobId}` returns `{ gc_job, retention_roots }` where
+roots are resolved from `sg:analyzesRetentionRoot` (sorted by URN; missing job
+returns 404 `GC_JOB_NOT_FOUND`). GC job properties include durable `planned` /
+`completed` state and `plan_only` execution evidence without executing or
+deleting anything.
+
 The time-aware read GETs listed above (`/commits`, `/refs`, `/tags`,
-`/workspaces`, `/manifests`, `/retention-roots`, `/retention-roots/{rootId}/analysis`,
-`/retention-roots/{rootId}/gc-plan`, and `/gc-jobs`) are exposed read-only
-through MCP `registry.list_commits`, `registry.get_commit`, `registry.list_refs`,
+`/workspaces`, `/manifests`, `/manifests/{manifestId}`, `/retention-roots`,
+`/retention-roots/{rootId}/analysis`, `/retention-roots/{rootId}/gc-plan`,
+`/gc-jobs`, and `/gc-jobs/{jobId}`) are exposed read-only through MCP
+`registry.list_commits`, `registry.get_commit`, `registry.list_refs`,
 `registry.get_ref`, `registry.list_tags`, `registry.get_tag`,
 `registry.list_workspaces`, `registry.get_workspace`,
-`registry.list_artifact_manifests`, `registry.list_retention_roots`,
-`registry.analyze_retention_root`, `registry.preview_gc_plan`, and
-`registry.list_gc_jobs` (list, commit/ref/tag/workspace-detail, analysis, and
+`registry.list_artifact_manifests`, `registry.get_artifact_manifest`,
+`registry.list_retention_roots`, `registry.analyze_retention_root`,
+`registry.preview_gc_plan`, `registry.list_gc_jobs`, and
+`registry.get_gc_job` (list, commit/ref/tag/workspace-detail, analysis, and
 GC-plan preview reads accept optional `valid_at`/`transaction_as_of` ISO-like
 temporal filters; detail reads return 404 outside visibility; missing entities
 return `COMMIT_NOT_FOUND`, `REF_NOT_FOUND`, `TAG_NOT_FOUND`,
-`WORKSPACE_NOT_FOUND`, or `RETENTION_ROOT_NOT_FOUND`; MCP mirrors the API
+`WORKSPACE_NOT_FOUND`, `RETENTION_ROOT_NOT_FOUND`,
+`ARTIFACT_MANIFEST_NOT_FOUND`, or `GC_JOB_NOT_FOUND`; MCP mirrors the API
 `TIME_AWARE_*` graph/CAS configuration and exposes no writes, job execution,
-or draft creation), TS/Python SDK time-aware read methods, anonymous CLI
-`registry-operator time-aware ...` subcommands, and the anonymous read-only
-webapp page `/time-aware` (GET-only commits/refs/tags/workspaces lists and
-exact detail records; temporal filters are forwarded to commit/ref/tag/workspace
-detail reads; local validation for `valid_at`/`transaction_as_of`
-ISO-like ≤100 and `commit_urn`/`base_commit_urn`/`commit_id`/`ref_name`/
-`tag_name`/`workspace_id` ≤500 with 400 and no API call on invalid input;
-fail-soft sections; no create, execute, or draft controls), and the
-anonymous read-only webapp page `/retention` (GET-only manifests, retention
-roots, root reachability analysis/GC plan preview, and GC jobs; optional
-`valid_at`/`transaction_as_of` ISO-like ≤100 and `root_id` ≤500 validated
-locally with 400 and no API call on invalid input; fail-soft sections; no
-create, execute, delete, or draft controls). Creation and execution routes
-(`POST /v1/time-aware/*`) remain API-only.
+or draft creation), TS/Python SDK time-aware read methods (including
+`getArtifactManifest`/`get_artifact_manifest` and `getGcJob`/`get_gc_job`),
+anonymous CLI `registry-operator time-aware ...` subcommands (including
+`manifests get --manifest-id <id>` and `gc-jobs get --job-id <id>`), and the
+anonymous read-only webapp page `/time-aware` (GET-only
+commits/refs/tags/workspaces lists and exact detail records; temporal filters
+are forwarded to commit/ref/tag/workspace detail reads; local validation for
+`valid_at`/`transaction_as_of` ISO-like ≤100 and
+`commit_urn`/`base_commit_urn`/`commit_id`/`ref_name`/`tag_name`/
+`workspace_id` ≤500 with 400 and no API call on invalid input; fail-soft
+sections; no create, execute, or draft controls), and the anonymous read-only
+webapp page `/retention` (GET-only manifests, exact manifest detail, retention
+roots, root reachability analysis/GC plan preview, GC jobs, and exact GC job
+detail; optional `valid_at`/`transaction_as_of` ISO-like ≤100 and
+`root_id`/`manifest_id`/`gc_job_id` ≤500 validated locally with 400 and no API
+call on invalid input; renders manifest blobs/including commits and GC job
+retention roots; fail-soft sections; no create, execute, delete, or draft
+controls). Creation and execution routes (`POST /v1/time-aware/*`) remain
+API-only.
 
 The anonymous read-only graph subgraph endpoint is
 `GET /v1/graph/subgraph?root_urn=<urn>&depth=<1..5>` (default depth 3):

@@ -3,7 +3,9 @@ import type { ExecutionContext } from '../../application/ports/warehouse-connect
 import type { RegistryService } from '../../../../registry/application/ports/registry-service.js';
 import {
   agentVersionUrn,
+  artifactManifestUrn,
   commitUrn,
+  gcJobUrn,
   refUrn,
   retentionRootUrn,
   skillVersionUrn,
@@ -113,6 +115,10 @@ import type {
   RegistryListArtifactManifestsOutput,
 } from '../../contracts/tools/registry-list-artifact-manifests.js';
 import type {
+  RegistryGetArtifactManifestInput,
+  RegistryGetArtifactManifestOutput,
+} from '../../contracts/tools/registry-get-artifact-manifest.js';
+import type {
   RegistryListRetentionRootsInput,
   RegistryListRetentionRootsOutput,
 } from '../../contracts/tools/registry-list-retention-roots.js';
@@ -128,6 +134,10 @@ import type {
   RegistryListGcJobsInput,
   RegistryListGcJobsOutput,
 } from '../../contracts/tools/registry-list-gc-jobs.js';
+import type {
+  RegistryGetGcJobInput,
+  RegistryGetGcJobOutput,
+} from '../../contracts/tools/registry-get-gc-job.js';
 import type {
   RegistrySearchInput,
   RegistrySearchOutput,
@@ -326,7 +336,9 @@ import {
   skillActiveVersionNotFoundError,
 } from './version-error-mapping.js';
 import {
+  artifactManifestNotFoundError,
   commitNotFoundError,
+  gcJobNotFoundError,
   refNotFoundError,
   retentionRootNotFoundError,
   tagNotFoundError,
@@ -659,6 +671,17 @@ export class RegistryServiceConnector implements RegistryConnector {
     return await this.requireTimeAware().listArtifactManifests();
   }
 
+  async getArtifactManifest(
+    input: RegistryGetArtifactManifestInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryGetArtifactManifestOutput> {
+    const got = await this.requireTimeAware().getArtifactManifestDetails({
+      manifest_urn: artifactManifestUrn(input.manifest_id),
+    });
+    if (!got) throw artifactManifestNotFoundError();
+    return got;
+  }
+
   async listRetentionRoots(
     _input: RegistryListRetentionRootsInput,
     _ctx: ExecutionContext,
@@ -695,6 +718,17 @@ export class RegistryServiceConnector implements RegistryConnector {
     _ctx: ExecutionContext,
   ): Promise<RegistryListGcJobsOutput> {
     return await this.requireTimeAware().listGcJobs();
+  }
+
+  async getGcJob(
+    input: RegistryGetGcJobInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryGetGcJobOutput> {
+    const got = await this.requireTimeAware().getGcJobDetails({
+      gc_job_urn: gcJobUrn(input.job_id),
+    });
+    if (!got) throw gcJobNotFoundError();
+    return got;
   }
 
   async listTasks(

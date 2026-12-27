@@ -2714,6 +2714,9 @@ function makeRegistryApiClient(overrides?: Partial<RegistryApiClient>): Registry
       throw new Error(`getWorkspace(${workspaceId}) not stubbed`);
     },
     listArtifactManifests: async () => ({ manifests: [] }),
+    getArtifactManifest: async (manifestId) => {
+      throw new Error(`getArtifactManifest(${manifestId}) not stubbed`);
+    },
     listRetentionRoots: async () => ({ retention_roots: [] }),
     analyzeRetentionRoot: async (rootId) => {
       throw new Error(`analyzeRetentionRoot(${rootId}) not stubbed`);
@@ -2722,6 +2725,9 @@ function makeRegistryApiClient(overrides?: Partial<RegistryApiClient>): Registry
       throw new Error(`previewGcPlan(${rootId}) not stubbed`);
     },
     listGcJobs: async () => ({ gc_jobs: [] }),
+    getGcJob: async (jobId) => {
+      throw new Error(`getGcJob(${jobId}) not stubbed`);
+    },
     getArtifactRetention: async (sha256) => ({
       sha256,
       present: true,

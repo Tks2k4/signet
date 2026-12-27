@@ -158,8 +158,9 @@ For the readiness battery and safe-to-use read surfaces, see
 - Trust-ranked lists/search with recency and bounded aggregate usage signals,
   ontology-aware semantic search, consumer reliability feedback (advisory
   only), governance event feed + SSE stream, time-aware commits/refs/tags/
-  workspaces/manifests/retention-roots/GC-job planning, and per-artifact WORM
-  reporting.
+  workspaces/manifests/retention-roots/GC-job planning (including optimistic
+  mutable ref pointer moves with append-only `POINTER_HISTORY` and versioned
+  ref history reads), and per-artifact WORM reporting.
 - Canonical management API with generated OpenAPI 3.1 spec and Swagger UI
   (`GET /v1/openapi.json`, `GET /v1/docs`).
 - Read-only AI-facing MCP gateway (`service/mcp`) with `registry.*` tools,

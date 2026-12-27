@@ -240,6 +240,13 @@ describe('D1GraphStore (parity via a real SQLite engine)', () => {
         predicate: 'sg:usesSkill',
         properties: { note: 'x' },
       });
+      await store.upsertEdge({
+        from_urn: agentUrn('cursor:a'),
+        to_urn: skillUrn('skill:b'),
+        predicate: 'sg:usesSkill',
+        properties: {},
+      });
+      await store.deleteEdge(agentUrn('cursor:a'), 'sg:usesSkill', skillUrn('skill:a'));
       return {
         node: await store.getNode(skillUrn('skill:a')),
         edgesFrom: await store.listEdgesFrom(agentUrn('cursor:a'), 'sg:usesSkill'),

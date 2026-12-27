@@ -9,6 +9,7 @@ export type EntityType =
   | 'ARTIFACT_MANIFEST'
   | 'COMMIT'
   | 'REF'
+  | 'POINTER_HISTORY'
   | 'TAG'
   | 'WORKSPACE'
   | 'RETENTION_ROOT'
@@ -83,6 +84,7 @@ export interface GraphStore {
   listNodesByType(entity_type: EntityType, opts?: ListOptions): Promise<GraphNode[]>;
 
   upsertEdge(edge: GraphEdge): Promise<void>;
+  deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void>;
   listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]>;
   listEdgesTo(to_urn: string, predicate?: string): Promise<GraphEdge[]>;
 }
@@ -134,6 +136,13 @@ export class InMemoryGraphStore implements GraphStore {
     this.edges.set(key, { ...edge, properties: { ...edge.properties } });
     addIndex(this.edgesByFrom, edge.from_urn, key);
     addIndex(this.edgesByTo, edge.to_urn, key);
+  }
+
+  async deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void> {
+    const key = `${from_urn} ${predicate} ${to_urn}`;
+    if (!this.edges.delete(key)) return;
+    this.edgesByFrom.get(from_urn)?.delete(key);
+    this.edgesByTo.get(to_urn)?.delete(key);
   }
 
   async listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]> {

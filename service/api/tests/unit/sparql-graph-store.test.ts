@@ -128,6 +128,25 @@ describe('SparqlGraphStore', () => {
     expect(where).not.toContain(JSON.stringify(JSON.stringify(winner.properties)));
   });
 
+  it('issues a DELETE WHERE for the exact encoded edge IRI', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(null, { status: 204 }),
+    );
+    const store = new SparqlGraphStore({ query_url: 'http://localhost:3030/registry/sparql' });
+
+    await store.deleteEdge('urn:sg:ref:main', 'sg:pointsToCommit', 'urn:sg:commit:c0');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = String(fetchMock.mock.calls[0]?.[1]?.body ?? '');
+    const encoded = Buffer.from(
+      'urn:sg:ref:main|sg:pointsToCommit|urn:sg:commit:c0',
+      'utf8',
+    ).toString('base64url');
+    expect(body).toContain('DELETE WHERE');
+    expect(body).toContain(`<urn:sg:edge:${encoded}> ?p ?o`);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:3030/registry/update');
+  });
+
   it('rejects a replacement without the exact next revision', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch');
     const store = new SparqlGraphStore({ query_url: 'http://localhost:3030/registry/sparql' });

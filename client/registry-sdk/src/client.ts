@@ -475,6 +475,17 @@ export class RegistryClient {
     );
   }
 
+  async getRefHistory(
+    refName: string,
+    input?: { valid_at?: string; transaction_as_of?: string },
+  ) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/refs/{refName}/history', {
+        params: { path: { refName }, query: input ?? {} },
+      }),
+    );
+  }
+
   async listTags(input?: {
     commit_urn?: string;
     valid_at?: string;

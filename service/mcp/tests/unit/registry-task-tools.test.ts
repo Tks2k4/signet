@@ -137,7 +137,7 @@ describe('task tool registry metadata', () => {
     const getTask = names.indexOf('registry.get_task');
     const verify = names.indexOf('registry.verify_publication');
     expect(graphSubgraph).toBe(provenance + 1);
-    expect(listTasks).toBe(graphSubgraph + 16);
+    expect(listTasks).toBe(graphSubgraph + 17);
     expect(getTask).toBe(listTasks + 1);
     expect(verify).toBe(getTask + 1);
     for (const name of ['registry.list_tasks', 'registry.get_task'] as const) {
@@ -256,6 +256,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     getCommit: vi.fn(),
     listRefs: vi.fn(),
     getRef: vi.fn(),
+    listRefHistory: vi.fn(),
     listTags: vi.fn(),
     getTag: vi.fn(),
     listWorkspaces: vi.fn(),

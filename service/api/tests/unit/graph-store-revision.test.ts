@@ -122,6 +122,42 @@ describe.each(storeFactories)('$name updateNodeIfRevision', ({ create }) => {
     expect(durable).toMatchObject({ properties: { revision: 2 } });
   });
 
+  it('deletes a specific edge without disturbing other edges or nodes', async () => {
+    await store.upsertNode({ urn: 'urn:sg:test:a', entity_type: 'TASK', properties: { k: 'a' } });
+    await store.upsertNode({ urn: 'urn:sg:test:b', entity_type: 'TASK', properties: { k: 'b' } });
+    await store.upsertEdge({
+      from_urn: 'urn:sg:test:a',
+      to_urn: 'urn:sg:test:b',
+      predicate: 'sg:dependsOn',
+      properties: { note: 'drop' },
+    });
+    await store.upsertEdge({
+      from_urn: 'urn:sg:test:a',
+      to_urn: 'urn:sg:test:b',
+      predicate: 'sg:relatedTo',
+      properties: { note: 'keep' },
+    });
+    await store.upsertEdge({
+      from_urn: 'urn:sg:test:a',
+      to_urn: 'urn:sg:test:c',
+      predicate: 'sg:dependsOn',
+      properties: {},
+    });
+
+    await store.deleteEdge('urn:sg:test:a', 'sg:dependsOn', 'urn:sg:test:b');
+    await store.deleteEdge('urn:sg:test:a', 'sg:dependsOn', 'urn:sg:test:b');
+
+    await expect(store.listEdgesFrom('urn:sg:test:a')).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ to_urn: 'urn:sg:test:b', predicate: 'sg:relatedTo' }),
+        expect.objectContaining({ to_urn: 'urn:sg:test:c', predicate: 'sg:dependsOn' }),
+      ]),
+    );
+    expect((await store.listEdgesFrom('urn:sg:test:a')).length).toBe(2);
+    await expect(store.listEdgesTo('urn:sg:test:b', 'sg:dependsOn')).resolves.toEqual([]);
+    await expect(store.getNode('urn:sg:test:a')).resolves.toMatchObject({ properties: { k: 'a' } });
+  });
+
   it('preserves desired state when same-exact revision-2 writers race', async () => {
     await store.upsertNode(revisionedNode(1, 'original'));
     const replacement = revisionedNode(2, 'same');

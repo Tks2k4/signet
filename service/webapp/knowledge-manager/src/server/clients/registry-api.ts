@@ -941,6 +941,12 @@ export type TimeAwareRefDetails = {
   target_commit_parents: TimeAwareSummary[];
 };
 
+export type TimeAwareRefHistory = {
+  ref: TimeAwareSummary;
+  pointer_version: number;
+  history: TimeAwareSummary[];
+};
+
 export type TimeAwareTagDetails = {
   tag: TimeAwareSummary;
   target_commit: TimeAwareSummary | null;
@@ -1598,6 +1604,10 @@ export interface RegistryApiClient {
     refName: string,
     opts?: { validAt?: string; transactionAsOf?: string },
   ): Promise<TimeAwareRefDetails>;
+  getRefHistory(
+    refName: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareRefHistory>;
   listTags(opts?: {
     commitUrn?: string;
     validAt?: string;
@@ -2111,6 +2121,15 @@ export class HttpRegistryApiClient implements RegistryApiClient {
   ): Promise<TimeAwareRefDetails> {
     return await this.fetchJson(
       `/v1/time-aware/refs/${encodeURIComponent(refName)}${timeAwareQuery(opts ?? {})}`,
+    );
+  }
+
+  async getRefHistory(
+    refName: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareRefHistory> {
+    return await this.fetchJson(
+      `/v1/time-aware/refs/${encodeURIComponent(refName)}/history${timeAwareQuery(opts ?? {})}`,
     );
   }
 

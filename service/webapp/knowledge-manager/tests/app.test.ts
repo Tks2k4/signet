@@ -2705,6 +2705,9 @@ function makeRegistryApiClient(overrides?: Partial<RegistryApiClient>): Registry
     getRef: async (refName) => {
       throw new Error(`getRef(${refName}) not stubbed`);
     },
+    getRefHistory: async (refName) => {
+      throw new Error(`getRefHistory(${refName}) not stubbed`);
+    },
     listTags: async () => ({ tags: [] }),
     getTag: async (tagName) => {
       throw new Error(`getTag(${tagName}) not stubbed`);

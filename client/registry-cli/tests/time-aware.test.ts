@@ -119,6 +119,11 @@ describe('time-aware CLI parsing', () => {
       action: 'refs-get',
       args: { 'ref-name': 'main' },
     });
+    expect(parseArgs(['time-aware', 'refs', 'history', '--ref-name', 'main'])).toEqual({
+      group: 'time-aware',
+      action: 'refs-history',
+      args: { 'ref-name': 'main' },
+    });
     expect(parseArgs(['time-aware', 'tags', 'list'])).toEqual({
       group: 'time-aware',
       action: 'tags-list',
@@ -224,6 +229,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
     await client.getCommit('c/1', { validAt: '2026-03-03T00:00:00Z' });
     await client.listRefs({ commitUrn: 'urn:sg:commit:c1' });
     await client.getRef('main', { validAt: '2026-03-03T00:00:00Z' });
+    await client.getRefHistory('main', { transactionAsOf: '2026-03-10T00:00:00Z' });
     await client.listTags({ transactionAsOf: '2026-03-10T00:00:00Z' });
     await client.getTag('release-1', { transactionAsOf: '2026-03-10T00:00:00Z' });
     await client.listWorkspaces({ baseCommitUrn: 'urn:sg:commit:c1' });
@@ -242,6 +248,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       'https://api.example.test/v1/time-aware/commits/c%2F1?valid_at=2026-03-03T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/refs?commit_urn=urn%3Asg%3Acommit%3Ac1',
       'https://api.example.test/v1/time-aware/refs/main?valid_at=2026-03-03T00%3A00%3A00Z',
+      'https://api.example.test/v1/time-aware/refs/main/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/tags?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/tags/release-1?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/workspaces?base_commit_urn=urn%3Asg%3Acommit%3Ac1',
@@ -334,6 +341,12 @@ describe('runTimeAwareCommand', () => {
       args: { 'ref-name': 'main', 'valid-at': '2026-03-03T00:00:00Z' },
       url: 'https://api.example.test/v1/time-aware/refs/main?valid_at=2026-03-03T00%3A00%3A00Z',
       payload: { ref: { urn: 'urn:sg:ref:main', properties: {} } },
+    },
+    {
+      action: 'refs-history',
+      args: { 'ref-name': 'main', 'transaction-as-of': '2026-03-10T00:00:00Z' },
+      url: 'https://api.example.test/v1/time-aware/refs/main/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
+      payload: { ref: { urn: 'urn:sg:ref:main', properties: {} }, pointer_version: 2, history: [] },
     },
     {
       action: 'tags-list',
@@ -514,6 +527,12 @@ describe('runTimeAwareCommand', () => {
       message: /--valid-at must be an ISO-like datetime/,
     },
     {
+      action: 'refs-history',
+      name: 'missing ref name for history',
+      args: {},
+      message: /missing required --ref-name/,
+    },
+    {
       action: 'tags-list',
       name: 'overlong commit urn',
       args: { 'commit-urn': 'x'.repeat(501) },
@@ -603,7 +622,7 @@ describe('runTimeAwareCommand', () => {
   }
 
   it('exports usage strings for every action', () => {
-    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(15);
+    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(16);
     expect(TIME_AWARE_USAGE['commits-list']).toBe(
       'registry-operator time-aware commits list [--valid-at <iso>] [--transaction-as-of <iso>]',
     );
@@ -612,6 +631,9 @@ describe('runTimeAwareCommand', () => {
     );
     expect(TIME_AWARE_USAGE['refs-get']).toBe(
       'registry-operator time-aware refs get --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',
+    );
+    expect(TIME_AWARE_USAGE['refs-history']).toBe(
+      'registry-operator time-aware refs history --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',
     );
     expect(TIME_AWARE_USAGE['retention-roots-gc-plan']).toBe(
       'registry-operator time-aware retention-roots gc-plan --root-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',

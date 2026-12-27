@@ -64,6 +64,10 @@ import type {
   RegistryGetRefOutput,
 } from '../../contracts/tools/registry-get-ref.js';
 import type {
+  RegistryListRefHistoryInput,
+  RegistryListRefHistoryOutput,
+} from '../../contracts/tools/registry-list-ref-history.js';
+import type {
   RegistryListTagsInput,
   RegistryListTagsOutput,
 } from '../../contracts/tools/registry-list-tags.js';
@@ -344,6 +348,10 @@ export interface RegistryConnector {
   getCommit(input: RegistryGetCommitInput, ctx: ExecutionContext): Promise<RegistryGetCommitOutput>;
   listRefs(input: RegistryListRefsInput, ctx: ExecutionContext): Promise<RegistryListRefsOutput>;
   getRef(input: RegistryGetRefInput, ctx: ExecutionContext): Promise<RegistryGetRefOutput>;
+  listRefHistory(
+    input: RegistryListRefHistoryInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryListRefHistoryOutput>;
   listTags(input: RegistryListTagsInput, ctx: ExecutionContext): Promise<RegistryListTagsOutput>;
   getTag(input: RegistryGetTagInput, ctx: ExecutionContext): Promise<RegistryGetTagOutput>;
   listWorkspaces(

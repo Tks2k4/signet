@@ -51,6 +51,7 @@ describe('Tool API routes', () => {
       'registry.get_commit',
       'registry.list_refs',
       'registry.get_ref',
+      'registry.list_ref_history',
       'registry.list_tags',
       'registry.get_tag',
       'registry.list_workspaces',

@@ -61,6 +61,7 @@ import type {
   TimeAwareGcPlanPreview,
   TimeAwareGcPlanReason,
   TimeAwareRefDetails,
+  TimeAwareRefHistory,
   TimeAwareRetentionRootAnalysis,
   TimeAwareSummary,
   TimeAwareTagDetails,
@@ -4770,6 +4771,7 @@ export function renderTimeAware(input: {
   workspaces?: TimeAwareSummary[];
   selectedCommit?: TimeAwareCommitDetails;
   selectedRef?: TimeAwareRefDetails;
+  selectedRefHistory?: TimeAwareRefHistory;
   selectedTag?: TimeAwareTagDetails;
   selectedWorkspace?: TimeAwareWorkspaceDetails;
   error?: string;
@@ -4865,6 +4867,26 @@ export function renderTimeAware(input: {
         clearHref: buildTimeAwareHref(values, { refName: '' }),
       })
     : '';
+  const selectedRefHistorySection = input.selectedRefHistory
+    ? `<section class="panel" id="time-aware-ref-history-panel">
+        <h2>Ref pointer history <code>${escapeHtml(
+          timeAwareEntityId(input.selectedRefHistory.ref, 'ref_name', 'urn:sg:ref:') ||
+            input.selectedRef?.ref.urn ||
+            input.selectedRefHistory.ref.urn,
+        )}</code></h2>
+        <p class="muted">Current pointer version ${escapeHtml(
+          String(input.selectedRefHistory.pointer_version),
+        )}; ${escapeHtml(String(input.selectedRefHistory.history.length))} recorded snapshot${
+          input.selectedRefHistory.history.length === 1 ? '' : 's'
+        } (version ascending). Optional temporal filters apply to history snapshot metadata and target commit visibility.</p>
+        ${renderTimeAwareSummaryTable(
+          'Pointer history',
+          input.selectedRefHistory.history,
+          'time-aware-ref-history',
+          'No pointer history recorded.',
+        )}
+      </section>`
+    : '';
   const selectedTagSection = input.selectedTag
     ? renderTimeAwarePointerDetail({
         kindLabel: 'tag',
@@ -4916,6 +4938,7 @@ export function renderTimeAware(input: {
       ${selectedCommitSection}
       ${refSection}
       ${selectedRefSection}
+      ${selectedRefHistorySection}
       ${tagSection}
       ${selectedTagSection}
       ${workspaceSection}

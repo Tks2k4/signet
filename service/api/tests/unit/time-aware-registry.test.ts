@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { buildTimeAwareCore } from '../../../../service/registry/application/time-aware/build-time-aware-core.js';
 import { FsCasArtifactStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import { InMemoryGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/graph-store.js';
+import { refUrn } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/urn.js';
 
 describe('time-aware registry core', () => {
   it('creates commit lineage and resolves navigation details', async () => {
@@ -523,6 +524,215 @@ describe('time-aware registry core', () => {
           commit_urn: c1.value.urn,
           author: 'pablo',
           valid_from: '2026-03-01T00:00:00Z'.padEnd(101, ' '),
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('moves ref pointers with optimistic versions and append-only history', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-ref-history-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({
+        commit_id: 'c0',
+        author: 'alice',
+        message: 'base',
+      });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+      });
+      const c2 = await core.createCommit({
+        commit_id: 'c2',
+        author: 'alice',
+        message: 'later',
+        parent_commit_urns: [c1.value.urn],
+      });
+
+      const created = await core.createRef({
+        ref_name: 'main',
+        commit_urn: c0.value.urn,
+        author: 'alice',
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+      });
+      expect(created.created).toBe(true);
+      expect(created.value.properties).toMatchObject({ pointer_version: 1 });
+      await expect(core.getRefHistory({ ref_urn: created.value.urn })).resolves.toMatchObject({
+        pointer_version: 1,
+        history: [
+          {
+            properties: {
+              pointer_kind: 'REF',
+              pointer_name: 'main',
+              pointer_version: 1,
+              operation: 'create',
+              previous_target_urn: null,
+              target_commit_urn: c0.value.urn,
+            },
+          },
+        ],
+      });
+
+      const moved = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      expect(moved.moved).toBe(true);
+      expect(moved.pointer_version).toBe(2);
+      expect(moved.history_entry.properties).toMatchObject({
+        pointer_version: 2,
+        operation: 'move',
+        previous_target_urn: c0.value.urn,
+        target_commit_urn: c1.value.urn,
+        author: 'bob',
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      expect(moved.value.properties).toMatchObject({
+        pointer_version: 2,
+        author: 'bob',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      await expect(core.getRefDetails({ ref_urn: created.value.urn })).resolves.toMatchObject({
+        target_commit: { urn: c1.value.urn },
+      });
+      await expect(core.listRefs({ commit_urn: c0.value.urn })).resolves.toEqual({ refs: [] });
+      await expect(core.listRefs({ commit_urn: c1.value.urn })).resolves.toMatchObject({
+        refs: [{ urn: created.value.urn }],
+      });
+
+      const history = await core.getRefHistory({ ref_urn: created.value.urn });
+      expect(history?.history.map((entry) => entry.properties['pointer_version'])).toEqual([1, 2]);
+      expect(history?.history.map((entry) => entry.properties['target_commit_urn'])).toEqual([
+        c0.value.urn,
+        c1.value.urn,
+      ]);
+      await expect(
+        core.getRefHistory({
+          ref_urn: created.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [{ properties: { pointer_version: 1, target_commit_urn: c0.value.urn } }],
+      });
+
+      const replay = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      expect(replay.moved).toBe(false);
+      expect(replay.pointer_version).toBe(2);
+      expect(replay.history_entry.urn).toBe(moved.history_entry.urn);
+
+      await expect(
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: c2.value.urn,
+          author: 'carol',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_MOVE_CONFLICT' });
+
+      const movedAgain = await core.moveRef({
+        ref_name: 'main',
+        commit_urn: c2.value.urn,
+        author: 'carol',
+        expected_version: 2,
+        transaction_time: '2026-03-08T00:00:00Z',
+        valid_from: '2026-03-08T00:00:00Z',
+      });
+      expect(movedAgain.moved).toBe(true);
+      expect(movedAgain.pointer_version).toBe(3);
+      await expect(core.getRefHistory({ ref_urn: created.value.urn })).resolves.toMatchObject({
+        pointer_version: 3,
+        history: [
+          { properties: { pointer_version: 1 } },
+          { properties: { pointer_version: 2, target_commit_urn: c1.value.urn } },
+          { properties: { pointer_version: 3, target_commit_urn: c2.value.urn } },
+        ],
+      });
+
+      // Legacy ref nodes predating pointer_version/history are treated as v1;
+      // the first move records a baseline v1 snapshot plus the v2 move.
+      const legacyUrn = refUrn('legacy');
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'REF',
+        properties: { ref_name: 'legacy', author: 'alice', updated_at: '2026-02-01T00:00:00Z' },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:pointsToCommit',
+        properties: {},
+      });
+      await expect(core.getRefHistory({ ref_urn: legacyUrn })).resolves.toMatchObject({
+        pointer_version: 1,
+        history: [],
+      });
+      const legacyMove = await core.moveRef({
+        ref_name: 'legacy',
+        commit_urn: c1.value.urn,
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(legacyMove.moved).toBe(true);
+      expect(legacyMove.pointer_version).toBe(2);
+      await expect(core.getRefHistory({ ref_urn: legacyUrn })).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [
+          {
+            properties: {
+              pointer_version: 1,
+              operation: 'baseline',
+              target_commit_urn: c0.value.urn,
+              recorded_at: '2026-02-01T00:00:00Z',
+            },
+          },
+          { properties: { pointer_version: 2, operation: 'move', target_commit_urn: c1.value.urn } },
+        ],
+      });
+
+      await expect(
+        core.moveRef({
+          ref_name: 'missing',
+          commit_urn: c1.value.urn,
+          author: 'bob',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_NOT_FOUND' });
+      await expect(
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: 'urn:sg:commit:missing',
+          author: 'bob',
+          expected_version: 3,
+        }),
+      ).rejects.toMatchObject({ code: 'REF_TARGET_COMMIT_NOT_FOUND' });
+      await expect(
+        core.moveRef({
+          ref_name: 'main',
+          commit_urn: c0.value.urn,
+          author: 'bob',
+          expected_version: 3,
+          valid_from: 'not-a-date',
         }),
       ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
     } finally {

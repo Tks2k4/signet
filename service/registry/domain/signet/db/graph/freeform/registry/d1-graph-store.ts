@@ -119,6 +119,15 @@ export class D1GraphStore implements GraphStore {
     );
   }
 
+  async deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void> {
+    await this.ensureSchema();
+    await this.client.execute(
+      `DELETE FROM graph_edges
+       WHERE from_urn = ? AND predicate = ? AND to_urn = ?`,
+      [from_urn, predicate, to_urn],
+    );
+  }
+
   async listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]> {
     await this.ensureSchema();
     const rows = predicate

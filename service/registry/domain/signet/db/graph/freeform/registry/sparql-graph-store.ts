@@ -169,6 +169,15 @@ INSERT DATA {
     await this.executeUpdate(query);
   }
 
+  async deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void> {
+    const edgeIri = edgeIriFor({ from_urn, predicate, to_urn, properties: {} });
+    await this.executeUpdate(`
+DELETE WHERE {
+  ${iri(edgeIri)} ?p ?o .
+}
+`);
+  }
+
   async listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]> {
     const predicateFilter = predicate ? `FILTER (?predicate = ${literal(predicate)})` : '';
     const query = `

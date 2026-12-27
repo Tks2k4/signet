@@ -1392,6 +1392,7 @@ describe('RegistryClient', () => {
     await client.getCommit('c/1', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listRefs({ commit_urn: 'urn:sg:commit:c1' });
     await client.getRef('main', { valid_at: '2026-03-03T00:00:00Z' });
+    await client.getRefHistory('main', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listTags({ valid_at: '2026-03-03T00:00:00Z' });
     await client.getTag('release-1', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listWorkspaces({ base_commit_urn: 'urn:sg:commit:c1' });
@@ -1410,6 +1411,7 @@ describe('RegistryClient', () => {
       '/v1/time-aware/commits/c%2F1',
       '/v1/time-aware/refs',
       '/v1/time-aware/refs/main',
+      '/v1/time-aware/refs/main/history',
       '/v1/time-aware/tags',
       '/v1/time-aware/tags/release-1',
       '/v1/time-aware/workspaces',
@@ -1429,11 +1431,12 @@ describe('RegistryClient', () => {
     expect(seen[2]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
     expect(seen[3]?.params.get('commit_urn')).toBe('urn:sg:commit:c1');
     expect(seen[4]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
-    expect(seen[5]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
-    expect(seen[6]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
-    expect(seen[7]?.params.get('base_commit_urn')).toBe('urn:sg:commit:c1');
-    expect(seen[8]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
-    expect(seen[12]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
-    expect(seen[13]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
+    expect(seen[5]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
+    expect(seen[6]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
+    expect(seen[7]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
+    expect(seen[8]?.params.get('base_commit_urn')).toBe('urn:sg:commit:c1');
+    expect(seen[9]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
+    expect(seen[13]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
+    expect(seen[14]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
   });
 });

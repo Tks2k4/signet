@@ -41,6 +41,10 @@ import {
   RegistryGetRefOutputSchema,
 } from '../../src/contracts/tools/registry-get-ref.js';
 import {
+  RegistryListRefHistoryInputSchema,
+  RegistryListRefHistoryOutputSchema,
+} from '../../src/contracts/tools/registry-list-ref-history.js';
+import {
   RegistryListTagsInputSchema,
   RegistryListTagsOutputSchema,
 } from '../../src/contracts/tools/registry-list-tags.js';
@@ -140,6 +144,29 @@ const refDetails = {
   ref: summary(REF_MAIN),
   target_commit: summary(C1),
   target_commit_parents: [summary(C0)],
+};
+
+const refHistory = {
+  ref: summary(REF_MAIN, { ref_name: 'main', pointer_version: 2 }),
+  pointer_version: 2,
+  history: [
+    summary('urn:sg:pointer-history:ref:main:v1', {
+      pointer_kind: 'REF',
+      pointer_name: 'main',
+      pointer_version: 1,
+      operation: 'create',
+      previous_target_urn: null,
+      target_commit_urn: C1,
+    }),
+    summary('urn:sg:pointer-history:ref:main:v2', {
+      pointer_kind: 'REF',
+      pointer_name: 'main',
+      pointer_version: 2,
+      operation: 'move',
+      previous_target_urn: C1,
+      target_commit_urn: C0,
+    }),
+  ],
 };
 
 const tagDetails = {
@@ -374,6 +401,20 @@ describe('time-aware tool schemas', () => {
       { ref_name: 'x'.repeat(501) },
     ]) {
       expect(RegistryGetRefInputSchema.safeParse(payload).success).toBe(false);
+      expect(RegistryListRefHistoryInputSchema.safeParse(payload).success).toBe(false);
+    }
+    for (const payload of [
+      { ref_name: 'main' },
+      { ref_name: 'main', valid_at: '2026-03-03T00:00:00Z' },
+      { ref_name: 'main', transaction_as_of: '2026-03-10T00:00:00Z' },
+    ]) {
+      expect(RegistryListRefHistoryInputSchema.safeParse(payload).success).toBe(true);
+    }
+    for (const payload of [
+      { ref_name: 'main', valid_at: 'not-a-date' },
+      { ref_name: 'main', transaction_as_of: 123 },
+    ]) {
+      expect(RegistryListRefHistoryInputSchema.safeParse(payload).success).toBe(false);
     }
     for (const payload of [{}, { tag_name: '' }, { tag_name: 'x'.repeat(501) }]) {
       expect(RegistryGetTagInputSchema.safeParse(payload).success).toBe(false);
@@ -422,6 +463,7 @@ describe('time-aware tool schemas', () => {
     expect(RegistryGetCommitOutputSchema.safeParse(commitDetails).success).toBe(true);
     expect(RegistryListRefsOutputSchema.safeParse({ refs: [summary(REF_MAIN)] }).success).toBe(true);
     expect(RegistryGetRefOutputSchema.safeParse(refDetails).success).toBe(true);
+    expect(RegistryListRefHistoryOutputSchema.safeParse(refHistory).success).toBe(true);
     expect(RegistryListTagsOutputSchema.safeParse({ tags: [summary(TAG_RELEASE)] }).success).toBe(true);
     expect(RegistryGetTagOutputSchema.safeParse(tagDetails).success).toBe(true);
     expect(
@@ -513,6 +555,8 @@ describe('time-aware tool schemas', () => {
       RegistryListRefsOutputSchema,
       RegistryGetRefInputSchema,
       RegistryGetRefOutputSchema,
+      RegistryListRefHistoryInputSchema,
+      RegistryListRefHistoryOutputSchema,
       RegistryListTagsInputSchema,
       RegistryListTagsOutputSchema,
       RegistryGetTagInputSchema,
@@ -570,7 +614,7 @@ describe('time-aware read core factory', () => {
 });
 
 describe('time-aware tool registry metadata', () => {
-  it('registers fifteen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
+  it('registers sixteen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
     const registry = ToolRegistry.buildDefault();
     const names = registry.list().map((entry) => entry.name);
     const graphSubgraph = names.indexOf('registry.get_graph_subgraph');
@@ -579,6 +623,7 @@ describe('time-aware tool registry metadata', () => {
       'registry.get_commit',
       'registry.list_refs',
       'registry.get_ref',
+      'registry.list_ref_history',
       'registry.list_tags',
       'registry.get_tag',
       'registry.list_workspaces',
@@ -601,9 +646,10 @@ describe('time-aware tool registry metadata', () => {
       expect(description, name).toContain('read-only');
       expect(description, name).toContain('no writes');
     });
-    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 16);
+    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 17);
     expect(registry.get('registry.get_commit')?.description).toContain('COMMIT_NOT_FOUND');
     expect(registry.get('registry.get_ref')?.description).toContain('REF_NOT_FOUND');
+    expect(registry.get('registry.list_ref_history')?.description).toContain('REF_NOT_FOUND');
     expect(registry.get('registry.get_tag')?.description).toContain('TAG_NOT_FOUND');
     expect(registry.get('registry.get_workspace')?.description).toContain(
       'WORKSPACE_NOT_FOUND',
@@ -638,6 +684,7 @@ describe('RegistryServiceConnector time-aware reads', () => {
       getCommitDetails: vi.fn(async () => commitDetails),
       listRefs: vi.fn(async () => ({ refs: [summary(REF_MAIN)] })),
       getRefDetails: vi.fn(async () => refDetails),
+      getRefHistory: vi.fn(async () => refHistory),
       listTags: vi.fn(async () => ({ tags: [summary(TAG_RELEASE)] })),
       getTagDetails: vi.fn(async () => tagDetails),
       listWorkspaces: vi.fn(async () => ({ workspaces: [summary(WORKSPACE)] })),
@@ -690,6 +737,18 @@ describe('RegistryServiceConnector time-aware reads', () => {
     });
     await expect(connector.getRef({ ref_name: 'main' }, ctx)).resolves.toEqual(refDetails);
     expect(timeAware.getRefDetails).toHaveBeenCalledWith({ ref_urn: REF_MAIN });
+    await expect(
+      connector.listRefHistory({ ref_name: 'main' }, ctx),
+    ).resolves.toEqual(refHistory);
+    expect(timeAware.getRefHistory).toHaveBeenCalledWith({ ref_urn: REF_MAIN });
+    await connector.listRefHistory(
+      { ref_name: 'main', transaction_as_of: '2026-03-10T00:00:00Z' },
+      ctx,
+    );
+    expect(timeAware.getRefHistory).toHaveBeenLastCalledWith({
+      ref_urn: REF_MAIN,
+      transaction_as_of: '2026-03-10T00:00:00Z',
+    });
 
     await expect(connector.listTags({}, ctx)).resolves.toEqual({ tags: [summary(TAG_RELEASE)] });
     expect(timeAware.listTags).toHaveBeenLastCalledWith(undefined);
@@ -763,6 +822,7 @@ describe('RegistryServiceConnector time-aware reads', () => {
     const connector = makeServiceConnector({
       getCommitDetails: vi.fn(async () => null),
       getRefDetails: vi.fn(async () => null),
+      getRefHistory: vi.fn(async () => null),
       getTagDetails: vi.fn(async () => null),
       getWorkspaceDetails: vi.fn(async () => null),
       getArtifactManifestDetails: vi.fn(async () => null),
@@ -779,6 +839,11 @@ describe('RegistryServiceConnector time-aware reads', () => {
       ],
       [
         () => connector.getRef({ ref_name: 'missing' }, ctx),
+        ErrorCode.RefNotFound,
+        'Ref not found.',
+      ],
+      [
+        () => connector.listRefHistory({ ref_name: 'missing' }, ctx),
         ErrorCode.RefNotFound,
         'Ref not found.',
       ],
@@ -882,6 +947,11 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
       target_commit: { urn: C1 },
       target_commit_parents: [{ urn: C0 }],
     });
+    expect(await connector.listRefHistory({ ref_name: 'main' }, ctx)).toMatchObject({
+      ref: { urn: REF_MAIN },
+      pointer_version: 1,
+      history: [],
+    });
     expect((await connector.listTags({}, ctx)).tags.map((item) => item.urn)).toEqual([TAG_RELEASE]);
     expect((await connector.listTags({ commit_urn: C1 }, ctx)).tags.map((item) => item.urn)).toEqual([
       TAG_RELEASE,
@@ -971,6 +1041,7 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
     for (const [call, code] of [
       [() => connector.getCommit({ commit_id: 'missing' }, ctx), ErrorCode.CommitNotFound],
       [() => connector.getRef({ ref_name: 'missing' }, ctx), ErrorCode.RefNotFound],
+      [() => connector.listRefHistory({ ref_name: 'missing' }, ctx), ErrorCode.RefNotFound],
       [() => connector.getTag({ tag_name: 'missing' }, ctx), ErrorCode.TagNotFound],
       [
         () => connector.getWorkspace({ workspace_id: 'missing' }, ctx),
@@ -1011,6 +1082,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     getCommit: vi.fn(),
     listRefs: vi.fn(),
     getRef: vi.fn(),
+    listRefHistory: vi.fn(),
     listTags: vi.fn(),
     getTag: vi.fn(),
     listWorkspaces: vi.fn(),
@@ -1122,6 +1194,12 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       result: refDetails,
     },
     {
+      tool_name: 'registry.list_ref_history',
+      connector_key: 'listRefHistory' as const,
+      raw_input: { ref_name: 'main' },
+      result: refHistory,
+    },
+    {
       tool_name: 'registry.list_tags',
       connector_key: 'listTags' as const,
       raw_input: { commit_urn: C1 },
@@ -1223,6 +1301,8 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       ['registry.get_commit', { commit_id: 'c1', valid_at: 'not-a-date' }],
       ['registry.list_refs', { commit_urn: '' }],
       ['registry.get_ref', { ref_name: '' }],
+      ['registry.list_ref_history', {}],
+      ['registry.list_ref_history', { ref_name: '' }],
       ['registry.list_tags', { valid_at: 'not-a-date' }],
       ['registry.get_tag', {}],
       ['registry.list_workspaces', { base_commit_urn: '' }],

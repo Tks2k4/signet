@@ -66,6 +66,7 @@ import {
   type TimeAwareGcJobDetails,
   type TimeAwareGcPlanPreview,
   type TimeAwareRefDetails,
+  type TimeAwareRefHistory,
   type TimeAwareRetentionRootAnalysis,
   type TimeAwareSummary,
   type TimeAwareTagDetails,
@@ -871,6 +872,7 @@ codeVerifier,
         workspaces?: TimeAwareSummary[];
         selectedCommit?: TimeAwareCommitDetails;
         selectedRef?: TimeAwareRefDetails;
+        selectedRefHistory?: TimeAwareRefHistory;
         selectedTag?: TimeAwareTagDetails;
         selectedWorkspace?: TimeAwareWorkspaceDetails;
         error?: string;
@@ -886,6 +888,9 @@ codeVerifier,
           ...(extra.workspaces !== undefined ? { workspaces: extra.workspaces } : {}),
           ...(extra.selectedCommit !== undefined ? { selectedCommit: extra.selectedCommit } : {}),
           ...(extra.selectedRef !== undefined ? { selectedRef: extra.selectedRef } : {}),
+          ...(extra.selectedRefHistory !== undefined
+            ? { selectedRefHistory: extra.selectedRefHistory }
+            : {}),
           ...(extra.selectedTag !== undefined ? { selectedTag: extra.selectedTag } : {}),
           ...(extra.selectedWorkspace !== undefined
             ? { selectedWorkspace: extra.selectedWorkspace }
@@ -962,6 +967,10 @@ codeVerifier,
     const selectedRef = values.refName
       ? await attempt(() => deps.registryApi.getRef(values.refName, temporal))
       : undefined;
+    const selectedRefHistory =
+      selectedRef !== undefined
+        ? await attempt(() => deps.registryApi.getRefHistory(values.refName, temporal))
+        : undefined;
     const selectedTag = values.tagName
       ? await attempt(() => deps.registryApi.getTag(values.tagName, temporal))
       : undefined;
@@ -977,6 +986,7 @@ codeVerifier,
         ...(workspaceList !== undefined ? { workspaces: workspaceList.workspaces } : {}),
         ...(selectedCommit !== undefined ? { selectedCommit } : {}),
         ...(selectedRef !== undefined ? { selectedRef } : {}),
+        ...(selectedRefHistory !== undefined ? { selectedRefHistory } : {}),
         ...(selectedTag !== undefined ? { selectedTag } : {}),
         ...(selectedWorkspace !== undefined ? { selectedWorkspace } : {}),
         ...(readErrors.length > 0 ? { error: readErrors.join(' ') } : {}),

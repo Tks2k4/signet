@@ -8,6 +8,7 @@ export type ArtifactBlobUrn = `urn:sg:artifact-blob:sha256:${string}`;
 export type ArtifactManifestUrn = `urn:sg:artifact-manifest:${string}`;
 export type CommitUrn = `urn:sg:commit:${string}`;
 export type RefUrn = `urn:sg:ref:${string}`;
+export type PointerHistoryUrn = `urn:sg:pointer-history:${string}`;
 export type TagUrn = `urn:sg:tag:${string}`;
 export type WorkspaceUrn = `urn:sg:workspace:${string}`;
 export type RetentionRootUrn = `urn:sg:retention-root:${string}`;
@@ -77,6 +78,14 @@ export function tagUrn(tag_name: string): TagUrn {
 
 export function workspaceUrn(workspace_id: string): WorkspaceUrn {
   return `urn:sg:workspace:${workspace_id}` as const;
+}
+
+export function pointerHistoryUrn(
+  pointer_kind: 'ref' | 'workspace',
+  pointer_name: string,
+  version: number,
+): PointerHistoryUrn {
+  return `urn:sg:pointer-history:${pointer_kind}:${encodeUrnSegment(pointer_name)}:v${version}` as const;
 }
 
 export function retentionRootUrn(root_id: string): RetentionRootUrn {

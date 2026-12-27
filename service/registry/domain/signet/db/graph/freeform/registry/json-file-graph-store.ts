@@ -105,6 +105,18 @@ export class JsonFileGraphStore implements GraphStore {
     });
   }
 
+  async deleteEdge(from_urn: string, predicate: string, to_urn: string): Promise<void> {
+    await this.withWriteLock(async () => {
+      const state = await this.readState();
+      const key = `${from_urn} ${predicate} ${to_urn}`;
+      const before = state.edges.length;
+      state.edges = state.edges.filter((edge) => edgeKey(edge) !== key);
+      if (state.edges.length !== before) {
+        await this.writeState(state);
+      }
+    });
+  }
+
   async listEdgesFrom(from_urn: string, predicate?: string): Promise<GraphEdge[]> {
     const state = await this.readState();
     return state.edges

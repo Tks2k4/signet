@@ -220,6 +220,8 @@ graph/subgraph are all implemented and documented in the reference.
 - `GET /v1/time-aware/commits/:commitId`
 - `GET /v1/time-aware/refs`
 - `GET /v1/time-aware/refs/:refName`
+- `GET /v1/time-aware/refs/:refName/history`
+- `POST /v1/time-aware/refs/:refName/move`
 - `GET /v1/time-aware/tags`
 - `GET /v1/time-aware/tags/:tagName`
 - `GET /v1/time-aware/workspaces`
@@ -269,6 +271,7 @@ Protected write routes today:
 - `POST /v1/de-facto-terms/:term/review`
 - `POST /v1/time-aware/gc-jobs`
 - `POST /v1/time-aware/gc-jobs/:jobId/execute`
+- `POST /v1/time-aware/refs/:refName/move`
 - `POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft`
 
 Current guarantees:
@@ -378,6 +381,8 @@ Current scope:
 - get commit details with parents, children, refs, tags, workspaces, manifests, and blobs
 - list refs
 - get ref details and filter refs by target commit and optional pointer temporal metadata
+- move a ref with optimistic `expected_version`, replacing its target edge and appending immutable `POINTER_HISTORY` snapshots (idempotent replay; legacy baseline capture; API-only `time-aware:write`)
+- read version-sorted ref pointer history with optional temporal filters
 - list tags
 - get tag details and filter tags by target commit and optional pointer temporal metadata
 - list workspaces
@@ -404,18 +409,35 @@ Current behavior:
 - `GET /v1/time-aware/commits` supports temporal filtering
 - `GET /v1/time-aware/commits/:commitId` can resolve commit details as of a transaction/valid-time query and returns `404` when the commit is not visible under that query; linked pointers honor pointer temporal metadata
 - `GET /v1/time-aware/refs`, `/refs/:refName`, `/tags`, `/tags/:tagName`, `/workspaces`, and `/workspaces/:workspaceId` support optional temporal filters requiring both pointer and target/base commit visibility; hidden detail reads return `404` and detail parents are filtered by the query
+- `POST /v1/time-aware/refs/:refName/move` requires `time-aware:write`, validates `expected_version` optimism, appends immutable `POINTER_HISTORY` snapshots (`urn:sg:pointer-history:ref:<name>:v<n>`, `sg:hasPointerHistory`), replaces the target edge, and replays idempotently with the previous `expected_version`; `GET /v1/time-aware/refs/:refName/history` returns version-sorted snapshots with optional temporal filtering of snapshot metadata and target commit visibility
 - `GET /v1/time-aware/retention-roots/:rootId/analysis` applies temporal filtering before ancestry/manifests/blob reachability are expanded and honors pointer temporal metadata in pointer sets
 - `GET /v1/time-aware/retention-roots/:rootId/gc-plan` derives protected sets, global candidate manifests/blobs, and blockers from the current retention graph under the same temporal query, including pointer temporal metadata
 
 Current time-aware backing concepts:
 - `COMMIT`
 - `REF`
+- `POINTER_HISTORY`
 - `TAG`
 - `WORKSPACE`
 - `ARTIFACT_BLOB`
 - `ARTIFACT_MANIFEST`
 - `RETENTION_ROOT`
 - `GC_JOB`
+
+Ref move example:
+
+```bash
+curl -s -X POST "http://localhost:3100/v1/time-aware/refs/main/move" \
+  -H 'content-type: application/json' \
+  -H "Authorization: Bearer <token>" \
+  -d '{
+    "commit_urn": "urn:sg:commit:c2",
+    "author": "pablo",
+    "expected_version": 1,
+    "transaction_time": "2026-03-10T00:00:00Z",
+    "valid_from": "2026-03-10T00:00:00Z"
+  }'
+```
 
 Draft workspace example:
 

@@ -37,6 +37,7 @@ from .verify import (
 )
 from .tuf_verify import (
     TufClientRefreshResult,
+    TufClientUpdateResult,
     TufClientState,
     TufClientStateEntry,
     TufClientStateError,
@@ -86,6 +87,7 @@ from .tuf_verify import (
     parse_tuf_install_state,
     prune_tuf_install_state,
     refresh_tuf_client,
+    update_tuf_client,
     select_tuf_mirror_candidates,
     serialize_tuf_client_state,
     serialize_tuf_install_state,
@@ -108,6 +110,7 @@ __all__ = [
     "RegistryClient",
     "RegistryClientError",
     "TufClientRefreshResult",
+    "TufClientUpdateResult",
     "TufClientState",
     "TufClientStateEntry",
     "TufClientStateError",
@@ -167,6 +170,7 @@ __all__ = [
     "parse_tuf_install_state",
     "prune_tuf_install_state",
     "refresh_tuf_client",
+    "update_tuf_client",
     "select_tuf_mirror_candidates",
     "serialize_tuf_client_state",
     "serialize_tuf_install_state",

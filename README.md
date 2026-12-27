@@ -150,7 +150,7 @@ For the readiness battery and safe-to-use read surfaces, see
   chains, mirrors, consistent-snapshot layout, bounded delegations,
   digest-pinned bootstrap, automatic terminal revocation of removed target
   publications, durable pending revocations, and read-only/offline
-  verification plus bounded update/fetch/install-state tooling. See
+  verification plus bounded refresh/update/fetch/install-state tooling. See
   [`docs/tuf-metadata.md`](docs/tuf-metadata.md).
 
 ### Discovery, operations, and interfaces

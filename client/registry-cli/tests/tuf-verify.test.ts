@@ -10529,3 +10529,561 @@ describe('TUF PQC-required CLI flags', () => {
     ).rejects.toThrow(/--allow-classical does not take a value/);
   });
 });
+
+
+describe('TUF update CLI command', () => {
+  const cliEnv = {
+    API_ORIGIN: 'https://api.example.test',
+    MCP_ORIGIN: 'https://mcp.example.test',
+    WEBAPP_ORIGIN: 'https://webapp.example.test',
+    REPO_ROOT: '/tmp/signet',
+    API_ENV_FILE: '/tmp/api.env',
+    WEBAPP_ENV_FILE: '/tmp/webapp.env',
+    MCP_ENV_FILE: '/tmp/mcp.env',
+  };
+  const base = 'https://mirror.example.test/meta/';
+  const targetsBase = 'https://mirror.example.test/targets/';
+
+  function createUpdateCliRepository() {
+    const alphaPath = 'alpha.json';
+    const betaPath = 'beta.json';
+    const alphaContent = '{"target":"alpha"}';
+    const betaContent = '{"target":"beta"}';
+    const alphaBytes = Buffer.from(alphaContent, 'utf8');
+    const betaBytes = Buffer.from(betaContent, 'utf8');
+    const alphaSha = sha256Hex(alphaBytes);
+    const betaSha = sha256Hex(betaBytes);
+    const rootKey1 = generateKey('ed25519');
+    const rootKey2 = generateKey('ed25519');
+    const targetsKey = generateKey('ecdsa');
+    const mirrorsKey = generateKey('ed25519');
+    const snapshotKey = generateKey('ed25519');
+    const timestampKey = generateKey('ecdsa');
+    const common = {
+      consistent_snapshot: true,
+      targetsKeys: [targetsKey],
+      snapshotKeys: [snapshotKey],
+      timestampKeys: [timestampKey],
+      mirrorsKeys: [mirrorsKey],
+    };
+    const root1 = createRootDocument({ ...common, rootKeys: [rootKey1] });
+    const root2 = createRootDocument({
+      ...common,
+      version: 2,
+      expires: '2036-01-02T03:04:05Z',
+      rootKeys: [rootKey2],
+      signers: [rootKey1, rootKey2],
+    });
+    const mirrorEntry = makeMirrorEntry({
+      urlbase: 'https://mirror.example.test',
+      metapath: 'meta/',
+      targetspath: 'targets/',
+      metacontent: ['*.json'],
+      targetscontent: ['*.json'],
+    });
+    const mirrors1 = createMirrorsDocument({
+      root: root1,
+      mirrorsKeys: [mirrorsKey],
+      mirrors: [mirrorEntry],
+    });
+    const mirrors2 = createMirrorsDocument({
+      root: root2,
+      mirrorsKeys: [mirrorsKey],
+      version: 2,
+      mirrors: [mirrorEntry],
+    });
+    const targets1 = createTargetsDocument({ root: root1, targetsKeys: [targetsKey] });
+    const targets2 = createTargetsDocument({
+      root: root2,
+      targetsKeys: [targetsKey],
+      version: 2,
+      targets: {
+        [alphaPath]: {
+          ...makeTarget(),
+          length: alphaBytes.byteLength,
+          hashes: { sha256: alphaSha },
+        },
+        [betaPath]: {
+          ...makeTarget(),
+          length: betaBytes.byteLength,
+          hashes: { sha256: betaSha },
+        },
+      },
+    });
+    const snapshot1 = createSnapshotDocument({
+      root: root1,
+      targets: targets1,
+      snapshotKeys: [snapshotKey],
+    });
+    const snapshot2 = createSnapshotDocument({
+      root: root2,
+      targets: targets2,
+      snapshotKeys: [snapshotKey],
+      version: 2,
+    });
+    const timestamp1 = createTimestampDocument({
+      root: root1,
+      snapshot: snapshot1,
+      timestampKeys: [timestampKey],
+    });
+    const timestamp2 = createTimestampDocument({
+      root: root2,
+      snapshot: snapshot2,
+      timestampKeys: [timestampKey],
+      version: 2,
+    });
+    return {
+      alphaPath,
+      betaPath,
+      alphaContent,
+      betaContent,
+      alphaBytes,
+      betaBytes,
+      alphaSha,
+      betaSha,
+      alphaFilename: `${alphaSha}.${alphaPath}`,
+      betaFilename: `${betaSha}.${betaPath}`,
+      root1,
+      root2,
+      mirrors1,
+      mirrors2,
+      targets1,
+      targets2,
+      snapshot1,
+      snapshot2,
+      timestamp1,
+      timestamp2,
+    };
+  }
+
+  async function writeUpdateFiles(files: Record<string, string>): Promise<Record<string, string>> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-update-files-'));
+    tempDirs.push(dir);
+    const paths: Record<string, string> = {};
+    for (const [name, content] of Object.entries(files)) {
+      const filePath = path.join(dir, name);
+      await writeFile(filePath, content, 'utf8');
+      paths[name] = filePath;
+    }
+    return paths;
+  }
+
+  function makeFetch(routes: Record<string, string>, calls: string[]) {
+    const fetchFn: typeof fetch = async (input) => {
+      const url =
+        input instanceof URL ? input.toString() : typeof input === 'string' ? input : input.url;
+      calls.push(url);
+      const body = routes[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    return fetchFn;
+  }
+
+  function updateRoutes(repo: ReturnType<typeof createUpdateCliRepository>) {
+    return {
+      [`${base}2.root.json`]: repo.root2.text,
+      [`${base}2.mirrors.json`]: repo.mirrors2.text,
+      [`${base}timestamp.json`]: repo.timestamp2.text,
+      [`${base}2.snapshot.json`]: repo.snapshot2.text,
+      [`${base}2.targets.json`]: repo.targets2.text,
+      [`${targetsBase}${repo.alphaFilename}`]: repo.alphaContent,
+      [`${targetsBase}${repo.betaFilename}`]: repo.betaContent,
+    };
+  }
+
+  async function createInitialState(
+    repo: ReturnType<typeof createUpdateCliRepository>,
+    files: Record<string, string>,
+    initialStateDir: string,
+  ): Promise<string> {
+    const statePath = path.join(initialStateDir, 'state.json');
+    const calls: string[] = [];
+    const fetchFn = makeFetch(
+      {
+        [`${base}timestamp.json`]: repo.timestamp1.text,
+        [`${base}1.snapshot.json`]: repo.snapshot1.text,
+        [`${base}1.targets.json`]: repo.targets1.text,
+      },
+      calls,
+    );
+    await runTufCommand(
+      cliEnv,
+      'sync-metadata',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root1.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'output-dir': path.join(initialStateDir, 'metadata'),
+        state: statePath,
+        now: NOW,
+      },
+      { fetchFn, log: () => {} },
+    );
+    return statePath;
+  }
+
+  it('refreshes across root rotation, fetches verified targets, and co-writes state/install-state atomically', async () => {
+    const repo = createUpdateCliRepository();
+    const files = await writeUpdateFiles({
+      'root.json': repo.root1.text,
+      'mirrors.json': repo.mirrors1.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-update-'));
+    tempDirs.push(outDir);
+    const outputDir = path.join(outDir, 'output');
+    const rootOutputPath = path.join(outDir, 'root-v2.json');
+    const mirrorsOutputPath = path.join(outDir, 'mirrors-v2.json');
+    const statePath = await createInitialState(repo, files, outDir);
+    const installStatePath = path.join(outDir, 'install-state.json');
+    const calls: string[] = [];
+    const logs: string[] = [];
+    const result = await runTufCommand(
+      cliEnv,
+      'update',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root1.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'root-output': rootOutputPath,
+        'mirrors-output': mirrorsOutputPath,
+        'output-dir': outputDir,
+        'target-path': [repo.alphaPath, repo.betaPath],
+        state: statePath,
+        'install-state': installStatePath,
+        now: NOW,
+      },
+      { fetchFn: makeFetch(updateRoutes(repo), calls), log: (line) => logs.push(line) },
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      reason: 'updated',
+      root_updated: true,
+      root_output: rootOutputPath,
+      mirrors_output: mirrorsOutputPath,
+      output_dir: outputDir,
+      state_file: statePath,
+      install_state_file: installStatePath,
+      install_state_targets: [repo.alphaPath, repo.betaPath].sort(),
+      target_paths: [repo.alphaPath, repo.betaPath],
+      root_version: 2,
+      root_sha256: repo.root2.document_sha256,
+      refresh: {
+        valid: true,
+        reason: 'refreshed',
+        root_updated: true,
+        root_version: 2,
+      },
+      targets: {
+        valid: true,
+        reason: 'fetched',
+        targets: [
+          { target_path: repo.alphaPath, valid: true, document: { sha256: repo.alphaSha } },
+          { target_path: repo.betaPath, valid: true, document: { sha256: repo.betaSha } },
+        ],
+      },
+    });
+    expect(result).not.toHaveProperty('install_state');
+    expect(JSON.stringify(result)).not.toContain('"bytes"');
+    expect(JSON.parse(logs[0]!)).toEqual(result);
+    expect(calls).toEqual([
+      `${base}2.root.json`,
+      `${base}3.root.json`,
+      `${base}2.mirrors.json`,
+      `${base}timestamp.json`,
+      `${base}2.snapshot.json`,
+      `${base}2.targets.json`,
+      `${targetsBase}${repo.alphaFilename}`,
+      `${targetsBase}${repo.betaFilename}`,
+    ]);
+    expect(await readFile(rootOutputPath, 'utf8')).toBe(repo.root2.text);
+    expect(await readFile(mirrorsOutputPath, 'utf8')).toBe(repo.mirrors2.text);
+    expect(await readFile(path.join(outputDir, '2.targets.json'), 'utf8')).toBe(repo.targets2.text);
+    expect(await readFile(path.join(outputDir, repo.alphaPath), 'utf8')).toBe(repo.alphaContent);
+    expect(await readFile(path.join(outputDir, repo.betaPath), 'utf8')).toBe(repo.betaContent);
+    expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({
+      repository_id: 'signet-local-test',
+      root_sha256: repo.root2.document_sha256,
+      root_version: 2,
+    });
+    expect(JSON.parse(await readFile(installStatePath, 'utf8'))).toMatchObject({
+      repository_id: 'signet-local-test',
+      targets: {
+        [repo.alphaPath]: { sha256: repo.alphaSha, root_version: 2 },
+        [repo.betaPath]: { sha256: repo.betaSha, root_version: 2 },
+      },
+    });
+  });
+
+  it('merges previous install state and validates update arguments before network', async () => {
+    const repo = createUpdateCliRepository();
+    const files = await writeUpdateFiles({
+      'root.json': repo.root1.text,
+      'mirrors.json': repo.mirrors1.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-update-merge-'));
+    tempDirs.push(outDir);
+    const outputDir = path.join(outDir, 'output');
+    const installStatePath = path.join(outDir, 'install-state.json');
+    await writeFile(
+      installStatePath,
+      JSON.stringify({
+        state_version: 1,
+        repository_id: 'signet-local-test',
+        targets: {
+          'keep.json': {
+            sha256: SHA256_DIGEST,
+            length: 17,
+            targets_role: 'targets',
+            targets_version: 1,
+            root_sha256: repo.root1.document_sha256,
+            root_version: 1,
+          },
+        },
+      }),
+      'utf8',
+    );
+    const calls: string[] = [];
+    const result = await runTufCommand(
+      cliEnv,
+      'update',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root1.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'root-output': path.join(outDir, 'root-v2.json'),
+        'mirrors-output': path.join(outDir, 'mirrors-v2.json'),
+        'output-dir': outputDir,
+        'target-path': [repo.alphaPath],
+        'install-state': installStatePath,
+        now: NOW,
+      },
+      { fetchFn: makeFetch(updateRoutes(repo), calls), log: () => {} },
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      install_state_targets: [repo.alphaPath, 'keep.json'].sort(),
+    });
+    expect(JSON.parse(await readFile(installStatePath, 'utf8'))).toMatchObject({
+      targets: {
+        [repo.alphaPath]: { sha256: repo.alphaSha, root_version: 2 },
+        'keep.json': { sha256: SHA256_DIGEST, root_version: 1 },
+      },
+    });
+    const badDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-update-bad-'));
+    tempDirs.push(badDir);
+    const badCalls: string[] = [];
+    const badFetch = makeFetch({}, badCalls);
+    await expect(
+      runTufCommand(
+        cliEnv,
+        'update',
+        {
+          root: files['root.json']!,
+          'root-sha256': repo.root1.document_sha256,
+          mirrors: files['mirrors.json']!,
+          'root-output': path.join(badDir, 'root.json'),
+          'mirrors-output': path.join(badDir, 'mirrors.json'),
+          'output-dir': badDir,
+          'target-path': ['../escape.json'],
+          now: NOW,
+        },
+        { fetchFn: badFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/one safe single-segment relative path/);
+    await expect(
+      runTufCommand(
+        cliEnv,
+        'update',
+        {
+          root: files['root.json']!,
+          'root-sha256': repo.root1.document_sha256,
+          mirrors: files['mirrors.json']!,
+          'root-output': path.join(badDir, 'same.json'),
+          'mirrors-output': path.join(badDir, 'same.json'),
+          'output-dir': badDir,
+          'target-path': [repo.alphaPath],
+          now: NOW,
+        },
+        { fetchFn: badFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/--mirrors-output must not resolve to --root-output path/);
+    await expect(
+      runTufCommand(
+        cliEnv,
+        'update',
+        {
+          root: files['root.json']!,
+          'root-sha256': repo.root1.document_sha256,
+          mirrors: files['mirrors.json']!,
+          'root-output': path.join(badDir, 'root.json'),
+          'mirrors-output': path.join(badDir, 'mirrors.json'),
+          'output-dir': badDir,
+          'target-path': [repo.alphaPath],
+          'state': path.join(badDir, 'state.json'),
+          'install-state': path.join(badDir, repo.alphaPath),
+          now: NOW,
+        },
+        { fetchFn: badFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/target output paths must not overwrite --install-state/);
+    expect(badCalls).toEqual([]);
+  });
+
+  it('fails closed on target tamper and preserves existing outputs and state', async () => {
+    const repo = createUpdateCliRepository();
+    const files = await writeUpdateFiles({
+      'root.json': repo.root1.text,
+      'mirrors.json': repo.mirrors1.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-update-fail-'));
+    tempDirs.push(outDir);
+    const outputDir = path.join(outDir, 'output');
+    await mkdir(outputDir, { recursive: true });
+    await writeFile(path.join(outputDir, 'sentinel.txt'), 'keep');
+    const statePath = await createInitialState(repo, files, outDir);
+    const installStatePath = path.join(outDir, 'install-state.json');
+    const existingInstallState = JSON.stringify({
+      state_version: 1,
+      repository_id: 'signet-local-test',
+      targets: {},
+    });
+    await writeFile(installStatePath, existingInstallState, 'utf8');
+    const logs: string[] = [];
+    const calls: string[] = [];
+    const routes = {
+      ...updateRoutes(repo),
+      [`${targetsBase}${repo.alphaFilename}`]: repo.alphaContent.replace('alpha', 'alpHa'),
+    };
+    await expect(
+      runTufCommand(
+        cliEnv,
+        'update',
+        {
+          root: files['root.json']!,
+          'root-sha256': repo.root1.document_sha256,
+          mirrors: files['mirrors.json']!,
+          'root-output': path.join(outDir, 'root-v2.json'),
+          'mirrors-output': path.join(outDir, 'mirrors-v2.json'),
+          'output-dir': outputDir,
+          'target-path': [repo.alphaPath, repo.betaPath],
+          state: statePath,
+          'install-state': installStatePath,
+          now: NOW,
+        },
+        { fetchFn: makeFetch(routes, calls), log: (line) => logs.push(line) },
+      ),
+    ).rejects.toThrow(/TUF client update failed: TUF_MIRROR_FETCH_FAILED/);
+    expect(JSON.parse(logs[0]!)).toMatchObject({
+      valid: false,
+      reason: 'TUF_MIRROR_FETCH_FAILED',
+      failed_target_path: repo.alphaPath,
+      install_state_file: installStatePath,
+      refresh: { valid: true, reason: 'refreshed' },
+      targets: { valid: false },
+    });
+    expect(await readFile(path.join(outputDir, 'sentinel.txt'), 'utf8')).toBe('keep');
+    await expect(readFile(path.join(outputDir, repo.alphaPath), 'utf8')).rejects.toThrow();
+    await expect(readFile(path.join(outputDir, repo.betaPath), 'utf8')).rejects.toThrow();
+    expect(await readFile(installStatePath, 'utf8')).toBe(existingInstallState);
+    await expect(readFile(path.join(outDir, 'root-v2.json'), 'utf8')).rejects.toThrow();
+    expect(calls.at(-1)).toBe(`${targetsBase}${repo.alphaFilename}`);
+  });
+  it('stores remote client state after local update outputs commit', async () => {
+    const repo = createUpdateCliRepository();
+    const files = await writeUpdateFiles({
+      'root.json': repo.root1.text,
+      'mirrors.json': repo.mirrors1.text,
+    });
+    const outDir = await mkdtemp(path.join(os.tmpdir(), 'signet-tuf-cli-update-remote-'));
+    tempDirs.push(outDir);
+    const outputDir = path.join(outDir, 'output');
+    const installStatePath = path.join(outDir, 'install-state.json');
+    const remoteUrl = `https://api.example.test/v1/tuf-client-state/${REPOSITORY_ID}`;
+    const apiCalls: Array<{ method: string; auth: string | null }> = [];
+    let putBody: Record<string, unknown> | undefined;
+    const routeMap = updateRoutes(repo);
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url =
+        input instanceof URL ? input.toString() : typeof input === 'string' ? input : input.url;
+      const method = init?.method ?? 'GET';
+      if (url === remoteUrl) {
+        const headers = new Headers(init?.headers);
+        apiCalls.push({ method, auth: headers.get('authorization') });
+        if (method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'TUF_CLIENT_STATE_NOT_FOUND',
+                message: 'TUF client state not found.',
+              },
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        putBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const stateObject = putBody['state'] as Record<string, unknown>;
+        const canonical = canonicalJsonString(stateObject);
+        return new Response(
+          JSON.stringify({
+            repository_id: REPOSITORY_ID,
+            revision: 1,
+            state_sha256: sha256Hex(Buffer.from(canonical, 'utf8')),
+            length: Buffer.byteLength(canonical, 'utf8'),
+            state: stateObject,
+            created_at: '2026-01-01T00:00:00.000Z',
+            updated_at: '2026-01-01T00:00:00.000Z',
+            created: true,
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const body = routeMap[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    const result = await runTufCommand(
+      cliEnv,
+      'update',
+      {
+        root: files['root.json']!,
+        'root-sha256': repo.root1.document_sha256,
+        mirrors: files['mirrors.json']!,
+        'root-output': path.join(outDir, 'root-v2.json'),
+        'mirrors-output': path.join(outDir, 'mirrors-v2.json'),
+        'output-dir': outputDir,
+        'target-path': [repo.alphaPath],
+        'install-state': installStatePath,
+        'repository-id': REPOSITORY_ID,
+        'remote-state': true,
+        'api-token': 'agk_remote',
+        now: NOW,
+      },
+      { fetchFn, log: () => {} },
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      reason: 'updated',
+      install_state_file: installStatePath,
+      install_state_targets: [repo.alphaPath],
+      remote_state: {
+        repository_id: REPOSITORY_ID,
+        previous_revision: null,
+        revision: 1,
+        created: true,
+      },
+    });
+    expect(result).not.toHaveProperty('state_file');
+    expect(apiCalls).toEqual([
+      { method: 'GET', auth: 'Bearer agk_remote' },
+      { method: 'PUT', auth: 'Bearer agk_remote' },
+    ]);
+    expect(putBody).toMatchObject({ state: { root_version: 2 } });
+    expect(putBody).not.toHaveProperty('expected_revision');
+    expect(await readFile(path.join(outputDir, repo.alphaPath), 'utf8')).toBe(repo.alphaContent);
+    expect(JSON.parse(await readFile(installStatePath, 'utf8'))).toMatchObject({
+      targets: { [repo.alphaPath]: { sha256: repo.alphaSha } },
+    });
+  });
+
+});

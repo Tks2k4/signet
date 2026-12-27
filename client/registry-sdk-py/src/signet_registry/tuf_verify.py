@@ -4963,62 +4963,21 @@ def _validate_tuf_target_batch_paths(
     return paths, None, None
 
 
-def fetch_tuf_verified_targets(
+def _fetch_tuf_verified_targets_from_metadata(
     *,
+    metadata: TufMetadataSyncResult,
+    requested_paths: Sequence[str],
     root: BytesLike,
     mirrors: BytesLike,
     expected_root_sha256: str,
-    target_paths: Sequence[str],
-    previous_mirrors: Optional[BytesLike] = None,
-    previous_targets: Optional[BytesLike] = None,
-    previous_snapshot: Optional[BytesLike] = None,
-    previous_timestamp: Optional[BytesLike] = None,
-    previous_delegated_roles: Optional[Mapping[str, BytesLike]] = None,
-    repository_id: Optional[str] = None,
-    now: Optional[Union[datetime, str, int, float]] = None,
-    max_bytes: Optional[int] = None,
-    timeout_ms: Optional[int] = None,
-    require_pqc: bool = True,
+    previous_mirrors: Optional[BytesLike],
+    repository_id: Optional[str],
+    now: Optional[Union[datetime, str, int, float]],
+    max_bytes: Optional[int],
+    timeout_ms: Optional[int],
+    deadline: float,
+    require_pqc: bool,
 ) -> TufVerifiedTargetsResult:
-    """Sync verified metadata and fetch up to 32 verified target resources.
-
-    Validates and resolves all requested single-segment ``target_paths`` first
-    (no target downloads occur when any path is invalid or missing), then
-    downloads each target through verified mirrors with signed length/SHA-256
-    checks under one shared timeout budget across metadata sync and all target
-    downloads. ``max_bytes`` applies per metadata document and per target.
-    Registry publication verification/revocation and persistent install state
-    are not performed; ``result.metadata`` can be persisted locally with
-    ``create_tuf_client_state``.
-    """
-    validated_paths, path_reason, path_message = _validate_tuf_target_batch_paths(
-        target_paths
-    )
-    if validated_paths is None:
-        return TufVerifiedTargetsResult(
-            valid=False,
-            reason=path_reason or "TUF_TARGET_PATHS_INVALID",
-            message=path_message,
-            root_sha256="",
-        )
-    requested_paths = validated_paths
-    started = time.monotonic()
-    metadata = fetch_tuf_verified_metadata(
-        root=root,
-        mirrors=mirrors,
-        expected_root_sha256=expected_root_sha256,
-        previous_mirrors=previous_mirrors,
-        previous_targets=previous_targets,
-        previous_snapshot=previous_snapshot,
-        previous_timestamp=previous_timestamp,
-        previous_delegated_roles=previous_delegated_roles,
-        repository_id=repository_id,
-        now=now,
-        max_bytes=max_bytes,
-        timeout_ms=timeout_ms,
-        require_pqc=require_pqc,
-    )
-
     def fail(
         reason: str,
         message: Optional[str] = None,
@@ -5098,7 +5057,6 @@ def fetch_tuf_verified_targets(
             }
         )
 
-    resolved_timeout_ms = 10_000 if timeout_ms is None else int(timeout_ms)
     effective_max_bytes = 1024 * 1024 if max_bytes is None else int(max_bytes)
     entries: list[TufVerifiedTargetEntry] = []
     attempts: list[TufMirrorFetchAttempt] = list(metadata.attempts)
@@ -5113,7 +5071,7 @@ def fetch_tuf_verified_targets(
             "target_sha256": target_sha256,
             "length": target_length,
         }
-        remaining = resolved_timeout_ms / 1000.0 - (time.monotonic() - started)
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
             message = "Verified target fetch timed out before downloading target content."
             entries.append(
@@ -5235,6 +5193,77 @@ def fetch_tuf_verified_targets(
         attempts=tuple(attempts),
     )
 
+
+def fetch_tuf_verified_targets(
+    *,
+    root: BytesLike,
+    mirrors: BytesLike,
+    expected_root_sha256: str,
+    target_paths: Sequence[str],
+    previous_mirrors: Optional[BytesLike] = None,
+    previous_targets: Optional[BytesLike] = None,
+    previous_snapshot: Optional[BytesLike] = None,
+    previous_timestamp: Optional[BytesLike] = None,
+    previous_delegated_roles: Optional[Mapping[str, BytesLike]] = None,
+    repository_id: Optional[str] = None,
+    now: Optional[Union[datetime, str, int, float]] = None,
+    max_bytes: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+    require_pqc: bool = True,
+) -> TufVerifiedTargetsResult:
+    """Sync verified metadata and fetch up to 32 verified target resources.
+
+    Validates and resolves all requested single-segment ``target_paths`` first
+    (no target downloads occur when any path is invalid or missing), then
+    downloads each target through verified mirrors with signed length/SHA-256
+    checks under one shared timeout budget across metadata sync and all target
+    downloads. ``max_bytes`` applies per metadata document and per target.
+    Registry publication verification/revocation and persistent install state
+    are not performed; ``result.metadata`` can be persisted locally with
+    ``create_tuf_client_state``.
+    """
+    validated_paths, path_reason, path_message = _validate_tuf_target_batch_paths(
+        target_paths
+    )
+    if validated_paths is None:
+        return TufVerifiedTargetsResult(
+            valid=False,
+            reason=path_reason or "TUF_TARGET_PATHS_INVALID",
+            message=path_message,
+            root_sha256="",
+        )
+    requested_paths = validated_paths
+    started = time.monotonic()
+    metadata = fetch_tuf_verified_metadata(
+        root=root,
+        mirrors=mirrors,
+        expected_root_sha256=expected_root_sha256,
+        previous_mirrors=previous_mirrors,
+        previous_targets=previous_targets,
+        previous_snapshot=previous_snapshot,
+        previous_timestamp=previous_timestamp,
+        previous_delegated_roles=previous_delegated_roles,
+        repository_id=repository_id,
+        now=now,
+        max_bytes=max_bytes,
+        timeout_ms=timeout_ms,
+        require_pqc=require_pqc,
+    )
+    resolved_timeout_ms = 10_000 if timeout_ms is None else int(timeout_ms)
+    return _fetch_tuf_verified_targets_from_metadata(
+        metadata=metadata,
+        requested_paths=requested_paths,
+        root=root,
+        mirrors=mirrors,
+        expected_root_sha256=expected_root_sha256,
+        previous_mirrors=previous_mirrors,
+        repository_id=repository_id,
+        now=now,
+        max_bytes=max_bytes,
+        timeout_ms=timeout_ms,
+        deadline=started + resolved_timeout_ms / 1000.0,
+        require_pqc=require_pqc,
+    )
 
 
 def _invalid_client_state(message: str) -> None:
@@ -6823,6 +6852,27 @@ class TufClientRefreshResult:
     failed_path: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class TufClientUpdateResult:
+    valid: bool
+    reason: str
+    root_sha256: str
+    previous_root_sha256: str
+    root_updated: bool
+    target_paths: Sequence[str] = ()
+    attempts: Sequence[TufMirrorFetchAttempt] = ()
+    message: Optional[str] = None
+    previous_root_version: Optional[int] = None
+    root_version: Optional[int] = None
+    repository_id: Optional[str] = None
+    consistent_snapshot: Optional[bool] = None
+    refresh: Optional[TufClientRefreshResult] = None
+    targets: Optional[TufVerifiedTargetsResult] = None
+    install_state: Optional[TufInstallState] = None
+    failed_path: Optional[str] = None
+    failed_target_path: Optional[str] = None
+
+
 def _refresh_root_context(
     root_update: TufRootUpdateResult,
     attempts: Sequence[TufMirrorFetchAttempt],
@@ -7244,9 +7294,200 @@ def refresh_tuf_client(
     )
 
 
+def update_tuf_client(
+    *,
+    root: BytesLike,
+    mirrors: BytesLike,
+    expected_root_sha256: str,
+    target_paths: Sequence[str],
+    updated_mirrors: Optional[BytesLike] = None,
+    previous_state: Optional[TufClientState] = None,
+    previous_install_state: Optional[TufInstallState] = None,
+    previous_mirrors: Optional[BytesLike] = None,
+    previous_targets: Optional[BytesLike] = None,
+    previous_snapshot: Optional[BytesLike] = None,
+    previous_timestamp: Optional[BytesLike] = None,
+    previous_delegated_roles: Optional[Mapping[str, BytesLike]] = None,
+    repository_id: Optional[str] = None,
+    now: Optional[Union[datetime, str, int, float]] = None,
+    max_root_updates: Optional[int] = None,
+    max_bytes: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+    require_pqc: bool = True,
+) -> TufClientUpdateResult:
+    """Run bounded refresh plus verified multi-target fetch and install-state merge.
+
+    Combines ``refresh_tuf_client`` (root rotation, reissued/auto-fetched
+    mirrors, metadata sync, client state creation) with verified target
+    resolution and content fetch from the already verified metadata under one
+    shared timeout budget. Creates or merges bounded install inventory from the
+    successful target batch. Does not schedule timestamps, persist files,
+    prune/unrecorded-delete targets, or claim complete TUF updater
+    interoperability.
+    """
+    expected = expected_root_sha256 if isinstance(expected_root_sha256, str) else ""
+    validated_paths, path_reason, path_message = _validate_tuf_target_batch_paths(
+        target_paths
+    )
+    if validated_paths is None:
+        return TufClientUpdateResult(
+            valid=False,
+            reason=path_reason or "TUF_TARGET_PATHS_INVALID",
+            message=path_message,
+            root_sha256=expected,
+            previous_root_sha256=expected,
+            root_updated=False,
+        )
+    requested_paths = validated_paths
+    validated_previous_install: Optional[TufInstallState] = None
+    if previous_install_state is not None:
+        try:
+            validated_previous_install = _validate_install_state_value(
+                _install_state_payload(previous_install_state)
+            )
+        except TufInstallStateError as error:
+            return TufClientUpdateResult(
+                valid=False,
+                reason=error.code,
+                message=error.message,
+                root_sha256=expected,
+                previous_root_sha256=expected,
+                root_updated=False,
+            )
+        if (
+            repository_id is not None
+            and validated_previous_install.repository_id != repository_id
+        ):
+            return TufClientUpdateResult(
+                valid=False,
+                reason="TUF_INSTALL_STATE_INVALID",
+                message="Previous install state repository_id does not match repository_id.",
+                root_sha256=expected,
+                previous_root_sha256=expected,
+                root_updated=False,
+            )
+    resolved_timeout_ms = 10_000 if timeout_ms is None else int(timeout_ms)
+    started = time.monotonic()
+    refresh = refresh_tuf_client(
+        root=root,
+        mirrors=mirrors,
+        expected_root_sha256=expected_root_sha256,
+        updated_mirrors=updated_mirrors,
+        previous_state=previous_state,
+        previous_mirrors=previous_mirrors,
+        previous_targets=previous_targets,
+        previous_snapshot=previous_snapshot,
+        previous_timestamp=previous_timestamp,
+        previous_delegated_roles=previous_delegated_roles,
+        repository_id=repository_id,
+        now=now,
+        max_root_updates=max_root_updates,
+        max_bytes=max_bytes,
+        timeout_ms=timeout_ms,
+        require_pqc=require_pqc,
+    )
+
+    def with_refresh(**overrides: Any) -> TufClientUpdateResult:
+        data: dict[str, Any] = {
+            "valid": False,
+            "reason": refresh.reason,
+            "message": refresh.message,
+            "previous_root_sha256": refresh.previous_root_sha256,
+            "previous_root_version": refresh.previous_root_version,
+            "root_sha256": refresh.root_sha256,
+            "root_version": refresh.root_version,
+            "repository_id": refresh.repository_id,
+            "consistent_snapshot": refresh.consistent_snapshot,
+            "root_updated": refresh.root_updated,
+            "target_paths": tuple(requested_paths),
+            "refresh": refresh,
+            "failed_path": refresh.failed_path,
+            "attempts": tuple(refresh.attempts),
+        }
+        data.update(overrides)
+        return TufClientUpdateResult(**data)
+
+    if not refresh.valid:
+        return with_refresh()
+    final_root = refresh.root_update.root if refresh.root_update is not None else None
+    if (
+        final_root is None
+        or refresh.mirrors is None
+        or refresh.metadata is None
+        or refresh.state is None
+    ):
+        return with_refresh(
+            reason="TUF_CLIENT_UPDATE_INVALID",
+            message="Verified client refresh result is missing final root, mirrors, metadata, or state.",
+        )
+    if (
+        validated_previous_install is not None
+        and refresh.metadata.repository_id is not None
+        and validated_previous_install.repository_id
+        != refresh.metadata.repository_id
+    ):
+        return with_refresh(
+            reason="TUF_INSTALL_STATE_INVALID",
+            message="Previous install state repository_id does not match the refreshed repository.",
+        )
+    remaining = resolved_timeout_ms / 1000.0 - (time.monotonic() - started)
+    if remaining <= 0:
+        return with_refresh(
+            reason="TUF_CLIENT_UPDATE_TIMEOUT",
+            message="TUF client update timed out before fetching target content.",
+        )
+    targets = _fetch_tuf_verified_targets_from_metadata(
+        metadata=refresh.metadata,
+        requested_paths=requested_paths,
+        root=final_root.bytes,
+        mirrors=refresh.mirrors.bytes,
+        expected_root_sha256=refresh.root_sha256,
+        previous_mirrors=None,
+        repository_id=refresh.metadata.repository_id,
+        now=now,
+        max_bytes=max_bytes,
+        timeout_ms=timeout_ms,
+        deadline=started + resolved_timeout_ms / 1000.0,
+        require_pqc=require_pqc,
+    )
+    metadata_attempts = len(refresh.metadata.attempts)
+    combined_attempts = tuple(
+        list(refresh.attempts) + list(targets.attempts[metadata_attempts:])
+    )
+    if not targets.valid:
+        return with_refresh(
+            reason=targets.reason,
+            message=targets.message,
+            failed_path=targets.failed_path,
+            failed_target_path=targets.failed_target_path,
+            targets=targets,
+            attempts=combined_attempts,
+        )
+    try:
+        install_state = create_tuf_install_state(
+            targets,
+            validated_previous_install,
+        )
+    except TufInstallStateError as error:
+        return with_refresh(
+            reason=error.code,
+            message=error.message,
+            targets=targets,
+            attempts=combined_attempts,
+        )
+    return with_refresh(
+        valid=True,
+        reason="updated",
+        targets=targets,
+        install_state=install_state,
+        attempts=combined_attempts,
+    )
+
+
 __all__ = [
     "TufClientState",
     "TufClientRefreshResult",
+    "TufClientUpdateResult",
     "TufClientStateEntry",
     "TufClientStateError",
     "TufDelegatedRoleSummary",
@@ -7291,6 +7532,7 @@ __all__ = [
     "fetch_tuf_verified_targets",
     "parse_tuf_client_state",
     "refresh_tuf_client",
+    "update_tuf_client",
     "parse_tuf_install_state",
     "select_tuf_mirror_candidates",
     "serialize_tuf_client_state",

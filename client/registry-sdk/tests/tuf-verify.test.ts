@@ -16,6 +16,7 @@ import {
   parseTufInstallState,
   pruneTufInstallState,
   refreshTufClient as refreshTufClientRaw,
+  updateTufClient as updateTufClientRaw,
   serializeTufClientState,
   serializeTufInstallState,
   verifyTufInstallState,
@@ -43,6 +44,7 @@ const fetchTufVerifiedRootUpdate = withClassicalOptOut(fetchTufVerifiedRootUpdat
 const fetchTufVerifiedTarget = withClassicalOptOut(fetchTufVerifiedTargetRaw);
 const fetchTufVerifiedTargets = withClassicalOptOut(fetchTufVerifiedTargetsRaw);
 const refreshTufClient = withClassicalOptOut(refreshTufClientRaw);
+const updateTufClient = withClassicalOptOut(updateTufClientRaw);
 const selectTufMirrorCandidates = withClassicalOptOut(selectTufMirrorCandidatesRaw);
 const verifyTufClientState = withClassicalOptOut(verifyTufClientStateRaw);
 const verifyTufMirrorsMetadata = withClassicalOptOut(verifyTufMirrorsMetadataRaw);
@@ -7737,5 +7739,346 @@ describe('PQC-required TUF verification', () => {
       requirePqc: true,
       fetchFn: noFetch,
     })).resolves.toMatchObject({ valid: false, reason: 'TUF_PQC_THRESHOLD_NOT_MET' });
+  });
+});
+
+
+describe('updateTufClient', () => {
+  const base = 'https://mirror.example.test/meta/';
+  const targetsBase = 'https://mirror.example.test/targets/';
+
+  const createUpdateRepository = () => {
+    const alphaPath = 'alpha.json';
+    const betaPath = 'beta.json';
+    const alphaContent = '{"target":"alpha"}';
+    const betaContent = '{"target":"beta"}';
+    const alphaBytes = Buffer.from(alphaContent, 'utf8');
+    const betaBytes = Buffer.from(betaContent, 'utf8');
+    const alphaSha = sha256Hex(alphaBytes);
+    const betaSha = sha256Hex(betaBytes);
+    const rootKey1 = generateKey('ed25519');
+    const rootKey2 = generateKey('ed25519');
+    const targetsKey = generateKey('ecdsa');
+    const mirrorsKey = generateKey('ed25519');
+    const snapshotKey = generateKey('ed25519');
+    const timestampKey = generateKey('ecdsa');
+    const common = {
+      consistent_snapshot: true,
+      targetsKeys: [targetsKey],
+      snapshotKeys: [snapshotKey],
+      timestampKeys: [timestampKey],
+      mirrorsKeys: [mirrorsKey],
+    };
+    const root1 = createRootDocument({ ...common, rootKeys: [rootKey1] });
+    const root2 = createRootDocument({
+      ...common,
+      version: 2,
+      expires: ROTATED_ROOT_EXPIRES,
+      rootKeys: [rootKey2],
+      signers: [rootKey1, rootKey2],
+    });
+    const mirrorEntry = makeMirrorEntry({
+      urlbase: 'https://mirror.example.test',
+      metapath: 'meta/',
+      targetspath: 'targets/',
+      metacontent: ['*.json'],
+      targetscontent: ['*.json'],
+    });
+    const mirrors1 = createMirrorsDocument({
+      root: root1,
+      mirrorsKeys: [mirrorsKey],
+      mirrors: [mirrorEntry],
+    });
+    const mirrors2 = createMirrorsDocument({
+      root: root2,
+      mirrorsKeys: [mirrorsKey],
+      version: 2,
+      mirrors: [mirrorEntry],
+    });
+    const targets1 = createTargetsDocument({ root: root1, targetsKeys: [targetsKey] });
+    const targets2 = createTargetsDocument({
+      root: root2,
+      targetsKeys: [targetsKey],
+      version: 2,
+      targets: {
+        [alphaPath]: {
+          ...makeTarget(),
+          length: alphaBytes.byteLength,
+          hashes: { sha256: alphaSha },
+        },
+        [betaPath]: {
+          ...makeTarget(),
+          length: betaBytes.byteLength,
+          hashes: { sha256: betaSha },
+        },
+      },
+    });
+    const snapshot1 = createSnapshotDocument({
+      root: root1,
+      targets: targets1,
+      snapshotKeys: [snapshotKey],
+    });
+    const snapshot2 = createSnapshotDocument({
+      root: root2,
+      targets: targets2,
+      snapshotKeys: [snapshotKey],
+      version: 2,
+    });
+    const timestamp1 = createTimestampDocument({
+      root: root1,
+      snapshot: snapshot1,
+      timestampKeys: [timestampKey],
+    });
+    const timestamp2 = createTimestampDocument({
+      root: root2,
+      snapshot: snapshot2,
+      timestampKeys: [timestampKey],
+      version: 2,
+    });
+    return {
+      alphaPath,
+      betaPath,
+      alphaContent,
+      betaContent,
+      alphaSha,
+      betaSha,
+      alphaFilename: `${alphaSha}.${alphaPath}`,
+      betaFilename: `${betaSha}.${betaPath}`,
+      root1,
+      root2,
+      mirrors1,
+      mirrors2,
+      targets1,
+      targets2,
+      snapshot1,
+      snapshot2,
+      timestamp1,
+      timestamp2,
+    };
+  };
+
+  const makeRouteFetch = (routes: Record<string, string>) => {
+    const calls: string[] = [];
+    const fetchFn: typeof fetch = async (input) => {
+      const url =
+        input instanceof URL ? input.toString() : typeof input === 'string' ? input : input.url;
+      calls.push(url);
+      const body = routes[url];
+      if (body === undefined) return new Response('missing', { status: 404 });
+      return new Response(body, { status: 200 });
+    };
+    return { calls, fetchFn };
+  };
+
+  const initialStateFor = async (
+    repo: ReturnType<typeof createUpdateRepository>,
+  ): Promise<TufClientState> => {
+    const routes = makeRouteFetch({
+      [`${base}timestamp.json`]: repo.timestamp1.text,
+      [`${base}1.snapshot.json`]: repo.snapshot1.text,
+      [`${base}1.targets.json`]: repo.targets1.text,
+    });
+    const initial = await fetchTufVerifiedMetadata({
+      root: repo.root1.text,
+      mirrors: repo.mirrors1.text,
+      expectedRootSha256: repo.root1.document_sha256,
+      now: NOW,
+      fetchFn: routes.fetchFn,
+    });
+    expect(initial.valid).toBe(true);
+    return createTufClientState(initial);
+  };
+
+  const updateRoutes = (
+    repo: ReturnType<typeof createUpdateRepository>,
+    overrides: Record<string, string> = {},
+  ) => ({
+    [`${base}2.root.json`]: repo.root2.text,
+    [`${base}2.mirrors.json`]: repo.mirrors2.text,
+    [`${base}timestamp.json`]: repo.timestamp2.text,
+    [`${base}2.snapshot.json`]: repo.snapshot2.text,
+    [`${base}2.targets.json`]: repo.targets2.text,
+    [`${targetsBase}${repo.alphaFilename}`]: repo.alphaContent,
+    [`${targetsBase}${repo.betaFilename}`]: repo.betaContent,
+    ...overrides,
+  });
+
+  it('refreshes across root rotation, fetches verified targets once, and creates install state', async () => {
+    const repo = createUpdateRepository();
+    const oldState = await initialStateFor(repo);
+    const routes = makeRouteFetch(updateRoutes(repo));
+    const result = await updateTufClient({
+      root: repo.root1.text,
+      mirrors: repo.mirrors1.text,
+      expectedRootSha256: repo.root1.document_sha256,
+      previousState: oldState,
+      targetPaths: [repo.alphaPath, repo.betaPath],
+      now: NOW,
+      fetchFn: routes.fetchFn,
+    });
+    expect(result).toMatchObject({
+      valid: true,
+      reason: 'updated',
+      root_updated: true,
+      root_sha256: repo.root2.document_sha256,
+      root_version: 2,
+      target_paths: [repo.alphaPath, repo.betaPath],
+      refresh: { valid: true, reason: 'refreshed', root_updated: true },
+      targets: {
+        valid: true,
+        reason: 'fetched',
+        targets: [
+          { target_path: repo.alphaPath, valid: true, targets_role: 'targets', targets_version: 2 },
+          { target_path: repo.betaPath, valid: true, targets_role: 'targets', targets_version: 2 },
+        ],
+      },
+      install_state: {
+        repository_id: REPOSITORY_ID,
+        targets: {
+          [repo.alphaPath]: {
+            sha256: repo.alphaSha,
+            targets_version: 2,
+            root_sha256: repo.root2.document_sha256,
+            root_version: 2,
+          },
+          [repo.betaPath]: {
+            sha256: repo.betaSha,
+            targets_version: 2,
+            root_sha256: repo.root2.document_sha256,
+            root_version: 2,
+          },
+        },
+      },
+    });
+    expect(
+      result.targets?.targets.map((entry) => entry.document?.bytes.byteLength),
+    ).toEqual([Buffer.byteLength(repo.alphaContent, 'utf8'), Buffer.byteLength(repo.betaContent, 'utf8')]);
+    expect(result.attempts).toEqual([
+      ...result.refresh!.attempts,
+      ...result.targets!.targets.flatMap((entry) => entry.attempts),
+    ]);
+    expect(routes.calls).toEqual([
+      `${base}2.root.json`,
+      `${base}3.root.json`,
+      `${base}2.mirrors.json`,
+      `${base}timestamp.json`,
+      `${base}2.snapshot.json`,
+      `${base}2.targets.json`,
+      `${targetsBase}${repo.alphaFilename}`,
+      `${targetsBase}${repo.betaFilename}`,
+    ]);
+  });
+
+  it('merges previous install state and preserves unrequested targets', async () => {
+    const repo = createUpdateRepository();
+    const oldState = await initialStateFor(repo);
+    const previousInstallState = parseTufInstallState(
+      JSON.stringify({
+        state_version: 1,
+        repository_id: REPOSITORY_ID,
+        targets: {
+          'keep.json': {
+            sha256: SHA256_DIGEST,
+            length: 17,
+            targets_role: 'targets',
+            targets_version: 1,
+            root_sha256: repo.root1.document_sha256,
+            root_version: 1,
+          },
+        },
+      }),
+    );
+    const routes = makeRouteFetch(updateRoutes(repo));
+    const result = await updateTufClient({
+      root: repo.root1.text,
+      mirrors: repo.mirrors1.text,
+      expectedRootSha256: repo.root1.document_sha256,
+      previousState: oldState,
+      previousInstallState,
+      targetPaths: [repo.alphaPath],
+      now: NOW,
+      fetchFn: routes.fetchFn,
+    });
+    expect(result.valid).toBe(true);
+    expect(Object.keys(result.install_state?.targets ?? {})).toEqual(
+      [repo.alphaPath, 'keep.json'].sort(),
+    );
+    expect(result.install_state?.targets[repo.alphaPath]).toMatchObject({
+      sha256: repo.alphaSha,
+      root_version: 2,
+    });
+    expect(result.install_state?.targets['keep.json']).toMatchObject({
+      sha256: SHA256_DIGEST,
+      root_version: 1,
+    });
+    expect(routes.calls).not.toContain(`${targetsBase}${repo.betaFilename}`);
+  });
+
+  it('fails closed on invalid target paths or previous install state before network', async () => {
+    const repo = createUpdateRepository();
+    const routes = makeRouteFetch({});
+    await expect(
+      updateTufClient({
+        root: repo.root1.text,
+        mirrors: repo.mirrors1.text,
+        expectedRootSha256: repo.root1.document_sha256,
+        targetPaths: ['../escape.json'],
+        now: NOW,
+        fetchFn: routes.fetchFn,
+      }),
+    ).resolves.toMatchObject({
+      valid: false,
+      reason: 'TUF_TARGET_PATH_INVALID',
+      target_paths: [],
+      attempts: [],
+    });
+    const mismatchedState = parseTufInstallState(
+      JSON.stringify({ state_version: 1, repository_id: 'other-repo', targets: {} }),
+    );
+    await expect(
+      updateTufClient({
+        root: repo.root1.text,
+        mirrors: repo.mirrors1.text,
+        expectedRootSha256: repo.root1.document_sha256,
+        repositoryId: REPOSITORY_ID,
+        previousInstallState: mismatchedState,
+        targetPaths: [repo.alphaPath],
+        now: NOW,
+        fetchFn: routes.fetchFn,
+      }),
+    ).resolves.toMatchObject({
+      valid: false,
+      reason: 'TUF_INSTALL_STATE_INVALID',
+      attempts: [],
+    });
+    expect(routes.calls).toEqual([]);
+  });
+
+  it('returns refresh success and target failure without install state on target tamper', async () => {
+    const repo = createUpdateRepository();
+    const oldState = await initialStateFor(repo);
+    const routes = makeRouteFetch(
+      updateRoutes(repo, {
+        [`${targetsBase}${repo.alphaFilename}`]: repo.alphaContent.replace('alpha', 'alpHa'),
+      }),
+    );
+    const result = await updateTufClient({
+      root: repo.root1.text,
+      mirrors: repo.mirrors1.text,
+      expectedRootSha256: repo.root1.document_sha256,
+      previousState: oldState,
+      targetPaths: [repo.alphaPath, repo.betaPath],
+      now: NOW,
+      fetchFn: routes.fetchFn,
+    });
+    expect(result).toMatchObject({
+      valid: false,
+      reason: 'TUF_MIRROR_FETCH_FAILED',
+      failed_target_path: repo.alphaPath,
+      refresh: { valid: true, reason: 'refreshed' },
+      targets: { valid: false },
+    });
+    expect(result.install_state).toBeUndefined();
+    expect(routes.calls).not.toContain(`${targetsBase}${repo.betaFilename}`);
   });
 });

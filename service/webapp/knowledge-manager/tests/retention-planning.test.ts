@@ -8,6 +8,7 @@ import {
   type RegistryApiClient,
   type TimeAwareArtifactManifestDetails,
   type TimeAwareGcJobDetails,
+  type TimeAwareGcJobExecutions,
   type TimeAwareGcPlanPreview,
   type TimeAwareGcPlanReason,
   type TimeAwareRetentionRootAnalysis,
@@ -110,6 +111,34 @@ const gcJobDetailsFixture: TimeAwareGcJobDetails = {
   gc_job: gcJobFixture,
   retention_roots: [root1],
 };
+const gcJobExecutionsFixture: TimeAwareGcJobExecutions = {
+  gc_job: gcJobFixture,
+  execution_version: 2,
+  executions: [
+    {
+      urn: 'urn:sg:gc-job-execution:job-1:v1',
+      properties: {
+        job_id: 'job-1',
+        execution_version: 1,
+        operation: 'execute',
+        execution_mode: 'plan_only',
+        author: 'ops',
+        candidate_blob_count: 0,
+      },
+    },
+    {
+      urn: 'urn:sg:gc-job-execution:job-1:v2',
+      properties: {
+        job_id: 'job-1',
+        execution_version: 2,
+        operation: 'replan',
+        execution_mode: 'plan_only',
+        author: 'ops',
+        candidate_blob_count: 1,
+      },
+    },
+  ],
+};
 
 const protectReason: TimeAwareGcPlanReason = {
   code: 'retention_root_protects_commit',
@@ -177,6 +206,7 @@ function makeRetentionApp(
     listJobs?: () => Promise<{ gc_jobs: TimeAwareSummary[] }>;
     getManifest?: (manifestId: string) => Promise<TimeAwareArtifactManifestDetails>;
     getGcJob?: (jobId: string) => Promise<TimeAwareGcJobDetails>;
+    getGcJobExecutions?: (jobId: string) => Promise<TimeAwareGcJobExecutions>;
     analyze?: (
       rootId: string,
       opts?: TemporalOpts,
@@ -190,6 +220,7 @@ function makeRetentionApp(
     jobs: 0,
     manifestGets: [] as string[],
     gcJobGets: [] as string[],
+    gcJobExecutionGets: [] as string[],
     analyses: [] as Array<{ rootId: string; opts: TemporalOpts | undefined }>,
     plans: [] as Array<{ rootId: string; opts: TemporalOpts | undefined }>,
   };
@@ -218,6 +249,11 @@ function makeRetentionApp(
       calls.gcJobGets.push(jobId);
       if (options.getGcJob) return await options.getGcJob(jobId);
       return gcJobDetailsFixture;
+    },
+    listGcJobExecutions: async (jobId: string) => {
+      calls.gcJobExecutionGets.push(jobId);
+      if (options.getGcJobExecutions) return await options.getGcJobExecutions(jobId);
+      return gcJobExecutionsFixture;
     },
     analyzeRetentionRoot: async (rootId: string, opts?: TemporalOpts) => {
       calls.analyses.push({ rootId, opts });
@@ -264,6 +300,9 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
         if (pathname === '/v1/time-aware/manifests') body = { manifests: [manifestFixture] };
         else if (pathname === '/v1/time-aware/manifests/m%2F1') body = manifestDetailsFixture;
         else if (pathname === '/v1/time-aware/gc-jobs/job%2F1') body = gcJobDetailsFixture;
+        else if (pathname === '/v1/time-aware/gc-jobs/job%2F1/executions') {
+          body = gcJobExecutionsFixture;
+        }
         else if (pathname === '/v1/time-aware/retention-roots') {
           body = { retention_roots: [root1] };
         } else if (pathname.endsWith('/analysis')) body = analysisFixture;
@@ -292,6 +331,9 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
     ).resolves.toEqual(gcPlanFixture);
     await expect(client.listGcJobs()).resolves.toEqual({ gc_jobs: [gcJobFixture] });
     await expect(client.getGcJob('job/1')).resolves.toEqual(gcJobDetailsFixture);
+    await expect(client.listGcJobExecutions('job/1')).resolves.toEqual(
+      gcJobExecutionsFixture,
+    );
 
     expect(seen.map((entry) => entry.url)).toEqual([
       `${apiOrigin}/v1/time-aware/manifests`,
@@ -302,6 +344,7 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
       `${apiOrigin}/v1/time-aware/retention-roots/root-1/gc-plan?valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/gc-jobs`,
       `${apiOrigin}/v1/time-aware/gc-jobs/job%2F1`,
+      `${apiOrigin}/v1/time-aware/gc-jobs/job%2F1/executions`,
     ]);
     for (const entry of seen) {
       expect(entry.method).toBe('GET');
@@ -351,6 +394,7 @@ describe('GET /retention', () => {
       jobs: 1,
       manifestGets: [],
       gcJobGets: [],
+      gcJobExecutionGets: [],
       analyses: [],
       plans: [],
     });
@@ -471,6 +515,7 @@ describe('GET /retention', () => {
     const html = await res.text();
     expect(calls.manifestGets).toEqual(['manifest-1']);
     expect(calls.gcJobGets).toEqual(['job-1']);
+    expect(calls.gcJobExecutionGets).toEqual(['job-1']);
     expect(calls.analyses).toEqual([]);
     expect(calls.plans).toEqual([]);
     expect(html).toContain('id="retention-manifest-detail-panel"');
@@ -484,6 +529,9 @@ describe('GET /retention', () => {
     expect(html).toContain('GC job detail <code>job-1</code>');
     expect(html).toContain('id="retention-gc-job-retention-roots"');
     expect(html).toContain('urn:sg:retention-root:root-1');
+    expect(html).toContain('id="retention-gc-job-executions-panel"');
+    expect(html).toContain('id="retention-gc-job-executions"');
+    expect(html).toContain('urn:sg:gc-job-execution:job-1:v2');
     expect(html).toContain('Clear GC job selection');
     expect(html).toContain('value="manifest-1"');
     expect(html).toContain('value="job-1"');
@@ -594,6 +642,7 @@ describe('GET /retention', () => {
       jobs: 0,
       manifestGets: [],
       gcJobGets: [],
+      gcJobExecutionGets: [],
       analyses: [],
       plans: [],
     });
@@ -610,6 +659,7 @@ describe('GET /retention', () => {
     expect(trimmedHtml).toContain('value="job-1"');
     expect(calls.manifestGets).toEqual(['manifest-1']);
     expect(calls.gcJobGets).toEqual(['job-1']);
+    expect(calls.gcJobExecutionGets).toEqual(['job-1']);
 
     const longManifest = 'm'.repeat(500);
     const longJob = 'j'.repeat(500);
@@ -619,10 +669,12 @@ describe('GET /retention', () => {
     expect(boundary.status).toBe(200);
     expect(calls.manifestGets.at(-1)).toBe(longManifest);
     expect(calls.gcJobGets.at(-1)).toBe(longJob);
+    expect(calls.gcJobExecutionGets.at(-1)).toBe(longJob);
 
     const callsBeforeInvalid = {
       manifestGets: calls.manifestGets.length,
       gcJobGets: calls.gcJobGets.length,
+      gcJobExecutionGets: calls.gcJobExecutionGets.length,
       manifests: calls.manifests,
       roots: calls.roots,
       jobs: calls.jobs,
@@ -649,6 +701,7 @@ describe('GET /retention', () => {
     expect(hostileHtml).not.toContain('<script>alert(');
     expect(calls.manifestGets).toHaveLength(callsBeforeInvalid.manifestGets);
     expect(calls.gcJobGets).toHaveLength(callsBeforeInvalid.gcJobGets);
+    expect(calls.gcJobExecutionGets).toHaveLength(callsBeforeInvalid.gcJobExecutionGets);
     expect(calls.manifests).toBe(callsBeforeInvalid.manifests);
     expect(calls.roots).toBe(callsBeforeInvalid.roots);
     expect(calls.jobs).toBe(callsBeforeInvalid.jobs);
@@ -674,6 +727,7 @@ describe('GET /retention', () => {
     expect(missingHtml).toContain('id="retention-gc-jobs-table"');
     expect(missingHtml).not.toContain('id="retention-manifest-detail-panel"');
     expect(missingHtml).not.toContain('id="retention-gc-job-detail-panel"');
+    expect(missingHtml).not.toContain('id="retention-gc-job-executions-panel"');
     expect(missingHtml).toContain('value="missing"');
   });
 
@@ -814,6 +868,25 @@ describe('GET /retention', () => {
     expect(analysisHtml).toContain('GC plan preview <code>root-1</code>');
     expect(analysisHtml).toContain('id="retention-gc-protected-commits"');
     expect(analysisHtml).toContain('Clear root selection');
+
+    const executionsFailure = makeRetentionApp({
+      getGcJobExecutions: async () => {
+        throw new RegistryApiError(
+          'GC execution history unavailable.',
+          503,
+          'GC_EXECUTIONS_UNAVAILABLE',
+        );
+      },
+    });
+    const executionsFailureRes = await executionsFailure.app.request(
+      '/retention?gc_job_id=job-1',
+    );
+    expect(executionsFailureRes.status).toBe(503);
+    const executionsFailureHtml = await executionsFailureRes.text();
+    expect(executionsFailureHtml).toContain('GC execution history unavailable.');
+    expect(executionsFailureHtml).toContain('id="retention-gc-jobs-table"');
+    expect(executionsFailureHtml).toContain('id="retention-gc-job-detail-panel"');
+    expect(executionsFailureHtml).not.toContain('id="retention-gc-job-executions-panel"');
 
     const precedence = makeRetentionApp({
       analyze: async () => {

@@ -147,6 +147,10 @@ import type {
   RegistryGetGcJobOutput,
 } from '../../contracts/tools/registry-get-gc-job.js';
 import type {
+  RegistryListGcJobExecutionsInput,
+  RegistryListGcJobExecutionsOutput,
+} from '../../contracts/tools/registry-list-gc-job-executions.js';
+import type {
   RegistrySearchInput,
   RegistrySearchOutput,
 } from '../../contracts/tools/registry-search.js';
@@ -757,6 +761,17 @@ export class RegistryServiceConnector implements RegistryConnector {
     _ctx: ExecutionContext,
   ): Promise<RegistryGetGcJobOutput> {
     const got = await this.requireTimeAware().getGcJobDetails({
+      gc_job_urn: gcJobUrn(input.job_id),
+    });
+    if (!got) throw gcJobNotFoundError();
+    return got;
+  }
+
+  async listGcJobExecutions(
+    input: RegistryListGcJobExecutionsInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryListGcJobExecutionsOutput> {
+    const got = await this.requireTimeAware().getGcJobExecutions({
       gc_job_urn: gcJobUrn(input.job_id),
     });
     if (!got) throw gcJobNotFoundError();

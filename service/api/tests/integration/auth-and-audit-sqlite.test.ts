@@ -171,6 +171,29 @@ describe('api write auth and audit', () => {
       );
       expect(transitionedWorkspace.status).toBe(200);
 
+      const gcRoot = await deps.timeAwareCore.createRetentionRoot({
+        root_id: 'gc-audit-root',
+        root_kind: 'release',
+      });
+      await deps.timeAwareCore.createGcJob({
+        job_id: 'gc-audit-job',
+        author: 'jane',
+        retention_root_urns: [gcRoot.value.urn],
+      });
+      await deps.timeAwareCore.executeGcJob({ job_id: 'gc-audit-job', author: 'jane' });
+      const replannedGcJob = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'jane', expected_version: 1 }),
+        },
+      );
+      expect(replannedGcJob.status).toBe(200);
+
       const db = await deps.db.getDb();
       const rows = await db.all<
         Array<{
@@ -206,6 +229,12 @@ describe('api write auth and audit', () => {
             policy_effect: 'allow',
             policy_reason: 'transitioned',
             path: '/v1/time-aware/workspaces/ws-nested/transition',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'replanned',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
           }),
         ]),
       );

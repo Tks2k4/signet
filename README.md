@@ -160,7 +160,8 @@ For the readiness battery and safe-to-use read surfaces, see
   only), governance event feed + SSE stream, time-aware commits/refs/tags/
   workspaces/manifests/retention-roots/GC-job planning (including optimistic
   mutable ref pointer moves and versioned workspace lifecycle transitions with
-  append-only `POINTER_HISTORY` and versioned history reads), and per-artifact
+  append-only `POINTER_HISTORY` and versioned history reads, plus immutable GC
+  job execution history and explicit plan-only replanning), and per-artifact
   WORM reporting.
 - Canonical management API with generated OpenAPI 3.1 spec and Swagger UI
   (`GET /v1/openapi.json`, `GET /v1/docs`).

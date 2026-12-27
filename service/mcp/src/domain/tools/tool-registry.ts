@@ -103,6 +103,10 @@ import {
   RegistryGetGcJobOutputSchema,
 } from '../../contracts/tools/registry-get-gc-job.js';
 import {
+  RegistryListGcJobExecutionsInputSchema,
+  RegistryListGcJobExecutionsOutputSchema,
+} from '../../contracts/tools/registry-list-gc-job-executions.js';
+import {
   RegistryVerifyPublicationInputSchema,
   RegistryVerifyPublicationOutputSchema,
 } from '../../contracts/tools/registry-verify-publication.js';
@@ -636,6 +640,15 @@ export class ToolRegistry {
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetGcJobInputSchema,
         outputSchema: RegistryGetGcJobOutputSchema,
+      },
+      {
+        name: ToolName.RegistryListGcJobExecutions,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware GC job execution history for job_id: current GC job summary plus execution_version and version-ascending immutable plan-only execution snapshots (author, counts, per-root summaries). Missing jobs return GC_JOB_NOT_FOUND; no writes, job creation, execution, replanning, or physical deletion.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryListGcJobExecutionsInputSchema,
+        outputSchema: RegistryListGcJobExecutionsOutputSchema,
       },
       {
         name: ToolName.RegistryListTasks,

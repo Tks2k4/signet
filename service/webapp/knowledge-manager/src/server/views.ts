@@ -56,6 +56,7 @@ import type {
   TimeAwareArtifactManifestDetails,
   TimeAwareCommitDetails,
   TimeAwareGcJobDetails,
+  TimeAwareGcJobExecutions,
   TimeAwareGcPlanBlocker,
   TimeAwareGcPlanItem,
   TimeAwareGcPlanPreview,
@@ -5134,6 +5135,27 @@ function renderRetentionManifestDetailPanel(
   </section>`;
 }
 
+function renderRetentionGcJobExecutionsPanel(
+  input: TimeAwareGcJobExecutions,
+): string {
+  return `<section class="panel" id="retention-gc-job-executions-panel">
+    <h2>GC job executions <code>${escapeHtml(
+      retentionGcJobId(input.gc_job) || input.gc_job.urn,
+    )}</code></h2>
+    <p class="muted">Current execution version ${escapeHtml(
+      String(input.execution_version),
+    )}; ${escapeHtml(String(input.executions.length))} recorded snapshot${
+      input.executions.length === 1 ? '' : 's'
+    } (version ascending). Immutable plan-only execution evidence; no execution, replan, deletion, or reclamation controls are exposed.</p>
+    ${renderTimeAwareSummaryTable(
+      'Execution history',
+      input.executions,
+      'retention-gc-job-executions',
+      'No GC job executions recorded.',
+    )}
+  </section>`;
+}
+
 function renderRetentionGcJobDetailPanel(
   details: TimeAwareGcJobDetails,
   clearHref: string,
@@ -5315,6 +5337,7 @@ export function renderRetentionPlanning(input: {
   retentionRoots?: TimeAwareSummary[];
   gcJobs?: TimeAwareSummary[];
   gcJobDetails?: TimeAwareGcJobDetails;
+  gcJobExecutions?: TimeAwareGcJobExecutions;
   retentionAnalysis?: TimeAwareRetentionRootAnalysis;
   gcPlanPreview?: TimeAwareGcPlanPreview;
   error?: string;
@@ -5397,6 +5420,10 @@ export function renderRetentionPlanning(input: {
         buildRetentionHref(values, { gcJobId: '' }),
       )
     : '';
+  const gcJobExecutionsSection =
+    input.gcJobDetails && input.gcJobExecutions
+      ? renderRetentionGcJobExecutionsPanel(input.gcJobExecutions)
+      : '';
 
   return renderPage(
     'Retention planning',
@@ -5411,6 +5438,7 @@ export function renderRetentionPlanning(input: {
       ${gcPlanSection}
       ${gcJobsSection}
       ${gcJobDetailSection}
+      ${gcJobExecutionsSection}
     `,
     input.page,
   );

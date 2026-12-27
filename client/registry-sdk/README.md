@@ -98,11 +98,13 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 - `previewGcPlan(rootId, { valid_at?, transaction_as_of? })`
 - `listGcJobs()`
 - `getGcJob(jobId)` — GC job summary and linked retention roots
+- `listGcJobExecutions(jobId)` — GC job summary plus version-sorted immutable plan-only execution history
 
 These wrap the anonymous read-only `/v1/time-aware/*` management reads
 (temporal filters over commit and pointer metadata, navigation details,
 version-sorted ref and workspace lifecycle history, manifest/GC job details,
-retention-root analysis, GC plan preview, and GC job summaries). List filters
+GC job execution history, retention-root analysis, GC plan preview, and GC job
+summaries). List filters
 require both pointer metadata and target/base commit visibility; detail reads
 return 404 outside visibility. They never create commits, workspaces, or GC
 jobs and never execute GC.

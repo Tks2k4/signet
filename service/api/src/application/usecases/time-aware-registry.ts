@@ -117,6 +117,10 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.getGcJobDetails(input);
   }
 
+  async getGcJobExecutions(input: { gc_job_urn: string }) {
+    return await this.registry.getGcJobExecutions(input);
+  }
+
   async createGcJob(input: { job_id: string; author: string; retention_root_urns: string[]; grace_period_days?: number }) {
     return await this.registry.createGcJob({
       job_id: input.job_id,
@@ -128,6 +132,10 @@ export class TimeAwareRegistryUseCase {
 
   async executeGcJob(input: { job_id: string; author: string }) {
     return await this.registry.executeGcJob(input);
+  }
+
+  async replanGcJob(input: { job_id: string; author: string; expected_version: number }) {
+    return await this.registry.replanGcJob(input);
   }
 
   async createDraftWorkspaceFromRef(input: { ref_name: string; workspace_id: string } & CreateDraftWorkspaceFromRefInput) {

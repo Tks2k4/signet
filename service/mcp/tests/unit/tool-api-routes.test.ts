@@ -64,6 +64,7 @@ describe('Tool API routes', () => {
       'registry.preview_gc_plan',
       'registry.list_gc_jobs',
       'registry.get_gc_job',
+      'registry.list_gc_job_executions',
       'registry.list_tasks',
       'registry.get_task',
       'registry.verify_publication',
@@ -1648,6 +1649,7 @@ describe('Tool API routes', () => {
       author: 'alice',
       retention_root_urns: [root.value.urn],
     });
+    await deps.timeAwareCore.executeGcJob({ job_id: 'job-1', author: 'alice' });
     const manifest = await deps.timeAwareCore.createArtifactManifest({
       manifest_id: 'manifest-1',
       author: 'alice',
@@ -1920,6 +1922,25 @@ describe('Tool API routes', () => {
         retention_roots: [{ urn: root.value.urn }],
       },
     });
+    await expect(
+      (await execute('registry.list_gc_job_executions', { job_id: 'job-1' })).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: {
+        gc_job: { urn: 'urn:sg:gc-job:job-1' },
+        execution_version: 1,
+        executions: [
+          {
+            urn: 'urn:sg:gc-job-execution:job-1:v1',
+            properties: {
+              operation: 'execute',
+              execution_version: 1,
+              execution_mode: 'plan_only',
+            },
+          },
+        ],
+      },
+    });
 
     for (const [tool, raw_input, code, message] of [
       ['registry.get_commit', { commit_id: 'missing' }, 'COMMIT_NOT_FOUND', 'Commit not found.'],
@@ -1961,6 +1982,12 @@ describe('Tool API routes', () => {
         'GC_JOB_NOT_FOUND',
         'GC job not found.',
       ],
+      [
+        'registry.list_gc_job_executions',
+        { job_id: 'missing' },
+        'GC_JOB_NOT_FOUND',
+        'GC job not found.',
+      ],
     ] as const) {
       const res = await execute(tool, raw_input);
       const body = (await res.json()) as Record<string, unknown>;
@@ -1997,6 +2024,9 @@ describe('Tool API routes', () => {
       ['registry.get_gc_job', {}],
       ['registry.get_gc_job', { job_id: '' }],
       ['registry.get_gc_job', { job_id: 'x'.repeat(501) }],
+      ['registry.list_gc_job_executions', {}],
+      ['registry.list_gc_job_executions', { job_id: '' }],
+      ['registry.list_gc_job_executions', { job_id: 'x'.repeat(501) }],
     ] as const) {
       const res = await execute(tool, raw_input);
       expect(res.status, `${tool} ${JSON.stringify(raw_input)}`).toBe(400);

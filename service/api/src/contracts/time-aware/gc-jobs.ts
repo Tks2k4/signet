@@ -18,5 +18,19 @@ export const CreateGcJobOutputSchema = z.object({
   created: z.boolean(),
 });
 
+export const ReplanGcJobInputSchema = z.object({
+  author: z.string().min(1).max(200),
+  expected_version: z.number().int().min(0).max(2_147_483_647),
+});
+
+export const ReplanGcJobOutputSchema = z.object({
+  gc_job: TimeAwareSummarySchema,
+  execution_version: z.number().int().positive(),
+  changed: z.boolean(),
+  execution_entry: TimeAwareSummarySchema,
+});
+
 export type CreateGcJobInput = z.infer<typeof CreateGcJobInputSchema>;
 export type ExecuteGcJobInput = z.infer<typeof ExecuteGcJobInputSchema>;
+export type ReplanGcJobInput = z.infer<typeof ReplanGcJobInputSchema>;
+export type ReplanGcJobOutput = z.infer<typeof ReplanGcJobOutputSchema>;

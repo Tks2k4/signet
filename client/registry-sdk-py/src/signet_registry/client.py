@@ -651,6 +651,11 @@ class RegistryClient:
     def get_gc_job(self, job_id: str) -> dict[str, Any]:
         return self._get_json(f"/v1/time-aware/gc-jobs/{_segment(job_id)}")
 
+    def list_gc_job_executions(self, job_id: str) -> dict[str, Any]:
+        return self._get_json(
+            f"/v1/time-aware/gc-jobs/{_segment(job_id)}/executions"
+        )
+
     def get_attention(
         self,
         *,

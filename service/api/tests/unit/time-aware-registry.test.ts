@@ -8,6 +8,8 @@ import { FsCasArtifactStore } from '../../../../service/registry/domain/signet/d
 import { InMemoryGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/graph-store.js';
 import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
 import {
+  gcJobExecutionUrn,
+  gcJobUrn,
   pointerHistoryUrn,
   refUrn,
   workspaceUrn,
@@ -1937,6 +1939,126 @@ describe('time-aware registry core', () => {
         pointer_version: 1,
         history: [{ urn: pointerHistoryUrn('workspace', 'temporal-ws', 1) }],
       });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes GC execution replans, supports legacy jobs, and rejects corrupted execution chains', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-executions-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const commit = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const root = await core.createRetentionRoot({
+        root_id: 'root-1',
+        root_kind: 'release',
+        commit_urns: [commit.value.urn],
+      });
+
+      // Legacy completed job without execution_version defaults to version 0.
+      const legacyUrn = gcJobUrn('legacy-gc');
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: 'legacy-gc',
+          author: 'alice',
+          status: 'completed',
+          execution_mode: 'plan_only',
+          created_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: root.value.urn,
+        predicate: 'sg:analyzesRetentionRoot',
+        properties: {},
+      });
+      await expect(core.getGcJobExecutions({ gc_job_urn: legacyUrn })).resolves.toMatchObject({
+        execution_version: 0,
+        executions: [],
+      });
+      const legacyPayload = {
+        job_id: 'legacy-gc',
+        author: 'bob',
+        expected_version: 0,
+      };
+      const legacyReplan = await core.replanGcJob(legacyPayload);
+      expect(legacyReplan.changed).toBe(true);
+      expect(legacyReplan.execution_version).toBe(1);
+      expect(legacyReplan.execution_entry.properties).toMatchObject({
+        operation: 'replan',
+        execution_version: 1,
+        analyzed_root_count: 1,
+      });
+      const legacyReplay = await core.replanGcJob(legacyPayload);
+      expect(legacyReplay.changed).toBe(false);
+      expect(legacyReplay.execution_entry.urn).toBe(gcJobExecutionUrn('legacy-gc', 1));
+
+      // Concurrent identical replans converge on a single execution version.
+      const job = await core.createGcJob({
+        job_id: 'race-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'race-gc', author: 'alice' });
+      const racePayload = { job_id: 'race-gc', author: 'bob', expected_version: 1 };
+      const raceResults = await Promise.all([
+        core.replanGcJob(racePayload),
+        core.replanGcJob(racePayload),
+      ]);
+      expect(raceResults.map((result) => result.changed).sort()).toEqual([false, true]);
+      const raceHistory = await core.getGcJobExecutions({ gc_job_urn: job.value.urn });
+      expect(raceHistory?.executions.map((entry) => entry.properties['execution_version'])).toEqual([
+        1, 2,
+      ]);
+
+      // Concurrent conflicting replans leave one winner and reject the other.
+      const conflictJob = await core.createGcJob({
+        job_id: 'conflict-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'conflict-gc', author: 'alice' });
+      const conflictSettled = await Promise.allSettled([
+        core.replanGcJob({ job_id: 'conflict-gc', author: 'bob', expected_version: 1 }),
+        core.replanGcJob({ job_id: 'conflict-gc', author: 'carol', expected_version: 1 }),
+      ]);
+      expect(conflictSettled.filter((entry) => entry.status === 'fulfilled')).toHaveLength(1);
+      const denied = conflictSettled.filter((entry) => entry.status === 'rejected');
+      expect(denied).toHaveLength(1);
+      expect((denied[0] as PromiseRejectedResult).reason).toMatchObject({
+        code: 'GC_JOB_REPLAN_CONFLICT',
+      });
+      const conflictHistory = await core.getGcJobExecutions({
+        gc_job_urn: conflictJob.value.urn,
+      });
+      expect(conflictHistory?.execution_version).toBe(2);
+      expect(conflictHistory?.executions).toHaveLength(2);
+
+      // Replay validates the full execution chain.
+      await graph.upsertNode({
+        urn: gcJobExecutionUrn('conflict-gc', 1),
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: {
+          job_id: 'conflict-gc',
+          job_urn: conflictJob.value.urn,
+          execution_version: 1,
+          operation: 'tampered',
+          execution_mode: 'plan_only',
+          author: 'mallory',
+        },
+      });
+      const winnerAuthor = conflictHistory?.executions[1]?.properties['author'];
+      await expect(
+        core.replanGcJob({
+          job_id: 'conflict-gc',
+          author: String(winnerAuthor),
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

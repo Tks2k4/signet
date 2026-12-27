@@ -85,10 +85,12 @@ It is intentionally thin:
 - an anonymous read-only retention and GC planning page (`/retention`) over
   `GET /v1/time-aware/manifests`, `/manifests/{manifestId}`, `/retention-roots`,
   `/retention-roots/{rootId}/analysis`, `/retention-roots/{rootId}/gc-plan`,
-  `/gc-jobs`, and `/gc-jobs/{jobId}`: lists artifact manifests, retention roots
-  (with inspect-plan links), and GC jobs, plus exact manifest detail (blobs and
-  including commits) and exact GC job detail (linked retention roots and
-  plan-only execution state); optional `valid_at`/`transaction_as_of` temporal
+  `/gc-jobs`, `/gc-jobs/{jobId}`, and `/gc-jobs/{jobId}/executions`: lists
+  artifact manifests, retention roots (with inspect-plan links), and GC jobs,
+  plus exact manifest detail (blobs and including commits), exact GC job detail
+  (linked retention roots and plan-only execution state), and the selected GC
+  job's version-sorted execution history panel; optional
+  `valid_at`/`transaction_as_of` temporal
   filters (ISO-like, up to 100 characters) and optional
   `root_id`/`manifest_id`/`gc_job_id` selection (up to 500 characters each) are
   trimmed and validated locally with joined status
@@ -99,8 +101,8 @@ It is intentionally thin:
   blockers) with
   empty states and clear-selection links preserving temporal filters; read
   failures fail soft per list/root section with joined/deduped errors and 5xx
-  status precedence; all values are escaped and no GC job creation/execution,
-  deletion, or draft controls are exposed
+  status precedence; all values are escaped and no GC job
+  creation/execution/replanning, deletion, or draft controls are exposed
 - an anonymous read-only usage signals and reliability feedback page
   (`/usage`) over `GET /v1/usage-signals` and `GET /v1/usage-feedback`:
   optional exact `publication_urn` (up to 500 characters) or
@@ -410,7 +412,7 @@ Current lightweight graph UI:
 - `GET /attestations` (anonymous read-only skill/agent version attestation list over `GET /v1/skills/{skillKey}/versions/{version}/attestations` and `GET /v1/agents/{agentKey}/versions/{version}/attestations`; GET query parameters `entity_type` (`skill`/`agent`), `entity_key` (1–200 API-charset characters), and positive integer `version` validated locally with 400 and no API call on invalid or partial input; renders predicate/verification/subject/artifact details; no attach/verify/write controls)
 - `GET /de-facto-terms` (anonymous read-only de facto vocabulary terms and advisory corpus analysis over `GET /v1/de-facto-terms` and `GET /v1/de-facto-terms/analysis`; GET query parameters `status` (`candidate`/`promoted`/`rejected`) and `ontology_version` (≤200) validated locally with 400 and no API call on invalid input; fail-soft per section; no recording, review/promotion, ontology mutation, or write controls)
 - `GET /time-aware` (anonymous read-only time-aware navigation for commits/refs/tags/workspaces over the corresponding `/v1/time-aware/*` GET routes, including the selected ref's version-sorted pointer history panel via `GET /v1/time-aware/refs/{refName}/history` and the selected workspace's lifecycle history panel via `GET /v1/time-aware/workspaces/{workspaceId}/history`; GET query parameters `valid_at`/`transaction_as_of` (ISO-like, ≤100; applied to list visibility and forwarded to commit/ref/tag/workspace detail reads and history reads), `commit_urn`/`base_commit_urn` (≤500), and `commit_id`/`ref_name`/`tag_name`/`workspace_id` (≤500) validated locally with 400 and no API call on invalid input; fail-soft sections; no create/execute/move/transition/draft controls)
-- `GET /retention` (anonymous read-only time-aware retention/GC planning over `GET /v1/time-aware/manifests`, `/manifests/{manifestId}`, `/retention-roots`, `/retention-roots/{rootId}/analysis`, `/retention-roots/{rootId}/gc-plan`, `/gc-jobs`, and `/gc-jobs/{jobId}`; GET query parameters `valid_at`/`transaction_as_of` (ISO-like, ≤100) and `root_id`/`manifest_id`/`gc_job_id` (≤500 each) validated locally with 400 and no API call on invalid input; renders exact manifest detail with blobs/including commits and exact GC job detail with linked retention roots; fail-soft sections; no create/execute/delete/draft controls)
+- `GET /retention` (anonymous read-only time-aware retention/GC planning over `GET /v1/time-aware/manifests`, `/manifests/{manifestId}`, `/retention-roots`, `/retention-roots/{rootId}/analysis`, `/retention-roots/{rootId}/gc-plan`, `/gc-jobs`, `/gc-jobs/{jobId}`, and `/gc-jobs/{jobId}/executions`; GET query parameters `valid_at`/`transaction_as_of` (ISO-like, ≤100) and `root_id`/`manifest_id`/`gc_job_id` (≤500 each) validated locally with 400 and no API call on invalid input; renders exact manifest detail with blobs/including commits, exact GC job detail with linked retention roots, and the selected GC job's version-sorted execution history panel; fail-soft sections; no create/execute/replan/delete/draft controls)
 - `GET /usage` (anonymous read-only usage signal and reliability feedback inspection over `GET /v1/usage-signals` and `GET /v1/usage-feedback`; GET query parameters `publication_urn` (≤500), `artifact_sha256` (64 hex), and `window_days` (`30`/`90`) validated locally with 400 and no API call on invalid input; at most one target, blank renders guidance without API calls; fail-soft signal/feedback sections; advisory feedback only, no writes)
 - `GET /artifact-retention` (anonymous read-only artifact WORM immutability report over `GET /v1/artifacts/{sha256}/retention`; GET query parameters `sha256` (64 lowercase hex) or `artifact_urn` (`urn:sg:artifact:sha256:<64 lowercase hex>`) validated locally with 400 and no API call on invalid input; blank renders guidance without API calls; no write/retention controls)
 - `GET /artifacts` (anonymous read-only artifact bytes viewer over `GET /v1/artifacts/{sha256}`; GET query parameters `sha256` or `artifact_urn` validated locally with 400 and no API call on invalid or dual-target input; blank renders guidance without API calls; response streamed with only the first 64 KiB retained and verified locally against required `Content-Digest` and the requested SHA-256 fail-closed, escaped text preview capped at 64 KiB with binary/empty states; each successful fetch records the API's best-effort aggregate `artifact_fetch` usage signal; no upload/delete/retention controls)

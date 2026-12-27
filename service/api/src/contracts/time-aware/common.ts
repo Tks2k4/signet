@@ -49,6 +49,12 @@ export const TimeAwareGcJobDetailsSchema = z.object({
   retention_roots: z.array(TimeAwareSummarySchema),
 });
 
+export const TimeAwareGcJobExecutionsSchema = z.object({
+  gc_job: TimeAwareSummarySchema,
+  execution_version: z.number().int().min(0),
+  executions: z.array(TimeAwareSummarySchema),
+});
+
 export const TimeAwareRetentionRootAnalysisSchema = z.object({
   retention_root: TimeAwareSummarySchema,
   direct_commits: z.array(TimeAwareSummarySchema),

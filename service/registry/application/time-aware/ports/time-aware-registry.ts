@@ -102,6 +102,25 @@ export type TimeAwareGcJobDetails = {
   retention_roots: TimeAwareSummary[];
 };
 
+export type TimeAwareGcJobExecutions = {
+  gc_job: TimeAwareSummary;
+  execution_version: number;
+  executions: TimeAwareSummary[];
+};
+
+export type TimeAwareGcJobReplanInput = {
+  job_id: string;
+  author: string;
+  expected_version: number;
+};
+
+export type TimeAwareGcJobReplanResult = {
+  value: TimeAwareSummary;
+  changed: boolean;
+  execution_version: number;
+  execution_entry: TimeAwareSummary;
+};
+
 export type TimeAwareRetentionRootAnalysis = {
   retention_root: TimeAwareSummary;
   direct_commits: TimeAwareSummary[];
@@ -253,6 +272,8 @@ export interface TimeAwareRegistry {
   createGcJob(input: TimeAwareGcJobInput): Promise<CreateResult<TimeAwareSummary>>;
   getGcJob(input: { gc_job_urn: string }): Promise<TimeAwareSummary | null>;
   getGcJobDetails(input: { gc_job_urn: string }): Promise<TimeAwareGcJobDetails | null>;
+  getGcJobExecutions(input: { gc_job_urn: string }): Promise<TimeAwareGcJobExecutions | null>;
   listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }>;
   executeGcJob(input: { job_id: string; author: string }): Promise<TimeAwareSummary>;
+  replanGcJob(input: TimeAwareGcJobReplanInput): Promise<TimeAwareGcJobReplanResult>;
 }

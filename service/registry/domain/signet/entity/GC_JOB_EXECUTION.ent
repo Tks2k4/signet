@@ -1,0 +1,10 @@
+name: GC_JOB_EXECUTION
+doc: Immutable non-destructive GC job plan execution snapshot.
+urn_template: "urn:sg:gc-job-execution:{encoded_job_id}:v{version}"
+key_fields:
+  - job_id
+  - execution_version
+aspects:
+  - GcJobExecutionProperties
+  - Ownership
+  - Tags

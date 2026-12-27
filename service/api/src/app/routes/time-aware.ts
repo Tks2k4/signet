@@ -22,6 +22,7 @@ import {
   TimeAwareCommitDetailsSchema,
   TimeAwareCommitFilterSchema,
   TimeAwareGcJobDetailsSchema,
+  TimeAwareGcJobExecutionsSchema,
   TimeAwareGcPlanPreviewSchema,
   TimeAwareRefDetailsSchema,
   TimeAwareRetentionRootAnalysisSchema,
@@ -41,6 +42,8 @@ import {
   CreateGcJobInputSchema,
   CreateGcJobOutputSchema,
   ExecuteGcJobInputSchema,
+  ReplanGcJobInputSchema,
+  ReplanGcJobOutputSchema,
 } from '../../contracts/time-aware/gc-jobs.js';
 import {
   MoveRefInputSchema,
@@ -281,6 +284,17 @@ const getGcJobRoute = createRoute({
   },
 });
 
+const getGcJobExecutionsRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/gc-jobs/{jobId}/executions',
+  request: { params: z.object({ jobId: z.string() }) },
+  responses: {
+    200: { content: { 'application/json': { schema: TimeAwareGcJobExecutionsSchema } }, description: 'Get GC job execution history' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job id' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
+  },
+});
+
 const createGcJobRoute = createRoute({
   method: 'post',
   path: '/v1/time-aware/gc-jobs',
@@ -307,6 +321,22 @@ const executeGcJobRoute = createRoute({
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job execute payload' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Not found' },
     409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const replanGcJobRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/gc-jobs/{jobId}/replan',
+  request: {
+    params: z.object({ jobId: z.string() }),
+    body: { content: { 'application/json': { schema: ReplanGcJobInputSchema } } },
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: ReplanGcJobOutputSchema } }, description: 'GC job replanned (or idempotent replay)' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job replan payload' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job replan version or state conflict' },
     500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
@@ -728,6 +758,18 @@ export function registerTimeAwareRoutes(
     return c.json(got, 200);
   });
 
+  app.openapi(getGcJobExecutionsRoute, async (c) => {
+    const jobId = c.req.param('jobId');
+    if (!jobId) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid GC job id.' } }, 400);
+    }
+    const got = await deps.timeAware.getGcJobExecutions({ gc_job_urn: gcJobUrn(jobId) });
+    if (!got) {
+      return c.json({ error: { code: 'GC_JOB_NOT_FOUND', message: 'GC job not found.' } }, 404);
+    }
+    return c.json(got, 200);
+  });
+
   app.openapi(createGcJobRoute, async (c) => {
     const raw = await parseJsonBody(c);
     const parsed = CreateGcJobInputSchema.safeParse(raw);
@@ -853,6 +895,82 @@ export function registerTimeAwareRoutes(
         });
       }
       return c.json({ error: { code: apiError.code, message: apiError.message } }, apiError.httpStatus as 400 | 404 | 409 | 500);
+    }
+  });
+
+  app.openapi(replanGcJobRoute, async (c) => {
+    const raw = await parseJsonBody(c);
+    const parsed = ReplanGcJobInputSchema.safeParse(raw);
+    const principal = c.get('principal');
+    const jobId = c.req.param('jobId');
+    if (!parsed.success || !jobId) {
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: raw,
+          policy_effect: 'deny',
+          policy_reason: 'validation_error',
+          error_code: 'VALIDATION_ERROR',
+        });
+      }
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid GC job replan payload.' } },
+        400,
+      );
+    }
+    try {
+      const replanned = await deps.timeAware.replanGcJob({
+        job_id: jobId,
+        author: parsed.data.author,
+        expected_version: parsed.data.expected_version,
+      });
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'allow',
+          policy_reason: replanned.changed ? 'replanned' : 'idempotent',
+        });
+      }
+      return c.json(
+        {
+          gc_job: replanned.value,
+          execution_version: replanned.execution_version,
+          changed: replanned.changed,
+          execution_entry: replanned.execution_entry,
+        },
+        200,
+      );
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'deny',
+          policy_reason: apiError.code,
+          error_code: apiError.code,
+        });
+      }
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 404 | 409 | 500,
+      );
     }
   });
 

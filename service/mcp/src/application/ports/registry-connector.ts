@@ -116,6 +116,10 @@ import type {
   RegistryGetGcJobOutput,
 } from '../../contracts/tools/registry-get-gc-job.js';
 import type {
+  RegistryListGcJobExecutionsInput,
+  RegistryListGcJobExecutionsOutput,
+} from '../../contracts/tools/registry-list-gc-job-executions.js';
+import type {
   RegistryGetSkillInput,
   RegistryGetSkillOutput,
 } from '../../contracts/tools/registry-get-skill.js';
@@ -398,6 +402,10 @@ export interface RegistryConnector {
     input: RegistryGetGcJobInput,
     ctx: ExecutionContext,
   ): Promise<RegistryGetGcJobOutput>;
+  listGcJobExecutions(
+    input: RegistryListGcJobExecutionsInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryListGcJobExecutionsOutput>;
   listTasks(
     input: RegistryListTasksInput,
     ctx: ExecutionContext,

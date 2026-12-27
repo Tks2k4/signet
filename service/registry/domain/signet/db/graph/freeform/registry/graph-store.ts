@@ -14,6 +14,7 @@ export type EntityType =
   | 'WORKSPACE'
   | 'RETENTION_ROOT'
   | 'GC_JOB'
+  | 'GC_JOB_EXECUTION'
   | 'REVALIDATION_JOB'
   | 'REVALIDATION_JOB_CLAIM'
   | 'USAGE_SIGNAL'

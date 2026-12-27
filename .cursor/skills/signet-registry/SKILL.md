@@ -48,13 +48,14 @@ Understand a candidate before loading it.
   `registry.list_artifact_manifests`/
   `get_artifact_manifest`, `registry.list_retention_roots`,
   `registry.analyze_retention_root`, `registry.preview_gc_plan`,
-  `registry.list_gc_jobs`, and `registry.get_gc_job` expose temporal
-  navigation, manifest/GC job details, and planning reads (optional ISO-like
-  `valid_at` / `transaction_as_of` filters). Missing entities return
+  `registry.list_gc_jobs`, `registry.get_gc_job`, and
+  `registry.list_gc_job_executions` expose temporal navigation,
+  manifest/GC job details, GC execution history, and planning reads (optional
+  ISO-like `valid_at` / `transaction_as_of` filters). Missing entities return
   `COMMIT_NOT_FOUND`/`REF_NOT_FOUND`/`TAG_NOT_FOUND`/`WORKSPACE_NOT_FOUND`/
   `RETENTION_ROOT_NOT_FOUND`/`ARTIFACT_MANIFEST_NOT_FOUND`/`GC_JOB_NOT_FOUND`;
-  no writes, job execution, workspace lifecycle transitions, ref moves, or
-  draft creation.
+  no writes, job execution/replanning, workspace lifecycle transitions, ref
+  moves, or draft creation.
 
 Check the metadata: does it do what you need? Is there an active version?
 
@@ -260,6 +261,7 @@ Re-run the trust step when a skill changes.
 - `registry.analyze_retention_root`
 - `registry.preview_gc_plan`
 - `registry.list_gc_jobs`
+- `registry.list_gc_job_executions`
 - `registry.get_gc_job`
 - `registry.list_tasks`
 - `registry.get_task`

@@ -1405,6 +1405,7 @@ describe('RegistryClient', () => {
     await client.previewGcPlan('root-1', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listGcJobs();
     await client.getGcJob('job/1');
+    await client.listGcJobExecutions('job/1');
 
     expect(seen.map((item) => item.pathname)).toEqual([
       '/v1/time-aware/commits',
@@ -1425,6 +1426,7 @@ describe('RegistryClient', () => {
       '/v1/time-aware/retention-roots/root-1/gc-plan',
       '/v1/time-aware/gc-jobs',
       '/v1/time-aware/gc-jobs/job%2F1',
+      '/v1/time-aware/gc-jobs/job%2F1/executions',
     ]);
     expect(seen.every((item) => item.method === 'GET')).toBe(true);
     expect(seen[0]?.params.toString()).toBe('');

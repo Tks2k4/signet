@@ -690,7 +690,10 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     input: RegistryGetRefInput,
     _ctx: ExecutionContext,
   ): Promise<RegistryGetRefOutput> {
-    const got = await this.timeAware.getRefDetails({ ref_urn: refUrn(input.ref_name) });
+    const got = await this.timeAware.getRefDetails({
+      ref_urn: refUrn(input.ref_name),
+      ...temporalQuery(input),
+    });
     if (!got) throw refNotFoundError();
     return got;
   }
@@ -712,7 +715,10 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     input: RegistryGetTagInput,
     _ctx: ExecutionContext,
   ): Promise<RegistryGetTagOutput> {
-    const got = await this.timeAware.getTagDetails({ tag_urn: tagUrn(input.tag_name) });
+    const got = await this.timeAware.getTagDetails({
+      tag_urn: tagUrn(input.tag_name),
+      ...temporalQuery(input),
+    });
     if (!got) throw tagNotFoundError();
     return got;
   }
@@ -736,6 +742,7 @@ export class InMemoryRegistryConnector implements RegistryConnector {
   ): Promise<RegistryGetWorkspaceOutput> {
     const got = await this.timeAware.getWorkspaceDetails({
       workspace_urn: workspaceUrn(input.workspace_id),
+      ...temporalQuery(input),
     });
     if (!got) throw workspaceNotFoundError();
     return got;

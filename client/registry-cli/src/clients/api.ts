@@ -193,19 +193,28 @@ export type RegistryOperatorApiClient = {
     validAt?: string;
     transactionAsOf?: string;
   }): Promise<Record<string, unknown>>;
-  getRef(refName: string): Promise<Record<string, unknown>>;
+  getRef(
+    refName: string,
+    options?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<Record<string, unknown>>;
   listTags(options?: {
     commitUrn?: string;
     validAt?: string;
     transactionAsOf?: string;
   }): Promise<Record<string, unknown>>;
-  getTag(tagName: string): Promise<Record<string, unknown>>;
+  getTag(
+    tagName: string,
+    options?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<Record<string, unknown>>;
   listWorkspaces(options?: {
     baseCommitUrn?: string;
     validAt?: string;
     transactionAsOf?: string;
   }): Promise<Record<string, unknown>>;
-  getWorkspace(workspaceId: string): Promise<Record<string, unknown>>;
+  getWorkspace(
+    workspaceId: string,
+    options?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<Record<string, unknown>>;
   listArtifactManifests(): Promise<Record<string, unknown>>;
   listRetentionRoots(): Promise<Record<string, unknown>>;
   analyzeRetentionRoot(
@@ -909,8 +918,16 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
     );
   }
 
-  async getRef(refName: string): Promise<Record<string, unknown>> {
-    return await this.fetchJson(`/v1/time-aware/refs/${encodeURIComponent(refName)}`);
+  async getRef(
+    refName: string,
+    options: { validAt?: string; transactionAsOf?: string } = {},
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      timeAwarePath(`/v1/time-aware/refs/${encodeURIComponent(refName)}`, {
+        valid_at: options.validAt,
+        transaction_as_of: options.transactionAsOf,
+      }),
+    );
   }
 
   async listTags(
@@ -925,8 +942,16 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
     );
   }
 
-  async getTag(tagName: string): Promise<Record<string, unknown>> {
-    return await this.fetchJson(`/v1/time-aware/tags/${encodeURIComponent(tagName)}`);
+  async getTag(
+    tagName: string,
+    options: { validAt?: string; transactionAsOf?: string } = {},
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      timeAwarePath(`/v1/time-aware/tags/${encodeURIComponent(tagName)}`, {
+        valid_at: options.validAt,
+        transaction_as_of: options.transactionAsOf,
+      }),
+    );
   }
 
   async listWorkspaces(
@@ -941,9 +966,15 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
     );
   }
 
-  async getWorkspace(workspaceId: string): Promise<Record<string, unknown>> {
+  async getWorkspace(
+    workspaceId: string,
+    options: { validAt?: string; transactionAsOf?: string } = {},
+  ): Promise<Record<string, unknown>> {
     return await this.fetchJson(
-      `/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}`,
+      timeAwarePath(`/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}`, {
+        valid_at: options.validAt,
+        transaction_as_of: options.transactionAsOf,
+      }),
     );
   }
 

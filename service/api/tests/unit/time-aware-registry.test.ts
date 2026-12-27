@@ -143,6 +143,393 @@ describe('time-aware registry core', () => {
     }
   });
 
+  it('stores and filters first-class temporal metadata on refs, tags, and workspaces', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-pointer-temporal-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+
+      const c0 = await core.createCommit({
+        commit_id: 'c0',
+        author: 'pablo',
+        message: 'base state',
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+        valid_to: '2026-04-01T00:00:00Z',
+      });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'pablo',
+        message: 'next state',
+        parent_commit_urns: [c0.value.urn],
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      const main = await core.createRef({
+        ref_name: 'main',
+        commit_urn: c0.value.urn,
+        author: 'pablo',
+        transaction_time: '2026-03-02T00:00:00Z',
+        valid_from: '2026-03-02T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      });
+      const longLived = await core.createRef({
+        ref_name: 'long',
+        commit_urn: c0.value.urn,
+        author: 'pablo',
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+      });
+      const release = await core.createTag({
+        tag_name: 'release-1',
+        commit_urn: c1.value.urn,
+        author: 'pablo',
+        transaction_time: '2026-03-06T00:00:00Z',
+        valid_from: '2026-03-06T00:00:00Z',
+        valid_to: '2026-03-08T00:00:00Z',
+      });
+      const workspace = await core.createDraftWorkspaceFromRef({
+        workspace_id: 'team-alpha',
+        ref_name: 'main',
+        owner: 'alpha',
+        transaction_time: '2026-03-02T00:00:00Z',
+        valid_from: '2026-03-02T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      });
+      const hiddenTargetTag = await core.createTag({
+        tag_name: 'future-target',
+        commit_urn: c1.value.urn,
+        author: 'pablo',
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      });
+      const hiddenBaseWorkspace = await core.createWorkspace({
+        workspace_id: 'future-base',
+        base_commit_urn: c1.value.urn,
+        owner: 'alpha',
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      });
+
+      expect(main.value.properties).toMatchObject({
+        ref_name: 'main',
+        transaction_time: '2026-03-02T00:00:00Z',
+        valid_from: '2026-03-02T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      });
+      expect(release.value.properties).toMatchObject({
+        tag_name: 'release-1',
+        transaction_time: '2026-03-06T00:00:00Z',
+        valid_from: '2026-03-06T00:00:00Z',
+        valid_to: '2026-03-08T00:00:00Z',
+      });
+      expect(workspace.value.properties).toMatchObject({
+        workspace_id: 'team-alpha',
+        transaction_time: '2026-03-02T00:00:00Z',
+        valid_from: '2026-03-02T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      });
+
+      const refsAt = async (query: Record<string, string>) =>
+        (await core.listRefs(query)).refs.map((entry) => entry.urn);
+      await expect(
+        refsAt({
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([longLived.value.urn, main.value.urn]);
+      await expect(
+        refsAt({
+          valid_at: '2026-03-02T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([longLived.value.urn, main.value.urn]);
+      await expect(
+        refsAt({
+          valid_at: '2026-04-05T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        refsAt({
+          valid_at: '2026-03-01T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([longLived.value.urn]);
+      await expect(
+        refsAt({
+          valid_at: '2026-03-04T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([longLived.value.urn]);
+      await expect(
+        refsAt({
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-01T00:00:00Z',
+        }),
+      ).resolves.toEqual([longLived.value.urn]);
+      await expect(
+        refsAt({
+          commit_urn: c0.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([longLived.value.urn, main.value.urn]);
+      await expect(
+        refsAt({
+          commit_urn: c0.value.urn,
+          valid_at: '2026-03-01T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([longLived.value.urn]);
+
+      const tagsAt = async (query: Record<string, string>) =>
+        (await core.listTags(query)).tags.map((entry) => entry.urn);
+      await expect(
+        tagsAt({
+          valid_at: '2026-03-07T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([release.value.urn]);
+      await expect(
+        tagsAt({
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        tagsAt({
+          valid_at: '2026-03-05T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        tagsAt({
+          valid_at: '2026-03-07T00:00:00Z',
+          transaction_as_of: '2026-03-05T00:00:00Z',
+        }),
+      ).resolves.toEqual([]);
+
+      const workspacesAt = async (query: Record<string, string>) =>
+        (await core.listWorkspaces(query)).workspaces.map((entry) => entry.urn);
+      await expect(
+        workspacesAt({
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([workspace.value.urn]);
+      await expect(
+        workspacesAt({
+          valid_at: '2026-03-04T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        workspacesAt({
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-01T00:00:00Z',
+        }),
+      ).resolves.toEqual([]);
+
+      await expect(
+        core.getRefDetails({
+          ref_urn: main.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({ ref: { urn: main.value.urn } });
+      await expect(
+        core.getRefDetails({
+          ref_urn: main.value.urn,
+          valid_at: '2026-03-04T00:00:00Z',
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getTagDetails({
+          tag_urn: release.value.urn,
+          valid_at: '2026-03-05T00:00:00Z',
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getWorkspaceDetails({
+          workspace_urn: workspace.value.urn,
+          transaction_as_of: '2026-03-01T00:00:00Z',
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getRefDetails({
+          ref_urn: longLived.value.urn,
+          valid_at: '2026-04-05T00:00:00Z',
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getTagDetails({
+          tag_urn: hiddenTargetTag.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getWorkspaceDetails({
+          workspace_urn: hiddenBaseWorkspace.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getCommitDetails({
+          commit_urn: c0.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        refs: [{ urn: longLived.value.urn }, { urn: main.value.urn }],
+        tags: [],
+        workspaces: [{ urn: workspace.value.urn }],
+      });
+      await expect(
+        core.getCommitDetails({
+          commit_urn: c0.value.urn,
+          valid_at: '2026-03-04T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        refs: [{ urn: longLived.value.urn }],
+        workspaces: [],
+      });
+
+      const root = await core.createRetentionRoot({
+        root_id: 'root-1',
+        root_kind: 'release',
+        commit_urns: [c0.value.urn],
+      });
+      await expect(
+        core.analyzeRetentionRoot({
+          retention_root_urn: root.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        refs: [{ urn: longLived.value.urn }, { urn: main.value.urn }],
+        workspaces: [{ urn: workspace.value.urn }],
+      });
+      await expect(
+        core.analyzeRetentionRoot({
+          retention_root_urn: root.value.urn,
+          valid_at: '2026-03-04T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        refs: [{ urn: longLived.value.urn }],
+        workspaces: [],
+      });
+      const earlyPlan = await core.previewGcPlan({
+        retention_root_urn: root.value.urn,
+        valid_at: '2026-03-03T00:00:00Z',
+        transaction_as_of: '2026-03-10T00:00:00Z',
+      });
+      await expect(earlyPlan).not.toBeNull();
+      expect(
+        earlyPlan!.blockers
+          .filter((blocker) => blocker.blocker_kind === 'REF')
+          .map((blocker) => blocker.blocker.urn),
+      ).toEqual([longLived.value.urn, main.value.urn]);
+      expect(
+        earlyPlan!.blockers.some(
+          (blocker) =>
+            blocker.blocker_kind === 'WORKSPACE' &&
+            blocker.blocker.urn === workspace.value.urn,
+        ),
+      ).toBe(true);
+      const latePlan = await core.previewGcPlan({
+        retention_root_urn: root.value.urn,
+        valid_at: '2026-03-04T00:00:00Z',
+        transaction_as_of: '2026-03-10T00:00:00Z',
+      });
+      expect(latePlan).not.toBeNull();
+      expect(
+        latePlan!.blockers
+          .filter((blocker) => blocker.blocker_kind === 'REF')
+          .map((blocker) => blocker.blocker.urn),
+      ).toEqual([longLived.value.urn]);
+      expect(
+        latePlan!.blockers.filter((blocker) => blocker.blocker_kind === 'WORKSPACE'),
+      ).toEqual([]);
+
+      await expect(
+        core.createTag({
+          tag_name: 'release-1',
+          commit_urn: c1.value.urn,
+          author: 'pablo',
+          transaction_time: '2026-03-06T00:00:00Z',
+          valid_from: '2026-03-06T00:00:00Z',
+          valid_to: '2026-03-08T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({ created: false });
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'team-alpha',
+          base_commit_urn: c0.value.urn,
+          owner: 'alpha',
+          transaction_time: '2026-03-02T00:00:00Z',
+          valid_from: '2026-03-02T00:00:00Z',
+          valid_to: '2026-03-04T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({ created: false });
+      await expect(
+        core.createTag({
+          tag_name: 'release-1',
+          commit_urn: c1.value.urn,
+          author: 'pablo',
+          valid_from: '2026-03-07T00:00:00Z',
+        }),
+      ).rejects.toMatchObject({ code: 'TAG_CREATE_CONFLICT' });
+
+      await expect(
+        core.createRef({
+          ref_name: 'bad-ref',
+          commit_urn: c0.value.urn,
+          author: 'pablo',
+          transaction_time: 'not-a-date',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.createTag({
+          tag_name: 'bad-tag',
+          commit_urn: c1.value.urn,
+          author: 'pablo',
+          valid_from: '2026-03-04T00:00:00Z',
+          valid_to: '2026-03-04T00:00:00Z',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'bad-workspace',
+          base_commit_urn: c0.value.urn,
+          owner: 'alpha',
+          valid_to: '',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.createDraftWorkspaceFromRef({
+          workspace_id: 'bad-draft',
+          ref_name: 'main',
+          owner: 'alpha',
+          valid_from: '2026-03-05T00:00:00Z',
+          valid_to: '2026-03-04T00:00:00Z',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.createTag({
+          tag_name: 'overlong-tag',
+          commit_urn: c1.value.urn,
+          author: 'pablo',
+          valid_from: '2026-03-01T00:00:00Z'.padEnd(101, ' '),
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('creates retention roots and explains retained lineage', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-storage-'));
     try {

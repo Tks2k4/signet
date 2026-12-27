@@ -464,10 +464,13 @@ export class RegistryClient {
     );
   }
 
-  async getRef(refName: string) {
+  async getRef(
+    refName: string,
+    input?: { valid_at?: string; transaction_as_of?: string },
+  ) {
     return this.unwrap(
       await this.client.GET('/v1/time-aware/refs/{refName}', {
-        params: { path: { refName } },
+        params: { path: { refName }, query: input ?? {} },
       }),
     );
   }
@@ -482,10 +485,13 @@ export class RegistryClient {
     );
   }
 
-  async getTag(tagName: string) {
+  async getTag(
+    tagName: string,
+    input?: { valid_at?: string; transaction_as_of?: string },
+  ) {
     return this.unwrap(
       await this.client.GET('/v1/time-aware/tags/{tagName}', {
-        params: { path: { tagName } },
+        params: { path: { tagName }, query: input ?? {} },
       }),
     );
   }
@@ -500,10 +506,13 @@ export class RegistryClient {
     );
   }
 
-  async getWorkspace(workspaceId: string) {
+  async getWorkspace(
+    workspaceId: string,
+    input?: { valid_at?: string; transaction_as_of?: string },
+  ) {
     return this.unwrap(
       await this.client.GET('/v1/time-aware/workspaces/{workspaceId}', {
-        params: { path: { workspaceId } },
+        params: { path: { workspaceId }, query: input ?? {} },
       }),
     );
   }

@@ -1789,6 +1789,20 @@ it never changes claim metadata, trust, certification, or read gates.
 | POST | `/v1/time-aware/refs/{refName}/workspaces/{workspaceId}/draft` | Create draft workspace |
 | GET | `/v1/graph/subgraph` | Read graph subgraph |
 
+REF, TAG, and WORKSPACE nodes carry optional first-class temporal metadata:
+`transaction_time`, `valid_from`, and `valid_to` (ISO-like datetimes of at most
+100 characters; when both bounds are present `valid_from` must precede
+`valid_to`). Empty/over-length/non-ISO temporal values and invalid windows
+return `400 TIME_AWARE_TEMPORAL_INVALID` (wrong JSON types remain schema
+`VALIDATION_ERROR`). `POST
+/v1/time-aware/refs/{refName}/workspaces/{workspaceId}/draft` accepts these
+optional fields alongside `owner`/`expires_at`/`promotion_path`. Pointer list
+and detail reads require both the pointer node and its target/base commit to
+match the temporal query (detail reads return 404 when hidden and filter target
+commit parents by the query); commit-detail linked pointers, retention-root
+analyses, and GC plan blockers honor pointer temporal metadata as well.
+Existing objects without temporal fields keep their prior behavior.
+
 The time-aware read GETs listed above (`/commits`, `/refs`, `/tags`,
 `/workspaces`, `/manifests`, `/retention-roots`, `/retention-roots/{rootId}/analysis`,
 `/retention-roots/{rootId}/gc-plan`, and `/gc-jobs`) are exposed read-only
@@ -1797,15 +1811,17 @@ through MCP `registry.list_commits`, `registry.get_commit`, `registry.list_refs`
 `registry.list_workspaces`, `registry.get_workspace`,
 `registry.list_artifact_manifests`, `registry.list_retention_roots`,
 `registry.analyze_retention_root`, `registry.preview_gc_plan`, and
-`registry.list_gc_jobs` (list, commit-detail, analysis, and GC-plan preview
-reads accept optional `valid_at`/`transaction_as_of` ISO-like temporal filters;
-missing entities return `COMMIT_NOT_FOUND`, `REF_NOT_FOUND`, `TAG_NOT_FOUND`,
+`registry.list_gc_jobs` (list, commit/ref/tag/workspace-detail, analysis, and
+GC-plan preview reads accept optional `valid_at`/`transaction_as_of` ISO-like
+temporal filters; detail reads return 404 outside visibility; missing entities
+return `COMMIT_NOT_FOUND`, `REF_NOT_FOUND`, `TAG_NOT_FOUND`,
 `WORKSPACE_NOT_FOUND`, or `RETENTION_ROOT_NOT_FOUND`; MCP mirrors the API
 `TIME_AWARE_*` graph/CAS configuration and exposes no writes, job execution,
 or draft creation), TS/Python SDK time-aware read methods, anonymous CLI
 `registry-operator time-aware ...` subcommands, and the anonymous read-only
 webapp page `/time-aware` (GET-only commits/refs/tags/workspaces lists and
-exact detail records; local validation for `valid_at`/`transaction_as_of`
+exact detail records; temporal filters are forwarded to commit/ref/tag/workspace
+detail reads; local validation for `valid_at`/`transaction_as_of`
 ISO-like ≤100 and `commit_urn`/`base_commit_urn`/`commit_id`/`ref_name`/
 `tag_name`/`workspace_id` ≤500 with 400 and no API call on invalid input;
 fail-soft sections; no create, execute, or draft controls), and the
@@ -1844,6 +1860,7 @@ Errors use a stable machine-readable shape:
 
 Common codes:
 - `VALIDATION_ERROR` — request failed schema validation (400)
+- `TIME_AWARE_TEMPORAL_INVALID` — invalid time-aware pointer temporal metadata content/size or window (400; wrong JSON types remain `VALIDATION_ERROR`)
 - `AUTH_UNAUTHENTICATED` — missing/invalid bearer token (401)
 - `AUTH_FORBIDDEN` — authenticated but not allowed (403)
 - `*_NOT_FOUND` — entity not found (404)

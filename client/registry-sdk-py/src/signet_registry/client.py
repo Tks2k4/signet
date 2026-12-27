@@ -502,8 +502,19 @@ class RegistryClient:
             ),
         )
 
-    def get_ref(self, ref_name: str) -> dict[str, Any]:
-        return self._get_json(f"/v1/time-aware/refs/{_segment(ref_name)}")
+    def get_ref(
+        self,
+        ref_name: str,
+        *,
+        valid_at: Optional[str] = None,
+        transaction_as_of: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._get_json(
+            f"/v1/time-aware/refs/{_segment(ref_name)}",
+            _without_none(
+                {"valid_at": valid_at, "transaction_as_of": transaction_as_of}
+            ),
+        )
 
     def list_tags(
         self,
@@ -523,8 +534,19 @@ class RegistryClient:
             ),
         )
 
-    def get_tag(self, tag_name: str) -> dict[str, Any]:
-        return self._get_json(f"/v1/time-aware/tags/{_segment(tag_name)}")
+    def get_tag(
+        self,
+        tag_name: str,
+        *,
+        valid_at: Optional[str] = None,
+        transaction_as_of: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._get_json(
+            f"/v1/time-aware/tags/{_segment(tag_name)}",
+            _without_none(
+                {"valid_at": valid_at, "transaction_as_of": transaction_as_of}
+            ),
+        )
 
     def list_workspaces(
         self,
@@ -544,9 +566,18 @@ class RegistryClient:
             ),
         )
 
-    def get_workspace(self, workspace_id: str) -> dict[str, Any]:
+    def get_workspace(
+        self,
+        workspace_id: str,
+        *,
+        valid_at: Optional[str] = None,
+        transaction_as_of: Optional[str] = None,
+    ) -> dict[str, Any]:
         return self._get_json(
-            f"/v1/time-aware/workspaces/{_segment(workspace_id)}"
+            f"/v1/time-aware/workspaces/{_segment(workspace_id)}",
+            _without_none(
+                {"valid_at": valid_at, "transaction_as_of": transaction_as_of}
+            ),
         )
 
     def list_artifact_manifests(self) -> dict[str, Any]:

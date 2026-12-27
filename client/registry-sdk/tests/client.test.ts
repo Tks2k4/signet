@@ -1391,11 +1391,11 @@ describe('RegistryClient', () => {
     });
     await client.getCommit('c/1', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listRefs({ commit_urn: 'urn:sg:commit:c1' });
-    await client.getRef('main');
+    await client.getRef('main', { valid_at: '2026-03-03T00:00:00Z' });
     await client.listTags({ valid_at: '2026-03-03T00:00:00Z' });
-    await client.getTag('release-1');
+    await client.getTag('release-1', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listWorkspaces({ base_commit_urn: 'urn:sg:commit:c1' });
-    await client.getWorkspace('team-alpha');
+    await client.getWorkspace('team-alpha', { valid_at: '2026-03-03T00:00:00Z' });
     await client.listArtifactManifests();
     await client.listRetentionRoots();
     await client.analyzeRetentionRoot('root-1', { valid_at: '2026-03-03T00:00:00Z' });
@@ -1424,8 +1424,11 @@ describe('RegistryClient', () => {
     expect(seen[1]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
     expect(seen[2]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
     expect(seen[3]?.params.get('commit_urn')).toBe('urn:sg:commit:c1');
+    expect(seen[4]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
     expect(seen[5]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
+    expect(seen[6]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
     expect(seen[7]?.params.get('base_commit_urn')).toBe('urn:sg:commit:c1');
+    expect(seen[8]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
     expect(seen[11]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
     expect(seen[12]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
   });

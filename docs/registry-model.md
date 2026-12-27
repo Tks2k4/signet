@@ -508,11 +508,11 @@ Current interpretation:
 - `Commit`
   - immutable semantic state transition
 - `Ref`
-  - mutable pointer to a commit
+  - mutable pointer to a commit with optional `transaction_time`/`valid_from`/`valid_to` temporal metadata
 - `Tag`
-  - immutable named pointer to a commit
+  - immutable named pointer to a commit with optional temporal metadata
 - `Workspace`
-  - mutable overlay or draft area based on a commit
+  - mutable overlay or draft area based on a commit with optional temporal metadata
 - `ArtifactBlob`
   - content-addressed payload unit
 - `ArtifactManifest`
@@ -536,25 +536,22 @@ Current history/navigation layer:
 Current management-plane read surface now includes:
 - list summaries for commits/refs/tags/workspaces/manifests/retention roots/gc jobs
 - read-only MCP (`registry.list_commits`/`get_commit`/`list_refs`/`get_ref`/`list_tags`/`get_tag`/`list_workspaces`/`get_workspace`/`list_artifact_manifests`/`list_retention_roots`/`analyze_retention_root`/`preview_gc_plan`/`list_gc_jobs`), TS/Python SDK, and CLI (`registry-operator time-aware ...`) parity over these GETs, with MCP mirroring the API `TIME_AWARE_*` graph/CAS configuration and no create/execute/draft writes on those surfaces
-- commit/ref/tag/workspace detail reads with resolved graph edges
+- commit/ref/tag/workspace detail reads with resolved graph edges and optional temporal visibility filters
 - commit artifact details through `COMMIT -> ARTIFACT_MANIFEST -> ARTIFACT_BLOB`
-- filtered ref/tag/workspace list queries by target/base commit
+- filtered ref/tag/workspace list queries by target/base commit and first-class pointer temporal metadata
 - retention-root reachability analysis across commit ancestry and commit-linked manifests/blobs
 - read-only GC plan preview from a retention root
-- temporal query operators:
-  - `valid_at`
-  - `transaction_as_of`
+- temporal query operators (`valid_at`, `transaction_as_of`) over commit and pointer temporal metadata:
+  - `transaction_time`
+  - `valid_from`
+  - `valid_to`
 - draft workspace creation from a ref
 
 Current temporal query semantics:
-- commit visibility is the first temporal boundary
-- `valid_at` includes commits where:
-  - `valid_from <= valid_at`
-  - and `valid_to` is absent or `valid_at < valid_to`
-- `transaction_as_of` includes commits where:
-  - `transaction_time <= transaction_as_of`
-  - or `transaction_time` is absent
-- ref/tag/workspace list filters use the visibility of their target or base commit
+- commit and pointer nodes carry optional temporal metadata (`transaction_time`, `valid_from`, `valid_to`); pointer creation validates ISO-like values and requires `valid_from < valid_to` when both bounds are present
+- `valid_at` includes nodes where `valid_from <= valid_at` and `valid_to` is absent or `valid_at < valid_to`
+- `transaction_as_of` includes nodes where `transaction_time <= transaction_as_of` or `transaction_time` is absent
+- ref/tag/workspace list filters require both the pointer's own temporal metadata and its target/base commit visibility to match; detail reads require the same pointer and target/base commit visibility (returning 404 when hidden) and filter returned commit parents by the query; commit details, retention analysis, and GC plan blockers honor pointer temporal metadata
 - retention-root analysis filters retained and reachable commits first, then resolves manifests and blobs from that filtered commit set
 - GC plan preview uses:
   - selected-root protected sets
@@ -579,7 +576,7 @@ Current limitation:
 - move duplicated agent/skill semantics out of public planes and into shared logic rooted in `service/registry`
 - evolve read-only GC planning into governed GC jobs and eventually controlled purge workflows
 - expose manifest-first navigation and commit creation/write semantics through a broader public time-aware management surface
-- expand temporal semantics beyond commits into richer pointer/workspace lifecycle time models when the domain is ready
+- expand temporal semantics beyond immutable pointer windows into mutable pointer history/versioning and richer workspace lifecycle time models when the domain is ready
 
 ### Related docs
 - `docs/service-map.md`

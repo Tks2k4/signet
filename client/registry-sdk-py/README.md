@@ -539,16 +539,18 @@ What you get:
   `list_commits(valid_at=..., transaction_as_of=...)`,
   `get_commit(commit_id, valid_at=..., transaction_as_of=...)`,
   `list_refs(commit_urn=..., valid_at=..., transaction_as_of=...)`,
-  `get_ref(ref_name)`,
+  `get_ref(ref_name, valid_at=..., transaction_as_of=...)`,
   `list_tags(commit_urn=..., valid_at=..., transaction_as_of=...)`,
-  `get_tag(tag_name)`,
+  `get_tag(tag_name, valid_at=..., transaction_as_of=...)`,
   `list_workspaces(base_commit_urn=..., valid_at=..., transaction_as_of=...)`,
-  `get_workspace(workspace_id)`, `list_artifact_manifests()`,
+  `get_workspace(workspace_id, valid_at=..., transaction_as_of=...)`, `list_artifact_manifests()`,
   `list_retention_roots()`,
   `analyze_retention_root(root_id, valid_at=..., transaction_as_of=...)`,
   `preview_gc_plan(root_id, valid_at=..., transaction_as_of=...)`, and
-  `list_gc_jobs()`. These wrap the anonymous `/v1/time-aware/*` reads and never
-  create commits/workspaces/GC jobs or execute GC.
+  `list_gc_jobs()`. These wrap the anonymous `/v1/time-aware/*` reads
+  (pointer list/detail filters honor `transaction_time`/`valid_from`/`valid_to`
+  metadata alongside target/base commit visibility) and never create
+  commits/workspaces/GC jobs or execute GC.
 - `list_public_keys(limit=..., offset=...)` / `get_public_key(key_ref)` —
   read-only trusted public-key record reads (optional pagination with
   client-side validation for limit 1..500 and non-negative offset; detail

@@ -42566,7 +42566,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "valid_at",
@@ -42575,7 +42576,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "transaction_as_of",
@@ -42640,7 +42642,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "valid_at",
@@ -42649,7 +42652,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "transaction_as_of",
@@ -42922,7 +42926,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "valid_at",
@@ -42931,7 +42936,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "transaction_as_of",
@@ -42992,6 +42998,26 @@
             "required": true,
             "name": "refName",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "required": false,
+            "name": "valid_at",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "required": false,
+            "name": "transaction_as_of",
+            "in": "query"
           }
         ],
         "responses": {
@@ -43148,7 +43174,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "valid_at",
@@ -43157,7 +43184,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "transaction_as_of",
@@ -43218,6 +43246,26 @@
             "required": true,
             "name": "tagName",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "required": false,
+            "name": "valid_at",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "required": false,
+            "name": "transaction_as_of",
+            "in": "query"
           }
         ],
         "responses": {
@@ -43374,7 +43422,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "valid_at",
@@ -43383,7 +43432,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "transaction_as_of",
@@ -43470,6 +43520,26 @@
             "required": true,
             "name": "workspaceId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "required": false,
+            "name": "valid_at",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "required": false,
+            "name": "transaction_as_of",
+            "in": "query"
           }
         ],
         "responses": {
@@ -43657,7 +43727,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "valid_at",
@@ -43666,7 +43737,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "transaction_as_of",
@@ -43960,7 +44032,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "valid_at",
@@ -43969,7 +44042,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 100
             },
             "required": false,
             "name": "transaction_as_of",
@@ -44876,6 +44950,15 @@
                   "promotion_path": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "transaction_time": {
+                    "type": "string"
+                  },
+                  "valid_from": {
+                    "type": "string"
+                  },
+                  "valid_to": {
+                    "type": "string"
                   }
                 },
                 "required": [

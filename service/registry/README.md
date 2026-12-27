@@ -86,6 +86,9 @@ Current time-aware slice:
 The shared time-aware core now supports:
 - commit lineage through parent relationships
 - commit-attached manifests and blob reachability
+- first-class temporal metadata on refs, tags, and workspaces
+  (`transaction_time`, `valid_from`, `valid_to`; validated ISO-like windows;
+  pointer-aware list/detail/retention filtering)
 - commit-backed temporal query operators:
   - `valid_at`
   - `transaction_as_of`
@@ -102,7 +105,7 @@ The current public management-plane exposure through `service/api` includes:
 
 ### Current residual gaps
 Still intentionally incomplete:
-- ref/tag/workspace detail routes do not yet own first-class temporal metadata of their own
+- mutable pointer history/versioning and richer workspace lifecycle time models remain future work (first-class pointer temporal metadata is implemented)
 - manifest-only and GC-job reads are still thinner than the richer commit/retention surfaces
 - retention analysis is descriptive; GC planning preview and a durable, non-destructive GC job execution seam are implemented (`POST /v1/time-aware/gc-jobs`, `POST /v1/time-aware/gc-jobs/:jobId/execute`)
 

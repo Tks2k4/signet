@@ -958,13 +958,13 @@ codeVerifier,
       ? await attempt(() => deps.registryApi.getCommit(values.commitId, temporal))
       : undefined;
     const selectedRef = values.refName
-      ? await attempt(() => deps.registryApi.getRef(values.refName))
+      ? await attempt(() => deps.registryApi.getRef(values.refName, temporal))
       : undefined;
     const selectedTag = values.tagName
-      ? await attempt(() => deps.registryApi.getTag(values.tagName))
+      ? await attempt(() => deps.registryApi.getTag(values.tagName, temporal))
       : undefined;
     const selectedWorkspace = values.workspaceId
-      ? await attempt(() => deps.registryApi.getWorkspace(values.workspaceId))
+      ? await attempt(() => deps.registryApi.getWorkspace(values.workspaceId, temporal))
       : undefined;
 
     return render(

@@ -407,8 +407,11 @@ readable, and reissuing binds it to the current root.
   refresh failures propagate their stage reasons and skip target fetches).
   Inputs validate 1..32 unique safe target paths and optional previous install
   state before network (`TUF_TARGET_PATHS_INVALID` or
-  `TUF_TARGET_PATH_INVALID`, `TUF_INSTALL_STATE_INVALID` including repository
-  mismatch); `TUF_CLIENT_UPDATE_INVALID` reports missing refresh context.
+  `TUF_TARGET_PATH_INVALID`, with case-insensitive duplicate paths rejected as
+  `TUF_TARGET_PATHS_INVALID`, `TUF_INSTALL_STATE_INVALID` including case-insensitive existing-path
+  conflicts, 256-entry overflow, and repository mismatch against
+  `repositoryId`/`previousState`); `TUF_CLIENT_UPDATE_INVALID` reports missing
+  refresh context or invalid `timeoutMs`/`timeout_ms`.
   Results report `valid`, `reason` (`updated` on success), root/previous-root
   context, `root_updated`, `target_paths`, `refresh` (complete refresh
   result), `targets` (same verified target entries/documents as
@@ -2454,7 +2457,9 @@ over a TUF target entry.
   stay API-only; `tuf fetch`, `tuf update-root`, and `tuf fetch-target` write
   only their local `--output` files, `tuf refresh` writes `--root-output`,
   `--mirrors-output`, metadata documents into `--output-dir`, and optional
-  `--state` atomically,
+  `--state` atomically, `tuf update` writes `--root-output`, `--mirrors-output`,
+  metadata documents, verified target files, optional `--state`, and optional
+  merged `--install-state` atomically,
   `tuf fetch-targets` writes target files and optional install state into
   `--output-dir`/paths, `tuf verify-installed-targets` and
   `tuf scan-installed-targets` write nothing,
@@ -2468,8 +2473,9 @@ over a TUF target entry.
   directories (and, with explicit opt-in flags, selected non-empty directory
   trees or special files) without modifying `--install-state`,
   `tuf sync-metadata` writes verified metadata files into `--output-dir` on
-  success, and `tuf sync-metadata`/`tuf fetch-target`/`tuf fetch-targets` write
-  `--state` files only on success).
+  success, and
+  `tuf sync-metadata`/`tuf fetch-target`/`tuf fetch-targets`/`tuf refresh`/`tuf update`
+  write `--state` files only on success).
 - Interoperability testing against a complete TUF updater remains follow-up
   work; server-side snapshot/timestamp roles, consistent snapshot layout
   endpoints (including version-prefixed timestamp copies), root-authorized

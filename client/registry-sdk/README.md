@@ -521,7 +521,8 @@ Non-boolean values fail with `TUF_OPTION_INVALID`.
   composes refresh across root rotation with verified target resolution/download
   and bounded install-state creation/merge under one shared timeout budget.
   It validates 1..32 unique safe `targetPaths` and optional
-  `previousInstallState` (including repository mismatch) before network, reuses
+  `previousInstallState` (case-insensitive path conflicts, 256-entry bound, and
+  repository mismatch against `repositoryId`/`previousState`) before network, reuses
   the verified `refresh.metadata` bundle without a second metadata sync,
   downloads target content using the final verified root/mirrors context and
   remaining budget, and fails closed with refresh/target stage reasons,

@@ -10927,6 +10927,34 @@ describe('TUF update CLI command', () => {
         { fetchFn: badFetch, log: () => {} },
       ),
     ).rejects.toThrow(/target output paths must not overwrite --install-state/);
+    const statePath = await createInitialState(repo, files, path.join(badDir, 'state'));
+    const stateDir = path.join(badDir, 'state-output');
+    await mkdir(stateDir, { recursive: true });
+    const stateInstallPath = path.join(badDir, 'state-install-state.json');
+    await writeFile(
+      stateInstallPath,
+      JSON.stringify({ state_version: 1, repository_id: 'other-repo', targets: {} }),
+      'utf8',
+    );
+    await expect(
+      runTufCommand(
+        cliEnv,
+        'update',
+        {
+          root: files['root.json']!,
+          'root-sha256': repo.root1.document_sha256,
+          mirrors: files['mirrors.json']!,
+          'root-output': path.join(badDir, 'state-root.json'),
+          'mirrors-output': path.join(badDir, 'state-mirrors.json'),
+          'output-dir': stateDir,
+          'target-path': [repo.alphaPath],
+          state: statePath,
+          'install-state': stateInstallPath,
+          now: NOW,
+        },
+        { fetchFn: badFetch, log: () => {} },
+      ),
+    ).rejects.toThrow(/repository_id does not match client state repository_id/);
     expect(badCalls).toEqual([]);
   });
 

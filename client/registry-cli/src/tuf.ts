@@ -566,11 +566,11 @@ async function readTufStatePreviousInputs(
   usage: string,
   expectedRootSha256: string,
   expectedRepositoryId?: string,
-): Promise<TufClientStatePreviousInputs | undefined> {
-  if (statePath === undefined) return undefined;
+): Promise<{ previousInputs?: TufClientStatePreviousInputs; repositoryId?: string }> {
+  if (statePath === undefined) return {};
   assertTufStatePreviousFlagsCompatible(args, usage, '--state');
   const state = await readOptionalTufStateFile(statePath);
-  if (state === undefined) return undefined;
+  if (state === undefined) return {};
   if (state.root_sha256 !== expectedRootSha256) {
     throw new Error(
       `Invalid TUF client state file ${statePath}: root_sha256 does not match --root-sha256`,
@@ -581,7 +581,10 @@ async function readTufStatePreviousInputs(
       `Invalid TUF client state file ${statePath}: repository_id does not match --repository-id`,
     );
   }
-  return tufClientStatePreviousInputs(state);
+  return {
+    previousInputs: tufClientStatePreviousInputs(state),
+    repositoryId: state.repository_id,
+  };
 }
 
 type RemoteTufClientStateRecord = {
@@ -610,6 +613,7 @@ type TufRemoteStateContext = {
 
 type TufStateContext = {
   previousInputs?: TufClientStatePreviousInputs;
+  repositoryId?: string;
   remote?: TufRemoteStateContext;
 };
 
@@ -780,15 +784,13 @@ async function loadTufStateContext(input: {
   repositoryId: string | undefined;
 }): Promise<TufStateContext> {
   if (!input.remoteState) {
-    return {
-      previousInputs: await readTufStatePreviousInputs(
-        input.statePath,
-        input.args,
-        input.usage,
-        input.expectedRootSha256,
-        input.repositoryId,
-      ),
-    };
+    return await readTufStatePreviousInputs(
+      input.statePath,
+      input.args,
+      input.usage,
+      input.expectedRootSha256,
+      input.repositoryId,
+    );
   }
   if (input.statePath !== undefined) {
     throw new Error(
@@ -810,7 +812,7 @@ async function loadTufStateContext(input: {
       error.status === 404 &&
       error.code === 'TUF_CLIENT_STATE_NOT_FOUND'
     ) {
-      return { remote: { repositoryId, apiToken, revision: null } };
+      return { repositoryId, remote: { repositoryId, apiToken, revision: null } };
     }
     throw new Error(
       `Unable to read remote TUF client state: ${formatTufCliError(error)}`,
@@ -835,6 +837,7 @@ async function loadTufStateContext(input: {
     invalidRemoteTufClientState('root_sha256 does not match --root-sha256.');
   }
   return {
+    repositoryId,
     remote: { repositoryId, apiToken, revision: record.revision },
     previousInputs: tufClientStatePreviousInputs(state),
   };
@@ -3202,14 +3205,16 @@ export async function runTufCommand(
     });
     const previousDelegatedRoles = await readPreviousDelegatedRoleArgs(args, usage);
     const previousInstallState = await readOptionalTufInstallStateFile(installStatePath);
+    const effectiveRepositoryId =
+      repositoryId ?? stateContext.repositoryId ?? stateContext.remote?.repositoryId;
     if (
       installStatePath !== undefined &&
       previousInstallState !== undefined &&
-      repositoryId !== undefined &&
-      previousInstallState.repository_id !== repositoryId
+      effectiveRepositoryId !== undefined &&
+      previousInstallState.repository_id !== effectiveRepositoryId
     ) {
       throw new Error(
-        `Invalid TUF install state file ${installStatePath}: repository_id does not match --repository-id`,
+        `Invalid TUF install state file ${installStatePath}: repository_id does not match ${repositoryId !== undefined ? '--repository-id' : 'client state repository_id'}`,
       );
     }
     const maxUpdates = readOptionalIntegerArg(args, 'max-updates', usage, {
@@ -3271,7 +3276,7 @@ export async function runTufCommand(
       ...(effectivePreviousDelegatedRoles !== undefined
         ? { previous_delegated_roles: effectivePreviousDelegatedRoles }
         : {}),
-      ...(repositoryId !== undefined ? { repository_id: repositoryId } : {}),
+      ...(effectiveRepositoryId !== undefined ? { repository_id: effectiveRepositoryId } : {}),
       ...(now !== undefined ? { now } : {}),
       ...(maxUpdates !== undefined ? { max_root_updates: maxUpdates } : {}),
       ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
@@ -3296,8 +3301,17 @@ export async function runTufCommand(
       result.targets.targets.some((entry) => !entry.valid || entry.document === undefined) ||
       (installStatePath !== undefined && result.install_state === undefined)
     ) {
-      log(redactTufSummary(summary));
-      throw new Error(`TUF client update failed: ${result.reason}`);
+      const failureReason = result.valid ? 'TUF_CLIENT_UPDATE_INVALID' : result.reason;
+      const failureSummary = result.valid
+        ? {
+            ...summary,
+            valid: false,
+            reason: failureReason,
+            message: 'TUF client update result is missing required verified context.',
+          }
+        : summary;
+      log(redactTufSummary(failureSummary));
+      throw new Error(`TUF client update failed: ${failureReason}`);
     }
     const metadataDocuments: TufSyncedMetadataDocument[] = [];
     const addDocument = (document: TufSyncedMetadataDocument | undefined): void => {

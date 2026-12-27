@@ -398,13 +398,13 @@ through SDK state helpers (`createTufClientState`/
 `parseTufClientState`/`serializeTufClientState`/`tufClientStatePreviousInputs`
 and Python `create_tuf_client_state`/`parse_tuf_client_state`/
 `serialize_tuf_client_state`/`tuf_client_state_previous_inputs`) and CLI
-`--state <file>` on `tuf sync-metadata`/`tuf fetch-target`/`tuf fetch-targets`
+`--state <file>` on `tuf sync-metadata`/`tuf fetch-target`/`tuf fetch-targets`/`tuf refresh`/`tuf update`
 (caller-managed local cache, structural validation only, atomic write only on
 success); bounded target install inventory is available through SDK
 `createTufInstallState`/`parseTufInstallState`/`serializeTufInstallState` and
 Python `create_tuf_install_state`/`parse_tuf_install_state`/
 `serialize_tuf_install_state` plus CLI `--install-state <file>` on
-`tuf fetch-targets` (deterministic bounded target map with per-entry verification
+`tuf fetch-targets`/`tuf update` (deterministic bounded target map with per-entry verification
 context, max 256 entries, structural validation only, atomic co-commit with
 targets/state; target pruning is a separate explicit operation); read-only
 installed-target verification is available through SDK

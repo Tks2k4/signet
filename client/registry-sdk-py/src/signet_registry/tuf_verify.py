@@ -4937,6 +4937,7 @@ def _validate_tuf_target_batch_paths(
         )
     paths: list[str] = []
     seen: set[str] = set()
+    seen_case_insensitive: set[str] = set()
     for index, entry in enumerate(value):
         if not isinstance(entry, str) or len(entry) == 0:
             return (
@@ -4950,6 +4951,13 @@ def _validate_tuf_target_batch_paths(
                 "TUF_TARGET_PATHS_INVALID",
                 "target_paths must not contain duplicate paths.",
             )
+        collision_key = entry.lower()
+        if collision_key in seen_case_insensitive:
+            return (
+                None,
+                "TUF_TARGET_PATHS_INVALID",
+                "target_paths must not contain case-insensitive duplicate paths.",
+            )
         try:
             _assert_target_path(entry)
         except _TufError as error:
@@ -4959,6 +4967,7 @@ def _validate_tuf_target_batch_paths(
                 f"target_paths[{index}]: {error.message}",
             )
         seen.add(entry)
+        seen_case_insensitive.add(collision_key)
         paths.append(entry)
     return paths, None, None
 
@@ -4974,7 +4983,6 @@ def _fetch_tuf_verified_targets_from_metadata(
     repository_id: Optional[str],
     now: Optional[Union[datetime, str, int, float]],
     max_bytes: Optional[int],
-    timeout_ms: Optional[int],
     deadline: float,
     require_pqc: bool,
 ) -> TufVerifiedTargetsResult:
@@ -5260,7 +5268,6 @@ def fetch_tuf_verified_targets(
         repository_id=repository_id,
         now=now,
         max_bytes=max_bytes,
-        timeout_ms=timeout_ms,
         deadline=started + resolved_timeout_ms / 1000.0,
         require_pqc=require_pqc,
     )
@@ -7339,6 +7346,28 @@ def update_tuf_client(
             root_updated=False,
         )
     requested_paths = validated_paths
+    if (
+        timeout_ms is not None
+        and (
+            not _is_non_bool_int(timeout_ms)
+            or timeout_ms < 1
+            or timeout_ms > _TUF_MIRROR_FETCH_MAX_TIMEOUT_MS
+        )
+    ):
+        return TufClientUpdateResult(
+            valid=False,
+            reason="TUF_CLIENT_UPDATE_INVALID",
+            message=(
+                "TUF client update timeout_ms must be an integer between 1 and "
+                f"{_TUF_MIRROR_FETCH_MAX_TIMEOUT_MS}."
+            ),
+            root_sha256=expected,
+            previous_root_sha256=expected,
+            root_updated=False,
+        )
+    resolved_timeout_ms = (
+        _TUF_MIRROR_FETCH_DEFAULT_TIMEOUT_MS if timeout_ms is None else int(timeout_ms)
+    )
     validated_previous_install: Optional[TufInstallState] = None
     if previous_install_state is not None:
         try:
@@ -7366,7 +7395,55 @@ def update_tuf_client(
                 previous_root_sha256=expected,
                 root_updated=False,
             )
-    resolved_timeout_ms = 10_000 if timeout_ms is None else int(timeout_ms)
+        if (
+            previous_state is not None
+            and validated_previous_install.repository_id != previous_state.repository_id
+        ):
+            return TufClientUpdateResult(
+                valid=False,
+                reason="TUF_INSTALL_STATE_INVALID",
+                message=(
+                    "Previous install state repository_id does not match "
+                    "previous_state.repository_id."
+                ),
+                root_sha256=expected,
+                previous_root_sha256=expected,
+                root_updated=False,
+            )
+        existing_by_lower = {
+            target_path.lower(): target_path
+            for target_path in validated_previous_install.targets
+        }
+        merged_keys = set(existing_by_lower)
+        for target_path in requested_paths:
+            collision_key = target_path.lower()
+            existing_path = existing_by_lower.get(collision_key)
+            if existing_path is not None and existing_path != target_path:
+                return TufClientUpdateResult(
+                    valid=False,
+                    reason="TUF_INSTALL_STATE_INVALID",
+                    message=(
+                        f"Requested target path {target_path} conflicts "
+                        "case-insensitively with existing install state entry "
+                        f"{existing_path}."
+                    ),
+                    root_sha256=expected,
+                    previous_root_sha256=expected,
+                    root_updated=False,
+                )
+            merged_keys.add(collision_key)
+        if len(merged_keys) > _TUF_INSTALL_STATE_MAX_TARGETS:
+            return TufClientUpdateResult(
+                valid=False,
+                reason="TUF_INSTALL_STATE_INVALID",
+                message=(
+                    "TUF install state.targets must contain at most "
+                    f"{_TUF_INSTALL_STATE_MAX_TARGETS} entries."
+                ),
+                root_sha256=expected,
+                previous_root_sha256=expected,
+                root_updated=False,
+            )
     started = time.monotonic()
     refresh = refresh_tuf_client(
         root=root,
@@ -7383,7 +7460,7 @@ def update_tuf_client(
         now=now,
         max_root_updates=max_root_updates,
         max_bytes=max_bytes,
-        timeout_ms=timeout_ms,
+        timeout_ms=resolved_timeout_ms,
         require_pqc=require_pqc,
     )
 
@@ -7446,7 +7523,6 @@ def update_tuf_client(
         repository_id=refresh.metadata.repository_id,
         now=now,
         max_bytes=max_bytes,
-        timeout_ms=timeout_ms,
         deadline=started + resolved_timeout_ms / 1000.0,
         require_pqc=require_pqc,
     )

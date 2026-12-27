@@ -7470,6 +7470,82 @@ class TestUpdateTufClient:
             )
             assert invalid_install.valid is False
             assert invalid_install.reason == "TUF_INSTALL_STATE_INVALID"
+            duplicate_case = update_tuf_client(
+                root=repo["root1"]["text"],
+                mirrors=repo["mirrors1"]["text"],
+                expected_root_sha256=repo["root1"]["document_sha256"],
+                target_paths=[repo["alpha_path"], "Alpha.json"],
+                now=NOW,
+            )
+            assert duplicate_case.valid is False
+            assert duplicate_case.reason == "TUF_TARGET_PATHS_INVALID"
+            conflicting = parse_tuf_install_state(
+                json.dumps(
+                    {
+                        "state_version": 1,
+                        "repository_id": REPOSITORY_ID,
+                        "targets": {
+                            repo["alpha_path"]: {
+                                "sha256": SHA256_DIGEST,
+                                "length": 17,
+                                "targets_role": "targets",
+                                "targets_version": 1,
+                                "root_sha256": repo["root1"]["document_sha256"],
+                                "root_version": 1,
+                            }
+                        },
+                    }
+                )
+            )
+            conflict = update_tuf_client(
+                root=repo["root1"]["text"],
+                mirrors=repo["mirrors1"]["text"],
+                expected_root_sha256=repo["root1"]["document_sha256"],
+                previous_install_state=conflicting,
+                target_paths=["Alpha.json"],
+                now=NOW,
+            )
+            assert conflict.valid is False
+            assert conflict.reason == "TUF_INSTALL_STATE_INVALID"
+            full = parse_tuf_install_state(
+                json.dumps(
+                    {
+                        "state_version": 1,
+                        "repository_id": REPOSITORY_ID,
+                        "targets": {
+                            f"file-{index:03d}.json": {
+                                "sha256": SHA256_DIGEST,
+                                "length": 17,
+                                "targets_role": "targets",
+                                "targets_version": 1,
+                                "root_sha256": repo["root1"]["document_sha256"],
+                                "root_version": 1,
+                            }
+                            for index in range(256)
+                        },
+                    }
+                )
+            )
+            overflow = update_tuf_client(
+                root=repo["root1"]["text"],
+                mirrors=repo["mirrors1"]["text"],
+                expected_root_sha256=repo["root1"]["document_sha256"],
+                previous_install_state=full,
+                target_paths=[repo["alpha_path"]],
+                now=NOW,
+            )
+            assert overflow.valid is False
+            assert overflow.reason == "TUF_INSTALL_STATE_INVALID"
+            bad_timeout = update_tuf_client(
+                root=repo["root1"]["text"],
+                mirrors=repo["mirrors1"]["text"],
+                expected_root_sha256=repo["root1"]["document_sha256"],
+                target_paths=[repo["alpha_path"]],
+                timeout_ms=0,
+                now=NOW,
+            )
+            assert bad_timeout.valid is False
+            assert bad_timeout.reason == "TUF_CLIENT_UPDATE_INVALID"
             assert hits == []
             import signet_registry as package
 

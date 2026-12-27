@@ -1431,10 +1431,10 @@ install state, recorded targets, unselected entries, or link targets, and does
 not perform automatic/unattended or wildcard deletion; recursive directory and
 special-file removal require their explicit opt-in flags. It provides no
 metadata re-auth or crash-atomic transaction. `--install-state` is accepted by
-`tuf fetch-targets`, `tuf verify-installed-targets`,
+`tuf fetch-targets`, `tuf update`, `tuf verify-installed-targets`,
 `tuf scan-installed-targets`, `tuf prune-installed-targets`,
 `tuf prune-unrecorded-targets`, and `tuf prune-unrecorded-entries` only.
-`--state <file>` on `tuf sync-metadata`/`tuf fetch-target`/`tuf fetch-targets` loads caller-managed
+`--state <file>` on `tuf sync-metadata`/`tuf fetch-target`/`tuf fetch-targets`/`tuf refresh`/`tuf update` loads caller-managed
 local client state before any network request: a missing file starts with no
 previous inputs, while an existing file must pass strict UTF-8/schema state
 validation and its `root_sha256` must match `--root-sha256` and its
@@ -1443,7 +1443,7 @@ command fails without fetching or modifying the file). State supplies previous
 timestamp/snapshot/targets/delegated progression inputs and cannot be combined
 with any `--previous-*` flag. State JSON (`state_version: 1`) records verified
 bundle metadata plus repository/root context but no mirrors metadata (CLI
-`tuf refresh` persists final verified mirrors separately via `--mirrors-output`),
+`tuf refresh`/`tuf update` persist final verified mirrors separately via `--mirrors-output`),
 target install inventory (stored separately via `--install-state`), or
 root-rotation state; validation is structural (including root-context and
 chain/delegation bindings) and does not re-authenticate metadata signatures/root

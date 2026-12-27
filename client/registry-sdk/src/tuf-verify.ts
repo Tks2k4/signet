@@ -4916,6 +4916,7 @@ function validateTufTargetBatchPaths(value: unknown): {
   }
   const paths: string[] = [];
   const seen = new Set<string>();
+  const seenCaseInsensitive = new Set<string>();
   for (let index = 0; index < value.length; index += 1) {
     const entry = value[index];
     if (typeof entry !== 'string' || entry.length === 0) {
@@ -4932,6 +4933,14 @@ function validateTufTargetBatchPaths(value: unknown): {
         message: `targetPaths must not contain duplicate paths.`,
       };
     }
+    const collisionKey = entry.toLowerCase();
+    if (seenCaseInsensitive.has(collisionKey)) {
+      return {
+        ok: false,
+        reason: 'TUF_TARGET_PATHS_INVALID',
+        message: `targetPaths must not contain case-insensitive duplicate paths.`,
+      };
+    }
     try {
       assertTargetPath(entry);
     } catch (error) {
@@ -4945,6 +4954,7 @@ function validateTufTargetBatchPaths(value: unknown): {
       throw error;
     }
     seen.add(entry);
+    seenCaseInsensitive.add(collisionKey);
     paths.push(entry);
   }
   return { ok: true, paths };
@@ -4961,7 +4971,6 @@ type TufVerifiedTargetsFromMetadataInput = {
   now?: Date | number | string;
   requirePqc?: boolean;
   maxBytes?: number;
-  timeoutMs: number;
   deadline: number;
   fetchFn?: typeof fetch;
 };
@@ -5209,7 +5218,6 @@ export async function fetchTufVerifiedTargets(
     ...(input.now !== undefined ? { now: input.now } : {}),
     ...(input.requirePqc !== undefined ? { requirePqc: input.requirePqc } : {}),
     ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-    timeoutMs,
     deadline: startedAt + timeoutMs,
     ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}),
   });
@@ -7035,6 +7043,19 @@ export async function updateTufClient(
     };
   }
   const targetPaths = validatedPaths.paths;
+  if (
+    input.timeoutMs !== undefined &&
+    (!Number.isSafeInteger(input.timeoutMs) ||
+      input.timeoutMs < 1 ||
+      input.timeoutMs > TUF_MIRROR_FETCH_MAX_TIMEOUT_MS)
+  ) {
+    return {
+      ...invalidBase,
+      reason: 'TUF_CLIENT_UPDATE_INVALID',
+      message: `TUF client update timeoutMs must be an integer between 1 and ${TUF_MIRROR_FETCH_MAX_TIMEOUT_MS}.`,
+    };
+  }
+  const timeoutMs = input.timeoutMs ?? 10_000;
   let previousInstallState: TufInstallState | undefined;
   if (input.previousInstallState !== undefined) {
     try {
@@ -7059,8 +7080,41 @@ export async function updateTufClient(
         message: 'Previous install state repository_id does not match repositoryId.',
       };
     }
+    if (
+      input.previousState !== undefined &&
+      previousInstallState.repository_id !== input.previousState.repository_id
+    ) {
+      return {
+        ...invalidBase,
+        reason: 'TUF_INSTALL_STATE_INVALID',
+        message: 'Previous install state repository_id does not match previousState.repository_id.',
+      };
+    }
+    const existingByLower = new Map<string, string>();
+    for (const existingPath of Object.keys(previousInstallState.targets)) {
+      existingByLower.set(existingPath.toLowerCase(), existingPath);
+    }
+    const mergedKeys = new Set(existingByLower.keys());
+    for (const targetPath of targetPaths) {
+      const collisionKey = targetPath.toLowerCase();
+      const existingPath = existingByLower.get(collisionKey);
+      if (existingPath !== undefined && existingPath !== targetPath) {
+        return {
+          ...invalidBase,
+          reason: 'TUF_INSTALL_STATE_INVALID',
+          message: `Requested target path ${targetPath} conflicts case-insensitively with existing install state entry ${existingPath}.`,
+        };
+      }
+      mergedKeys.add(collisionKey);
+    }
+    if (mergedKeys.size > TUF_INSTALL_STATE_MAX_TARGETS) {
+      return {
+        ...invalidBase,
+        reason: 'TUF_INSTALL_STATE_INVALID',
+        message: `TUF install state.targets must contain at most ${TUF_INSTALL_STATE_MAX_TARGETS} entries.`,
+      };
+    }
   }
-  const timeoutMs = input.timeoutMs ?? 10_000;
   const startedAt = performance.now();
   const refresh = await refreshTufClient(input);
   const withRefresh = (
@@ -7130,7 +7184,6 @@ export async function updateTufClient(
     ...(input.now !== undefined ? { now: input.now } : {}),
     ...(input.requirePqc !== undefined ? { requirePqc: input.requirePqc } : {}),
     ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-    timeoutMs,
     deadline: startedAt + timeoutMs,
     ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}),
   });

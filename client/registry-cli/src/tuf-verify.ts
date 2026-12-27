@@ -5328,6 +5328,7 @@ function validateTufTargetBatchPaths(value: unknown): {
   }
   const paths: string[] = [];
   const seen = new Set<string>();
+  const seenCaseInsensitive = new Set<string>();
   for (let index = 0; index < value.length; index += 1) {
     const entry = value[index];
     if (typeof entry !== 'string' || entry.length === 0) {
@@ -5344,6 +5345,14 @@ function validateTufTargetBatchPaths(value: unknown): {
         message: `target_paths must not contain duplicate paths.`,
       };
     }
+    const collisionKey = entry.toLowerCase();
+    if (seenCaseInsensitive.has(collisionKey)) {
+      return {
+        ok: false,
+        reason: 'TUF_TARGET_PATHS_INVALID',
+        message: `target_paths must not contain case-insensitive duplicate paths.`,
+      };
+    }
     try {
       assertTargetPath(entry);
     } catch (error) {
@@ -5357,6 +5366,7 @@ function validateTufTargetBatchPaths(value: unknown): {
       throw error;
     }
     seen.add(entry);
+    seenCaseInsensitive.add(collisionKey);
     paths.push(entry);
   }
   return { ok: true, paths };
@@ -7684,6 +7694,19 @@ export async function updateTufClient(
     };
   }
   const targetPaths = validatedPaths.paths;
+  if (
+    input.timeout_ms !== undefined &&
+    (!Number.isSafeInteger(input.timeout_ms) ||
+      input.timeout_ms < 1 ||
+      input.timeout_ms > TUF_MIRROR_FETCH_MAX_TIMEOUT_MS)
+  ) {
+    return {
+      ...invalidBase,
+      reason: 'TUF_CLIENT_UPDATE_INVALID',
+      message: `TUF client update timeout_ms must be an integer between 1 and ${TUF_MIRROR_FETCH_MAX_TIMEOUT_MS}.`,
+    };
+  }
+  const timeoutMs = input.timeout_ms ?? TUF_MIRROR_FETCH_DEFAULT_TIMEOUT_MS;
   let previousInstallState: TufInstallState | undefined;
   if (input.previous_install_state !== undefined) {
     try {
@@ -7708,8 +7731,41 @@ export async function updateTufClient(
         message: 'Previous install state repository_id does not match repository_id.',
       };
     }
+    if (
+      input.previous_state !== undefined &&
+      previousInstallState.repository_id !== input.previous_state.repository_id
+    ) {
+      return {
+        ...invalidBase,
+        reason: 'TUF_INSTALL_STATE_INVALID',
+        message: 'Previous install state repository_id does not match previous_state.repository_id.',
+      };
+    }
+    const existingByLower = new Map<string, string>();
+    for (const existingPath of Object.keys(previousInstallState.targets)) {
+      existingByLower.set(existingPath.toLowerCase(), existingPath);
+    }
+    const mergedKeys = new Set(existingByLower.keys());
+    for (const targetPath of targetPaths) {
+      const collisionKey = targetPath.toLowerCase();
+      const existingPath = existingByLower.get(collisionKey);
+      if (existingPath !== undefined && existingPath !== targetPath) {
+        return {
+          ...invalidBase,
+          reason: 'TUF_INSTALL_STATE_INVALID',
+          message: `Requested target path ${targetPath} conflicts case-insensitively with existing install state entry ${existingPath}.`,
+        };
+      }
+      mergedKeys.add(collisionKey);
+    }
+    if (mergedKeys.size > TUF_INSTALL_STATE_MAX_TARGETS) {
+      return {
+        ...invalidBase,
+        reason: 'TUF_INSTALL_STATE_INVALID',
+        message: `TUF install state.targets must contain at most ${TUF_INSTALL_STATE_MAX_TARGETS} entries.`,
+      };
+    }
   }
-  const timeoutMs = input.timeout_ms ?? 10_000;
   const startedAt = performance.now();
   const refresh = await refreshTufClient(input);
   const withRefresh = (

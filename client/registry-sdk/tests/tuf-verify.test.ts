@@ -8051,6 +8051,100 @@ describe('updateTufClient', () => {
       reason: 'TUF_INSTALL_STATE_INVALID',
       attempts: [],
     });
+    await expect(
+      updateTufClient({
+        root: repo.root1.text,
+        mirrors: repo.mirrors1.text,
+        expectedRootSha256: repo.root1.document_sha256,
+        targetPaths: [repo.alphaPath, 'Alpha.json'],
+        now: NOW,
+        fetchFn: routes.fetchFn,
+      }),
+    ).resolves.toMatchObject({
+      valid: false,
+      reason: 'TUF_TARGET_PATHS_INVALID',
+      attempts: [],
+    });
+    const conflictingState = parseTufInstallState(
+      JSON.stringify({
+        state_version: 1,
+        repository_id: REPOSITORY_ID,
+        targets: {
+          [repo.alphaPath]: {
+            sha256: SHA256_DIGEST,
+            length: 17,
+            targets_role: 'targets',
+            targets_version: 1,
+            root_sha256: repo.root1.document_sha256,
+            root_version: 1,
+          },
+        },
+      }),
+    );
+    await expect(
+      updateTufClient({
+        root: repo.root1.text,
+        mirrors: repo.mirrors1.text,
+        expectedRootSha256: repo.root1.document_sha256,
+        previousInstallState: conflictingState,
+        targetPaths: ['Alpha.json'],
+        now: NOW,
+        fetchFn: routes.fetchFn,
+      }),
+    ).resolves.toMatchObject({
+      valid: false,
+      reason: 'TUF_INSTALL_STATE_INVALID',
+      attempts: [],
+    });
+    const fullState = parseTufInstallState(
+      JSON.stringify({
+        state_version: 1,
+        repository_id: REPOSITORY_ID,
+        targets: Object.fromEntries(
+          Array.from({ length: 256 }, (_, index) => [
+            `file-${String(index).padStart(3, '0')}.json`,
+            {
+              sha256: SHA256_DIGEST,
+              length: 17,
+              targets_role: 'targets',
+              targets_version: 1,
+              root_sha256: repo.root1.document_sha256,
+              root_version: 1,
+            },
+          ]),
+        ),
+      }),
+    );
+    await expect(
+      updateTufClient({
+        root: repo.root1.text,
+        mirrors: repo.mirrors1.text,
+        expectedRootSha256: repo.root1.document_sha256,
+        previousInstallState: fullState,
+        targetPaths: [repo.alphaPath],
+        now: NOW,
+        fetchFn: routes.fetchFn,
+      }),
+    ).resolves.toMatchObject({
+      valid: false,
+      reason: 'TUF_INSTALL_STATE_INVALID',
+      attempts: [],
+    });
+    await expect(
+      updateTufClient({
+        root: repo.root1.text,
+        mirrors: repo.mirrors1.text,
+        expectedRootSha256: repo.root1.document_sha256,
+        targetPaths: [repo.alphaPath],
+        timeoutMs: 0,
+        now: NOW,
+        fetchFn: routes.fetchFn,
+      }),
+    ).resolves.toMatchObject({
+      valid: false,
+      reason: 'TUF_CLIENT_UPDATE_INVALID',
+      attempts: [],
+    });
     expect(routes.calls).toEqual([]);
   });
 

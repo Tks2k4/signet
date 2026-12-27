@@ -515,7 +515,8 @@ What you get:
   require_pqc=True)` composes refresh across root rotation with verified target
   resolution/download and bounded install-state creation/merge under one shared
   timeout budget. It validates 1..32 unique safe target paths and optional
-  previous install state (including repository mismatch) before network, reuses
+  previous install state (case-insensitive path conflicts, 256-entry bound, and
+  repository mismatch against `repository_id`/`previous_state`) before network, reuses
   the refreshed verified metadata bundle without a second metadata sync,
   downloads target content using the final verified root/mirrors context and
   remaining budget, and returns `TufClientUpdateResult` (`valid`,

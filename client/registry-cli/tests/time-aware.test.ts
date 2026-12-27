@@ -383,10 +383,10 @@ describe('runTimeAwareCommand', () => {
     },
     {
       action: 'workspaces-history',
-      args: { 'workspace-id': 'team-alpha', 'transaction-as-of': '2026-03-10T00:00:00Z' },
-      url: 'https://api.example.test/v1/time-aware/workspaces/team-alpha/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
+      args: { 'workspace-id': 'team/alpha', 'transaction-as-of': '2026-03-10T00:00:00Z' },
+      url: 'https://api.example.test/v1/time-aware/workspaces/team%2Falpha/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       payload: {
-        workspace: { urn: 'urn:sg:workspace:team-alpha', properties: {} },
+        workspace: { urn: 'urn:sg:workspace:team/alpha', properties: {} },
         pointer_version: 2,
         history: [],
       },

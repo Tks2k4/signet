@@ -782,6 +782,17 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
           'WORKSPACE already advanced with different state.',
         );
       }
+      await this.validateWorkspaceHistoryChainForReplay({
+        workspaceUrn: urn,
+        workspaceId: input.workspace_id,
+        baseCommitUrn,
+        currentVersion: desiredVersion,
+        currentStatus: input.status,
+        owner:
+          typeof workspace.properties['owner'] === 'string'
+            ? workspace.properties['owner']
+            : undefined,
+      });
       const settled = await this.reconcileWorkspaceHistory(urn, input.workspace_id);
       if (
         !settled ||
@@ -1450,6 +1461,72 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       predicate: 'sg:hasPointerHistory',
       properties: {},
     });
+  }
+
+  private async validateWorkspaceHistoryChainForReplay(input: {
+    workspaceUrn: string;
+    workspaceId: string;
+    baseCommitUrn: string;
+    currentVersion: number;
+    currentStatus: TimeAwareWorkspaceStatus;
+    owner: string | undefined;
+  }): Promise<void> {
+    const baselineUrn = pointerHistoryUrn('workspace', input.workspaceId, 1);
+    const baseline = await this.deps.graph.getNode(baselineUrn);
+    const baselineValid =
+      baseline !== null &&
+      baseline.entity_type === 'POINTER_HISTORY' &&
+      baseline.properties['pointer_kind'] === 'WORKSPACE' &&
+      baseline.properties['pointer_urn'] === input.workspaceUrn &&
+      baseline.properties['pointer_name'] === input.workspaceId &&
+      baseline.properties['pointer_version'] === 1 &&
+      baseline.properties['target_commit_urn'] === input.baseCommitUrn &&
+      baseline.properties['status'] === 'active' &&
+      baseline.properties['previous_status'] === null &&
+      (baseline.properties['operation'] === 'create' ||
+        baseline.properties['operation'] === 'baseline') &&
+      (input.owner === undefined ||
+        baseline.properties['author'] === input.owner);
+    if (!baselineValid) {
+      throw new TimeAwareRegistryError(
+        'WORKSPACE_LIFECYCLE_CONFLICT',
+        'WORKSPACE history version 1 is missing or invalid.',
+      );
+    }
+    await this.deps.graph.upsertEdge({
+      from_urn: input.workspaceUrn,
+      to_urn: baselineUrn,
+      predicate: 'sg:hasPointerHistory',
+      properties: {},
+    });
+    for (let version = 2; version <= input.currentVersion; version += 1) {
+      const urn = pointerHistoryUrn('workspace', input.workspaceId, version);
+      const node = await this.deps.graph.getNode(urn);
+      const status = node?.properties['status'];
+      const valid =
+        node !== null &&
+        node.entity_type === 'POINTER_HISTORY' &&
+        node.properties['pointer_kind'] === 'WORKSPACE' &&
+        node.properties['pointer_urn'] === input.workspaceUrn &&
+        node.properties['pointer_name'] === input.workspaceId &&
+        node.properties['pointer_version'] === version &&
+        node.properties['target_commit_urn'] === input.baseCommitUrn &&
+        node.properties['operation'] === 'transition' &&
+        (status === 'active' || status === 'promoted' || status === 'abandoned') &&
+        (version !== input.currentVersion || status === input.currentStatus);
+      if (!valid) {
+        throw new TimeAwareRegistryError(
+          'WORKSPACE_LIFECYCLE_CONFLICT',
+          `WORKSPACE history version ${version} is missing or invalid.`,
+        );
+      }
+      await this.deps.graph.upsertEdge({
+        from_urn: input.workspaceUrn,
+        to_urn: urn,
+        predicate: 'sg:hasPointerHistory',
+        properties: {},
+      });
+    }
   }
 
   private async reconcileWorkspaceHistory(

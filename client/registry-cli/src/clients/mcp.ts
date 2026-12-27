@@ -70,6 +70,7 @@ export class RegistryOperatorMcpClient {
         'registry.get_tag',
         'registry.list_workspaces',
         'registry.get_workspace',
+        'registry.list_workspace_history',
         'registry.list_artifact_manifests',
         'registry.list_retention_roots',
         'registry.analyze_retention_root',

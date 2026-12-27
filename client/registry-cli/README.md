@@ -317,6 +317,10 @@ Its first job is local-first bootstrap:
 - `registry-operator time-aware refs history --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]`
   — read-only version-sorted append-only ref pointer history
   (`GET /v1/time-aware/refs/{refName}/history`; ref moves remain API-only writes)
+- `registry-operator time-aware workspaces history --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]`
+  — read-only version-sorted append-only workspace lifecycle history
+  (`GET /v1/time-aware/workspaces/{workspaceId}/history`; workspace lifecycle
+  transitions remain API-only writes)
 - `registry-operator time-aware manifests|retention-roots|gc-jobs list`,
   `manifests get --manifest-id <id>`, `gc-jobs get --job-id <id>`, and
   `retention-roots analysis|gc-plan --root-id <id>`

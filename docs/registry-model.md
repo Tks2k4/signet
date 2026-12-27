@@ -563,7 +563,7 @@ Current temporal query semantics:
   - selected-root protected sets
   - global protected sets across all retention roots in scope
   - global candidate manifests/blobs not protected by any retention root
-  - blockers such as refs/tags/active workspaces and overlapping retention roots (promoted/abandoned workspaces do not block)
+  - blockers such as refs/tags/workspaces and overlapping retention roots (explicit `promoted`/`abandoned` workspaces are excluded; legacy/unknown statuses still block fail-safe)
 - current GC planning decision:
   - preview stays ephemeral for now
   - `GC_JOB` is now a durable management-plane seam: jobs are created and executed over HTTP (`POST /v1/time-aware/gc-jobs`, `POST /v1/time-aware/gc-jobs/:jobId/execute`), recording a non-destructive `plan_only` execution summary; physical byte reclamation remains an operator-controlled follow-up

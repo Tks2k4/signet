@@ -950,6 +950,23 @@ describe('time-aware routes', () => {
       ],
     });
 
+    const sameStateTransition = await app.request(
+      '/v1/time-aware/workspaces/team-alpha/transition',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          status: 'active',
+          author: 'bob',
+          expected_version: 1,
+        }),
+      },
+    );
+    expect(sameStateTransition.status).toBe(409);
+    await expect(sameStateTransition.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_LIFECYCLE_CONFLICT' },
+    });
+
     const missingToken = await app.request('/v1/time-aware/workspaces/team-alpha/transition', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1085,6 +1102,47 @@ describe('time-aware routes', () => {
     await expect(earlyHistory.json()).resolves.toMatchObject({
       pointer_version: 2,
       history: [{ properties: { pointer_version: 1 } }],
+    });
+
+    const sameState = await app.request('/v1/time-aware/workspaces/missing/transition', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        status: 'active',
+        author: 'bob',
+        expected_version: 1,
+      }),
+    });
+    expect(sameState.status).toBe(404);
+
+    const invalidTemporalTransition = await app.request(
+      '/v1/time-aware/workspaces/team-alpha/transition',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          status: 'abandoned',
+          author: 'bob',
+          expected_version: 2,
+          valid_from: 'not-a-date',
+        }),
+      },
+    );
+    expect(invalidTemporalTransition.status).toBe(400);
+    await expect(invalidTemporalTransition.json()).resolves.toMatchObject({
+      error: { code: 'TIME_AWARE_TEMPORAL_INVALID' },
+    });
+
+    const encodedWorkspace = await deps.timeAwareCore.createWorkspace({
+      workspace_id: 'team/alpha',
+      base_commit_urn: c0.value.urn,
+      owner: 'pablo',
+    });
+    const encoded = await app.request('/v1/time-aware/workspaces/team%2Falpha/history');
+    expect(encoded.status).toBe(200);
+    await expect(encoded.json()).resolves.toMatchObject({
+      workspace: { urn: encodedWorkspace.value.urn },
+      pointer_version: 1,
     });
 
     const missing = await app.request('/v1/time-aware/workspaces/missing/history');

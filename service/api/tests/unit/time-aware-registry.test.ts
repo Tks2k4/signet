@@ -1709,4 +1709,237 @@ describe('time-aware registry core', () => {
     }
   });
 
+  it('repairs workspace baselines, rejects corrupted history on replay, and fails safe for malformed GC statuses', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-workspace-baseline-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const root = await core.createRetentionRoot({
+        root_id: 'root-1',
+        root_kind: 'release',
+        commit_urns: [c0.value.urn],
+      });
+
+      const legacyUrn = workspaceUrn('legacy-repair');
+      const legacyBaselineUrn = pointerHistoryUrn('workspace', 'legacy-repair', 1);
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'WORKSPACE',
+        properties: {
+          workspace_id: 'legacy-repair',
+          owner: 'alice',
+          updated_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:basedOnCommit',
+        properties: {},
+      });
+      await graph.upsertNode({
+        urn: legacyBaselineUrn,
+        entity_type: 'POINTER_HISTORY',
+        properties: {
+          pointer_kind: 'WORKSPACE',
+          pointer_urn: legacyUrn,
+          pointer_name: 'legacy-repair',
+          pointer_version: 1,
+          operation: 'baseline',
+          previous_target_urn: null,
+          target_commit_urn: c0.value.urn,
+          previous_status: null,
+          status: 'active',
+          promotion_path: null,
+          author: 'alice',
+          recorded_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await expect(core.getWorkspaceHistory({ workspace_urn: legacyUrn })).resolves.toMatchObject({
+        pointer_version: 1,
+        history: [],
+      });
+      const legacyPayload = {
+        workspace_id: 'legacy-repair',
+        status: 'abandoned' as const,
+        author: 'bob',
+        expected_version: 1,
+      };
+      const repaired = await core.transitionWorkspace(legacyPayload);
+      expect(repaired.changed).toBe(true);
+      expect(repaired.pointer_version).toBe(2);
+      await expect(core.getWorkspaceHistory({ workspace_urn: legacyUrn })).resolves.toMatchObject({
+        history: [
+          { urn: legacyBaselineUrn, properties: { operation: 'baseline' } },
+          { properties: { pointer_version: 2, operation: 'transition' } },
+        ],
+      });
+      expect(
+        (await graph.listEdgesFrom(legacyUrn, 'sg:hasPointerHistory')).map((edge) => edge.to_urn),
+      ).toEqual(
+        expect.arrayContaining([
+          legacyBaselineUrn,
+          pointerHistoryUrn('workspace', 'legacy-repair', 2),
+        ]),
+      );
+      const legacyReplay = await core.transitionWorkspace(legacyPayload);
+      expect(legacyReplay.changed).toBe(false);
+      expect(legacyReplay.pointer_version).toBe(2);
+
+      // Corrupted baseline blocks the first transition.
+      const corruptUrn = workspaceUrn('legacy-corrupt');
+      const corruptBaselineUrn = pointerHistoryUrn('workspace', 'legacy-corrupt', 1);
+      await graph.upsertNode({
+        urn: corruptUrn,
+        entity_type: 'WORKSPACE',
+        properties: { workspace_id: 'legacy-corrupt', owner: 'alice' },
+      });
+      await graph.upsertEdge({
+        from_urn: corruptUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:basedOnCommit',
+        properties: {},
+      });
+      await graph.upsertNode({
+        urn: corruptBaselineUrn,
+        entity_type: 'POINTER_HISTORY',
+        properties: {
+          pointer_kind: 'WORKSPACE',
+          pointer_urn: corruptUrn,
+          pointer_name: 'legacy-corrupt',
+          pointer_version: 1,
+          operation: 'baseline',
+          previous_target_urn: null,
+          target_commit_urn: c0.value.urn,
+          previous_status: null,
+          status: 'promoted',
+          promotion_path: null,
+          author: 'alice',
+          recorded_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await expect(
+        core.transitionWorkspace({
+          workspace_id: 'legacy-corrupt',
+          status: 'abandoned',
+          author: 'bob',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_LIFECYCLE_CONFLICT' });
+
+      // Replay validates the whole baseline chain, not only the current snapshot.
+      const replayWs = await core.createWorkspace({
+        workspace_id: 'replay-corrupt',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+      });
+      const replayPayload = {
+        workspace_id: 'replay-corrupt',
+        status: 'promoted' as const,
+        author: 'bob',
+        expected_version: 1,
+      };
+      const replayFirst = await core.transitionWorkspace(replayPayload);
+      expect(replayFirst.changed).toBe(true);
+      await graph.upsertNode({
+        urn: pointerHistoryUrn('workspace', 'replay-corrupt', 1),
+        entity_type: 'POINTER_HISTORY',
+        properties: {
+          pointer_kind: 'WORKSPACE',
+          pointer_urn: replayWs.value.urn,
+          pointer_name: 'replay-corrupt',
+          pointer_version: 1,
+          operation: 'create',
+          previous_target_urn: null,
+          target_commit_urn: c0.value.urn,
+          previous_status: null,
+          status: 'active',
+          promotion_path: null,
+          author: 'mallory',
+          recorded_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await expect(core.transitionWorkspace(replayPayload)).rejects.toMatchObject({
+        code: 'WORKSPACE_LIFECYCLE_CONFLICT',
+      });
+
+      // Fail-safe GC: legacy/unknown/malformed statuses still block; explicit terminal states do not.
+      const malformedUrn = workspaceUrn('malformed-ws');
+      await graph.upsertNode({
+        urn: malformedUrn,
+        entity_type: 'WORKSPACE',
+        properties: { workspace_id: 'malformed-ws', owner: 'alice', status: 'archived' },
+      });
+      await graph.upsertEdge({
+        from_urn: malformedUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:basedOnCommit',
+        properties: {},
+      });
+      const nullStatusUrn = workspaceUrn('null-status-ws');
+      await graph.upsertNode({
+        urn: nullStatusUrn,
+        entity_type: 'WORKSPACE',
+        properties: { workspace_id: 'null-status-ws', owner: 'alice', status: null },
+      });
+      await graph.upsertEdge({
+        from_urn: nullStatusUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:basedOnCommit',
+        properties: {},
+      });
+      const activeWs = await core.createWorkspace({
+        workspace_id: 'active-ws',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+      });
+      const plan = await core.previewGcPlan({ retention_root_urn: root.value.urn });
+      const workspaceBlockers = plan!.blockers
+        .filter((blocker) => blocker.blocker_kind === 'WORKSPACE')
+        .map((blocker) => blocker.blocker.urn);
+      expect(workspaceBlockers).toEqual(
+        [activeWs.value.urn, corruptUrn, malformedUrn, nullStatusUrn].sort(),
+      );
+      expect(workspaceBlockers).not.toContain(legacyUrn);
+
+      // History snapshots honor base-commit temporal visibility while returning the current summary.
+      const oldCommit = await core.createCommit({
+        commit_id: 'c-old',
+        author: 'alice',
+        message: 'old base',
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+        valid_to: '2026-03-05T00:00:00Z',
+      });
+      const temporalWs = await core.createWorkspace({
+        workspace_id: 'temporal-ws',
+        base_commit_urn: oldCommit.value.urn,
+        owner: 'alice',
+      });
+      await expect(
+        core.getWorkspaceHistory({
+          workspace_urn: temporalWs.value.urn,
+          valid_at: '2026-03-06T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        workspace: { urn: temporalWs.value.urn },
+        pointer_version: 1,
+        history: [],
+      });
+      await expect(
+        core.getWorkspaceHistory({
+          workspace_urn: temporalWs.value.urn,
+          valid_at: '2026-03-03T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({
+        pointer_version: 1,
+        history: [{ urn: pointerHistoryUrn('workspace', 'temporal-ws', 1) }],
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
 });

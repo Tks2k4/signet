@@ -2039,8 +2039,11 @@ with `previous_status`/`status`, base `target_commit_urn`, resulting
 `promotion_path`, `author`, `recorded_at`, and temporal fields, and replays the
 exact same transition idempotently with the previous `expected_version`
 (`changed: false`). Legacy workspaces without status/version return an empty history and capture a
-`baseline` v1 snapshot on first transition; stale/conflicting transitions and
-corrupted baselines fail 409; missing workspaces fail 404
+`baseline` v1 snapshot on idempotent creation replay or first transition (the
+workspace summary still returns raw properties until transition materializes
+`status`/`pointer_version`); replay validates the full history chain; stale or
+conflicting transitions and missing/corrupted baselines fail 409; missing
+workspaces fail 404
 `WORKSPACE_NOT_FOUND`; invalid temporal values fail 400
 `TIME_AWARE_TEMPORAL_INVALID`. Response: `{ workspace, pointer_version,
 changed, history_entry }`. `GET /v1/time-aware/workspaces/{workspaceId}/history`
@@ -2049,8 +2052,9 @@ sorted by `pointer_version` ascending with optional `valid_at`/
 `transaction_as_of` filtering of snapshots and base-commit visibility (the
 current workspace summary is returned even when its own current window is
 outside the query). GC plan
-blockers include only `active` workspaces; promoted/abandoned workspaces remain
-visible in lists/details/analysis but no longer block GC.
+blockers exclude explicit terminal `promoted`/`abandoned` workspaces (legacy
+workspaces without status, and malformed/unknown statuses, still block GC
+fail-safe); closed workspaces remain visible in lists/details/analysis.
 
 `GET /v1/time-aware/refs/{refName}/history` is anonymous/read-only and returns
 `{ ref, pointer_version, history }` sorted by `pointer_version` ascending
@@ -2071,7 +2075,7 @@ returns 404 `GC_JOB_NOT_FOUND`). GC job properties include durable `planned` /
 deleting anything.
 
 The time-aware read GETs listed above (`/commits`, `/refs`,
-`/refs/{refName}/history`, `/tags`, `/workspaces`,
+`/refs/{refName}/history`, `/tags`, `/workspaces`, `/workspaces/{workspaceId}`,
 `/workspaces/{workspaceId}/history`, `/manifests`,
 `/manifests/{manifestId}`, `/retention-roots`,
 `/retention-roots/{rootId}/analysis`, `/retention-roots/{rootId}/gc-plan`,

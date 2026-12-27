@@ -64,8 +64,9 @@ It is intentionally thin:
 - an anonymous read-only time-aware navigation page (`/time-aware`) over
   `GET /v1/time-aware/commits`, `/commits/{commitId}`, `/refs`,
   `/refs/{refName}`, `/refs/{refName}/history` (ref pointer history panel),
-  `/tags`, `/tags/{tagName}`, `/workspaces`, and
-  `/workspaces/{workspaceId}`: optional `valid_at`/`transaction_as_of`
+  `/tags`, `/tags/{tagName}`, `/workspaces`, `/workspaces/{workspaceId}`, and
+  `/workspaces/{workspaceId}/history` (workspace lifecycle history panel):
+  optional `valid_at`/`transaction_as_of`
   temporal filters (ISO-like datetime, up to 100 characters), optional
   `commit_urn`/`base_commit_urn` list filters, and optional exact detail
   selections (`commit_id`, `ref_name`, `tag_name`, `workspace_id`; each up to
@@ -73,12 +74,14 @@ It is intentionally thin:
   errors and no API calls on invalid input. Renders commits/refs/tags/
   workspaces lists with properties and inspect links, plus selected commit
   details (parent/child commits, manifests, blobs, pointing refs/tags, based-on
-  workspaces), ref/tag details (target commit and parents), and workspace
-  details (base commit and parents); section failures fail soft while
+  workspaces), ref/tag details (target commit and parents), workspace details
+  (base commit and parents), and the selected ref's pointer history plus the
+  selected workspace's lifecycle history; section failures fail soft while
   retaining successful lists/details; missing selected entities retain lists
   and any other successful selections; clear links preserve other selections;
-  all values are escaped and no create, execute, or draft controls are
-  exposed (manifest/retention-root/GC planning reads are on `/retention`)
+  all values are escaped and no create, execute, move, transition, or draft
+  controls are exposed (manifest/retention-root/GC planning reads are on
+  `/retention`)
 - an anonymous read-only retention and GC planning page (`/retention`) over
   `GET /v1/time-aware/manifests`, `/manifests/{manifestId}`, `/retention-roots`,
   `/retention-roots/{rootId}/analysis`, `/retention-roots/{rootId}/gc-plan`,
@@ -406,7 +409,7 @@ Current lightweight graph UI:
 - `GET /packages` (anonymous read-only policy and ontology package list/detail over `GET /v1/policy-packages`, `GET /v1/policy-packages/{policyVersion}`, `GET /v1/ontology-packages`, and `GET /v1/ontology-packages/{ontologyVersion}`; GET query parameters `policy_version` and `ontology_version` (each ≤200) validated locally with 400 and no API call on invalid input; renders gates, shapes/ontology documents, digests, and lineage; no package writes, gate execution, or management controls)
 - `GET /attestations` (anonymous read-only skill/agent version attestation list over `GET /v1/skills/{skillKey}/versions/{version}/attestations` and `GET /v1/agents/{agentKey}/versions/{version}/attestations`; GET query parameters `entity_type` (`skill`/`agent`), `entity_key` (1–200 API-charset characters), and positive integer `version` validated locally with 400 and no API call on invalid or partial input; renders predicate/verification/subject/artifact details; no attach/verify/write controls)
 - `GET /de-facto-terms` (anonymous read-only de facto vocabulary terms and advisory corpus analysis over `GET /v1/de-facto-terms` and `GET /v1/de-facto-terms/analysis`; GET query parameters `status` (`candidate`/`promoted`/`rejected`) and `ontology_version` (≤200) validated locally with 400 and no API call on invalid input; fail-soft per section; no recording, review/promotion, ontology mutation, or write controls)
-- `GET /time-aware` (anonymous read-only time-aware navigation for commits/refs/tags/workspaces over the corresponding `/v1/time-aware/*` GET routes, including the selected ref's version-sorted pointer history panel via `GET /v1/time-aware/refs/{refName}/history`; GET query parameters `valid_at`/`transaction_as_of` (ISO-like, ≤100; applied to list visibility and forwarded to commit/ref/tag/workspace detail reads and ref history), `commit_urn`/`base_commit_urn` (≤500), and `commit_id`/`ref_name`/`tag_name`/`workspace_id` (≤500) validated locally with 400 and no API call on invalid input; fail-soft sections; no create/execute/move/draft controls)
+- `GET /time-aware` (anonymous read-only time-aware navigation for commits/refs/tags/workspaces over the corresponding `/v1/time-aware/*` GET routes, including the selected ref's version-sorted pointer history panel via `GET /v1/time-aware/refs/{refName}/history` and the selected workspace's lifecycle history panel via `GET /v1/time-aware/workspaces/{workspaceId}/history`; GET query parameters `valid_at`/`transaction_as_of` (ISO-like, ≤100; applied to list visibility and forwarded to commit/ref/tag/workspace detail reads and history reads), `commit_urn`/`base_commit_urn` (≤500), and `commit_id`/`ref_name`/`tag_name`/`workspace_id` (≤500) validated locally with 400 and no API call on invalid input; fail-soft sections; no create/execute/move/transition/draft controls)
 - `GET /retention` (anonymous read-only time-aware retention/GC planning over `GET /v1/time-aware/manifests`, `/manifests/{manifestId}`, `/retention-roots`, `/retention-roots/{rootId}/analysis`, `/retention-roots/{rootId}/gc-plan`, `/gc-jobs`, and `/gc-jobs/{jobId}`; GET query parameters `valid_at`/`transaction_as_of` (ISO-like, ≤100) and `root_id`/`manifest_id`/`gc_job_id` (≤500 each) validated locally with 400 and no API call on invalid input; renders exact manifest detail with blobs/including commits and exact GC job detail with linked retention roots; fail-soft sections; no create/execute/delete/draft controls)
 - `GET /usage` (anonymous read-only usage signal and reliability feedback inspection over `GET /v1/usage-signals` and `GET /v1/usage-feedback`; GET query parameters `publication_urn` (≤500), `artifact_sha256` (64 hex), and `window_days` (`30`/`90`) validated locally with 400 and no API call on invalid input; at most one target, blank renders guidance without API calls; fail-soft signal/feedback sections; advisory feedback only, no writes)
 - `GET /artifact-retention` (anonymous read-only artifact WORM immutability report over `GET /v1/artifacts/{sha256}/retention`; GET query parameters `sha256` (64 lowercase hex) or `artifact_urn` (`urn:sg:artifact:sha256:<64 lowercase hex>`) validated locally with 400 and no API call on invalid input; blank renders guidance without API calls; no write/retention controls)

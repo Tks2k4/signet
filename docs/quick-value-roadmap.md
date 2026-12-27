@@ -395,8 +395,14 @@ ontology so evidence fingerprints persist without rebinding ontology or
 clearing drift, records
 current declaration/ontology evidence and per-result drift metadata, and fails
 closed (releasing the planned claim) when impact is unevaluated, too large, or
-changes across pages. Automatic job creation on an ontology-change declaration
-remains deferred; ontology-impact jobs are explicit API writes.
+changes across pages. Accepted current-head ontology declarations automatically
+create or confirm a deterministic planned non-destructive ontology-impact job
+for their kind (`origin: "ontology_current_declaration"`, `source_declaration_*`
+properties, response `auto_revalidation_job`; idempotent replay repairs a
+missing job, while clears and non-current replays create none); `ontology-impact-`
+job IDs are reserved for these automatic jobs and conflicts fail explicitly
+without overwrite; execution remains explicit and opt-in `mode: "recertify"`
+jobs remain explicit API writes.
 
 ## Exact ontology-version certification gate (delivered)
 
@@ -406,11 +412,11 @@ validate the publication. The gate is certify-only in hints, rejects a
 different certification-time ontology rebind, and records package URN plus
 package and semantic digests in certification evidence. Existing policies and
 ontology rebinding behavior remain unchanged when the field is absent.
-Automatic job creation on an ontology-change declaration remains deferred
-(opt-in queue-scoped and explicit ontology-impact-targeted
-revalidation/recertification jobs are delivered separately above); immutable
-supersession lineage, operator-approved currency declarations, and advisory
-drift analysis are delivered separately below.
+Automatic creation of a planned non-destructive ontology-impact job on an
+accepted current-head ontology declaration is delivered above (execution and
+opt-in recertification remain explicit); immutable supersession lineage,
+operator-approved currency declarations, and advisory drift analysis are
+delivered separately below.
 
 ## Immutable ontology supersession lineage (delivered)
 
@@ -449,8 +455,10 @@ The endpoint writes nothing, scores nothing, and changes no validation,
 certification, trust, or publication behavior. The read-only MCP tool
 `registry.get_ontology_drift` and the typed SDK methods (`getOntologyDrift` in
 TypeScript, `get_ontology_drift` in Python) expose the same advisory
-comparison. Automatic ontology-change-driven recertification remains deferred
-(opt-in scheduled recertification jobs are delivered separately).
+comparison. Accepted current-head declarations automatically create a
+deterministic planned non-destructive ontology-impact revalidation job
+(execution and opt-in recertification remain explicit; opt-in scheduled
+recertification jobs are delivered separately).
 
 ## Advisory ontology recertification impact (delivered)
 
@@ -515,9 +523,11 @@ and `expiring_within_days` filters (validated locally, forwarded to the API,
 no writes). The authenticated MCP tool `registry.get_attention` exposes the
 same read-only fail-soft inbox and filters through the shared registry-core
 aggregation (no writes, gates, or automatic recertification/certification/
-validation). Automatic ontology-change-driven recertification remains deferred
-(opt-in scheduled recertification jobs are delivered separately), and
-corpus-wide latest-report inference remains deferred.
+validation). Accepted current-head ontology declarations automatically create a
+deterministic planned non-destructive ontology-impact revalidation job
+(execution remains explicit), while automatic job execution/recertification
+and corpus-wide latest-report inference remain deferred (opt-in scheduled
+recertification jobs are delivered separately).
 
 ## Advisory published validation-report impact (delivered)
 

@@ -11722,12 +11722,44 @@
                     },
                     "created": {
                       "type": "boolean"
+                    },
+                    "auto_revalidation_job": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "revalidation_job": {
+                          "type": "object",
+                          "properties": {
+                            "urn": {
+                              "type": "string"
+                            },
+                            "properties": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "nullable": true
+                              }
+                            }
+                          },
+                          "required": [
+                            "urn",
+                            "properties"
+                          ]
+                        },
+                        "created": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "revalidation_job",
+                        "created"
+                      ]
                     }
                   },
                   "required": [
                     "ontology_current",
                     "declaration",
-                    "created"
+                    "created",
+                    "auto_revalidation_job"
                   ]
                 }
               }
@@ -12141,12 +12173,44 @@
                     },
                     "created": {
                       "type": "boolean"
+                    },
+                    "auto_revalidation_job": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "revalidation_job": {
+                          "type": "object",
+                          "properties": {
+                            "urn": {
+                              "type": "string"
+                            },
+                            "properties": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "nullable": true
+                              }
+                            }
+                          },
+                          "required": [
+                            "urn",
+                            "properties"
+                          ]
+                        },
+                        "created": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "revalidation_job",
+                        "created"
+                      ]
                     }
                   },
                   "required": [
                     "ontology_current",
                     "declaration",
-                    "created"
+                    "created",
+                    "auto_revalidation_job"
                   ]
                 }
               }

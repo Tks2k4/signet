@@ -551,8 +551,15 @@ execution derives the lifecycle actor from the authenticated principal, and a
 durable revisioned claim prevents concurrent double execution (the chart
 CronJob and Cloudflare scheduled runner mirror the mode via
 `revalidation.mode: recertify` / `REVALIDATION_MODE`; job writes require the
-`revalidation:write` scope). Automatic job creation on an operator-current
-ontology declaration remains deferred. The
+`revalidation:write` scope for execution and manual job creation; an
+`ontologies:write` declaration creates its planned automatic job directly).
+Accepted current-head ontology declarations automatically create or confirm a
+deterministic planned, non-destructive `scope: "ontology_impact"` revalidation
+job for their kind (response `auto_revalidation_job`,
+`origin: "ontology_current_declaration"`, `source_declaration_*` provenance,
+replay-safe repair; `ontology-impact-` job IDs are reserved for these jobs;
+clears and non-current replays do not create jobs; the head is rechecked before
+creation under concurrent advances); job execution remains explicit. The
 webapp drives the whole path from the queue page and version cards. Queue and
 job records are also inspectable read-only via API
 (`/v1/recertification/queue`, `/v1/revalidation-jobs`), MCP
@@ -759,7 +766,7 @@ These are target-state capabilities, not current claims:
 - richer historical consistency analysis beyond the registered checkpoint lineage (the verification response now re-verifies registered checkpoint bodies, signatures, adjacent roots, and linked consistency-proof artifacts as `checkpoint_chain`)
 - scheduled gossip to a broader external monitor network beyond configured peers
 - stronger split-view forensics and checkpoint-source provenance over a broader observation network
-- automatic ontology recertification beyond the delivered advisory drift and exact-certification impact reports, exact `required_ontology_version` certification gate, immutable supersession lineage, and operator-approved current declarations
+- automatic ontology-impact job execution/recertification beyond the delivered advisory drift and exact-certification impact reports, exact `required_ontology_version` certification gate, immutable supersession lineage, operator-approved current declarations, and automatic creation of a planned non-destructive revalidation job on accepted current-head declarations
 
 Implemented since this list was first written (kept here as a record, not as gaps):
 - richer PROV-O coverage: JSON-LD export (`?format=jsonld`) and canonical-RDF detached signatures over provenance graphs (`POST .../provenance/signatures`)

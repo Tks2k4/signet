@@ -1510,8 +1510,54 @@ export class DefaultRegistryService implements RegistryService {
     ontology_current: import('../ports/registry-service.js').RegistryOntologyCurrentStatus[];
     declaration: import('../ports/registry-service.js').OntologyCurrentDeclaration;
     created: boolean;
+    auto_revalidation_job: {
+      revalidation_job: import('../ports/registry-service.js').RegistryRevalidationJobSummary;
+      created: boolean;
+    } | null;
   }> {
-    return await this.ontologyCurrent.declare(input);
+    const result = await this.ontologyCurrent.declare(input);
+    let autoRevalidationJob: {
+      revalidation_job: import('../ports/registry-service.js').RegistryRevalidationJobSummary;
+      created: boolean;
+    } | null = null;
+    if (result.declaration.action === 'declare') {
+      // Recheck the persisted head immediately before creating the automatic
+      // job so a declaration superseded by a concurrent advance is skipped.
+      // (Under a narrow race after this read, execution still evaluates the
+      // operator-current ontology at execution time and records that snapshot.)
+      const latestStatus = await this.ontologyCurrent.get(result.declaration.ontology_kind);
+      const declarationIsCurrent =
+        latestStatus.status === 'declared' &&
+        latestStatus.current_declaration?.declaration_sha256 ===
+          result.declaration.declaration_sha256;
+      if (declarationIsCurrent) {
+        const createdJob = await this.createRevalidationJob({
+          job_id: ontologyImpactJobIdForDeclaration(result.declaration),
+          author: result.declaration.declared_by,
+          created_by: result.declaration.declared_by,
+          scope: 'ontology_impact',
+          ontology_kind: result.declaration.ontology_kind,
+          entity_type: 'all',
+          limit: DEFAULT_REVALIDATION_LIMIT,
+          mode: 'revalidate',
+          origin: 'ontology_current_declaration',
+          source_declaration_id: result.declaration.declaration_id,
+          source_declaration_urn: result.declaration.declaration_urn,
+          source_declaration_sha256: result.declaration.declaration_sha256,
+          ...(result.declaration.ontology_package?.ontology_version
+            ? {
+                source_ontology_version:
+                  result.declaration.ontology_package.ontology_version,
+              }
+            : {}),
+        });
+        autoRevalidationJob = {
+          revalidation_job: createdJob.value,
+          created: createdJob.created,
+        };
+      }
+    }
+    return { ...result, auto_revalidation_job: autoRevalidationJob };
   }
 
   async getOntologyRecertificationImpact(
@@ -7205,8 +7251,22 @@ export class DefaultRegistryService implements RegistryService {
     mode?: import('../ports/registry-service.js').RegistryRevalidationJobMode;
     ontology_kind?: import('../ports/registry-service.js').OntologyCurrentKind;
     base_ontology_version?: string;
+    origin?: import('../ports/registry-service.js').RegistryRevalidationJobOrigin;
+    source_declaration_id?: string;
+    source_declaration_urn?: string;
+    source_declaration_sha256?: string;
+    source_ontology_version?: string;
   }): Promise<CreateResult<import('../ports/registry-service.js').RegistryRevalidationJobSummary>> {
     const urn = revalidationJobUrn(input.job_id);
+    if (
+      input.job_id.startsWith('ontology-impact-') &&
+      input.origin !== 'ontology_current_declaration'
+    ) {
+      throw new RegistryCoreError(
+        'REVALIDATION_JOB_ID_RESERVED',
+        'Revalidation job_id prefix ontology-impact- is reserved for automatic ontology-impact jobs.',
+      );
+    }
     const scope = normalizeRevalidationJobScope(input.scope);
     const ontologyTarget = normalizeRevalidationJobOntologyTarget({
       scope,
@@ -7217,23 +7277,34 @@ export class DefaultRegistryService implements RegistryService {
     const limit = clampRevalidationLimit(input.limit);
     const mode = normalizeRevalidationJobMode(input.mode);
     const createdBy = input.created_by ?? input.author;
+    const matchesRequest = (existing: Record<string, unknown>) => {
+      const legacyCreatorMatch =
+        existing['created_by'] === undefined && existing['author'] === input.author;
+      return (
+        existing['author'] === input.author &&
+        (legacyCreatorMatch ||
+          (existing['created_by'] ?? existing['author']) === createdBy) &&
+        (existing['scope'] ?? 'due') === scope &&
+        (existing['entity_type'] ?? 'all') === entityType &&
+        existing['limit'] === limit &&
+        (existing['mode'] ?? 'revalidate') === mode &&
+        (existing['ontology_kind'] ?? null) === (ontologyTarget.ontology_kind ?? null) &&
+        (existing['base_ontology_version'] ?? null) ===
+          (ontologyTarget.base_ontology_version ?? null) &&
+        (existing['origin'] ?? null) === (input.origin ?? null) &&
+        (existing['source_declaration_id'] ?? null) ===
+          (input.source_declaration_id ?? null) &&
+        (existing['source_declaration_urn'] ?? null) ===
+          (input.source_declaration_urn ?? null) &&
+        (existing['source_declaration_sha256'] ?? null) ===
+          (input.source_declaration_sha256 ?? null) &&
+        (existing['source_ontology_version'] ?? null) ===
+          (input.source_ontology_version ?? null)
+      );
+    };
     const existing = await this.deps.graph.getNode(urn);
     if (existing) {
-      const legacyCreatorMatch =
-        existing.properties['created_by'] === undefined &&
-        existing.properties['author'] === input.author;
-      const same =
-        existing.properties['author'] === input.author &&
-        (legacyCreatorMatch ||
-          (existing.properties['created_by'] ?? existing.properties['author']) === createdBy) &&
-        (existing.properties['scope'] ?? 'due') === scope &&
-        (existing.properties['entity_type'] ?? 'all') === entityType &&
-        existing.properties['limit'] === limit &&
-        (existing.properties['mode'] ?? 'revalidate') === mode &&
-        (existing.properties['ontology_kind'] ?? null) === (ontologyTarget.ontology_kind ?? null) &&
-        (existing.properties['base_ontology_version'] ?? null) ===
-          (ontologyTarget.base_ontology_version ?? null);
-      if (same) {
+      if (matchesRequest(existing.properties)) {
         return { value: { urn: existing.urn, properties: existing.properties }, created: false };
       }
       throw new RegistryCoreError(
@@ -7256,11 +7327,43 @@ export class DefaultRegistryService implements RegistryService {
       ...(ontologyTarget.base_ontology_version !== undefined
         ? { base_ontology_version: ontologyTarget.base_ontology_version }
         : {}),
+      ...(input.origin !== undefined ? { origin: input.origin } : {}),
+      ...(input.source_declaration_id !== undefined
+        ? { source_declaration_id: input.source_declaration_id }
+        : {}),
+      ...(input.source_declaration_urn !== undefined
+        ? { source_declaration_urn: input.source_declaration_urn }
+        : {}),
+      ...(input.source_declaration_sha256 !== undefined
+        ? { source_declaration_sha256: input.source_declaration_sha256 }
+        : {}),
+      ...(input.source_ontology_version !== undefined
+        ? { source_ontology_version: input.source_ontology_version }
+        : {}),
       revision: 1,
       created_at: nowIso(),
     };
-    await this.deps.graph.upsertNode({ urn, entity_type: 'REVALIDATION_JOB', properties });
-    return { value: { urn, properties }, created: true };
+    const allocation = await this.deps.graph.insertNodeIfAbsent({
+      urn,
+      entity_type: 'REVALIDATION_JOB',
+      properties,
+    });
+    if (allocation.created) {
+      return {
+        value: { urn: allocation.node.urn, properties: allocation.node.properties },
+        created: true,
+      };
+    }
+    if (matchesRequest(allocation.node.properties)) {
+      return {
+        value: { urn: allocation.node.urn, properties: allocation.node.properties },
+        created: false,
+      };
+    }
+    throw new RegistryCoreError(
+      'REVALIDATION_JOB_CREATE_CONFLICT',
+      'Revalidation job exists with different parameters.',
+    );
   }
 
   async executeRevalidationJob(input: {
@@ -14503,6 +14606,12 @@ function parseSimulationTarget(
 
 const DEFAULT_REVALIDATION_LIMIT = 25;
 const MAX_REVALIDATION_LIMIT = 200;
+
+function ontologyImpactJobIdForDeclaration(
+  declaration: import('../ports/registry-service.js').OntologyCurrentDeclaration,
+): string {
+  return `ontology-impact-${declaration.ontology_kind}-${declaration.declaration_sha256}`;
+}
 
 function clampRevalidationLimit(value: number | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_REVALIDATION_LIMIT;

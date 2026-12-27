@@ -47,7 +47,13 @@ export const RevalidationJobScopeSchema = z.enum([
 
 export const CreateRevalidationJobInputSchema = z
   .object({
-    job_id: z.string().min(1).max(200),
+    job_id: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((value) => !value.startsWith('ontology-impact-'), {
+        message: 'job_id prefix ontology-impact- is reserved for automatic ontology-impact jobs.',
+      }),
     author: z.string().min(1).max(200),
     /**
      * Queue states `due`/`approaching`/`all`, or `ontology_impact` to target

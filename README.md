@@ -109,9 +109,10 @@ For the readiness battery and safe-to-use read surfaces, see
   semantics (`sh:js`, unsupported node expressions, unsafe SPARQL).
 - Dual ontology packages (`registry_shape` and `skill_area`) in legacy JSON
   and authored OWL Turtle with canonical RDF digests, supersession lineage,
-  operator-approved current declarations, deterministic drift reports,
-  certified-impact queues, per-declared-kind attention scans, and exact-evidence
-  published validation-report impact for both kinds.
+  operator-approved current declarations (which auto-create deterministic
+  planned non-destructive ontology-impact revalidation jobs), deterministic
+  drift reports, certified-impact queues, per-declared-kind attention scans,
+  and exact-evidence published validation-report impact for both kinds.
 - Capability-claim ontology binding, disjoint-combination checks, de facto
   vocabulary mining with human-reviewed promotion, advisory LLM validation,
   human review workflow, pending-review queue, tags, freshness signals, and
@@ -252,9 +253,13 @@ for the AWS/EKS path. Deploy runbook:
 - SHACL-AF execution stays out-of-process on the optional pyshacl runtime
   sidecar; `sh:js`, unsupported node-expression forms, and unsafe SPARQL are
   refused at registration rather than silently skipped.
-- Automatic ontology-change-driven recertification, corpus-wide latest-report
-  inference, mutable report pointers, legacy Trillian backend support, and full
-  TUF updater interoperability remains deferred (local TUF client state can be
+- Automatic ontology-impact job creation on accepted current-head ontology
+  declarations is delivered (a deterministic planned, non-destructive
+  `scope=ontology_impact` revalidation job; execution and opt-in
+  `mode=recertify` remain explicit). Automatic job execution/recertification
+  beyond that trigger, corpus-wide latest-report inference, mutable report
+  pointers, legacy Trillian backend support, and full TUF updater
+  interoperability remain deferred (local TUF client state can be
   re-authenticated offline against a pinned root and stored through
   authenticated owner-scoped API/SDK/CLI custody; custody snapshots are
   content-addressed artifacts retrievable by digest, not secret storage);

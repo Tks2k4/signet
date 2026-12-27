@@ -46,6 +46,10 @@ type CurrentResponse = { ontology_current: RegistryOntologyCurrentStatus[] };
 type CreateCurrentResponse = CurrentResponse & {
   declaration: OntologyCurrentDeclaration;
   created: boolean;
+  auto_revalidation_job?: {
+    created: boolean;
+    revalidation_job: { urn: string; properties: Record<string, unknown> };
+  } | null;
 };
 
 const cleanupTasks: Array<() => Promise<void>> = [];
@@ -799,6 +803,16 @@ describe('current ontology declarations over HTTP', () => {
     await expectCurrentHead(deps, created.declaration);
     await expectTargetEdge(deps, created.declaration);
     await expectEvidence(app, created.declaration);
+    const autoJobs = await deps.graph.listNodesByType('REVALIDATION_JOB');
+    expect(autoJobs).toHaveLength(1);
+    expect(autoJobs[0]?.urn).toBe(
+      `urn:sg:revalidation-job:ontology-impact-skill_area-${created.declaration.declaration_sha256}`,
+    );
+    expect(
+      [created.auto_revalidation_job?.created, replay.auto_revalidation_job?.created].filter(
+        (value) => value === true,
+      ),
+    ).toHaveLength(1);
   });
 
   it.each(['same-id retry', 'different declaration id'] as const)(

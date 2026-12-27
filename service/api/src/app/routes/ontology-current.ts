@@ -123,6 +123,7 @@ function toOntologyCurrentApiError(err: unknown): ApiError {
       case 'ONTOLOGY_PACKAGE_INVALID':
         return new ApiError(err.code, 400, err.message);
       case 'ONTOLOGY_CURRENT_CONFLICT':
+      case 'REVALIDATION_JOB_CREATE_CONFLICT':
         return new ApiError(err.code, 409, err.message);
       case 'ONTOLOGY_PACKAGE_NOT_FOUND':
         return new ApiError(err.code, 404, err.message);

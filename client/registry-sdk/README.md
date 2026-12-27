@@ -517,6 +517,24 @@ Non-boolean values fail with `TUF_OPTION_INVALID`.
   `root_update` context and aggregate `attempts`; verification failures expose
   the failing intermediate `mirrors_verification`. State is returned but not
   persisted; target content and install inventory are untouched.
+- `updateTufClient({ ...refreshTufClientInput, targetPaths, previousInstallState? })`
+  composes refresh across root rotation with verified target resolution/download
+  and bounded install-state creation/merge under one shared timeout budget.
+  It validates 1..32 unique safe `targetPaths` and optional
+  `previousInstallState` (case-insensitive path conflicts, 256-entry bound, and
+  repository mismatch against `repositoryId`/`previousState`) before network, reuses
+  the verified `refresh.metadata` bundle without a second metadata sync,
+  downloads target content using the final verified root/mirrors context and
+  remaining budget, and fails closed with refresh/target stage reasons,
+  `TUF_CLIENT_UPDATE_TIMEOUT` when the budget is exhausted before target fetch,
+  or `TUF_CLIENT_UPDATE_INVALID` for missing refresh context. Returns
+  `{ valid, reason: 'updated', previous_root_sha256, root_sha256, root_version?,
+  repository_id?, consistent_snapshot?, root_updated, target_paths, refresh,
+  targets?, install_state?, failed_path?, failed_target_path?, attempts }`;
+  target failures retain valid refresh context and omit `install_state`.
+  Aggregate `attempts` combine refresh attempts with target fetch attempts
+  without duplicating metadata attempts. It does not schedule timestamps,
+  persist files, prune targets, or implement a complete TUF updater protocol.
 - `createTufClientState(metadata)`, `serializeTufClientState(state)`, `parseTufClientState(document)`, and `tufClientStatePreviousInputs(state)`
   persist and restore bounded local TUF client state from a successful
   `TufMetadataSyncResult` (`state_version: 1`, `repository_id`, `root_sha256`,

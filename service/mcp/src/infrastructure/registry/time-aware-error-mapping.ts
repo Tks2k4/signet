@@ -40,3 +40,19 @@ export function retentionRootNotFoundError(): DomainError {
     safeMessage: 'Retention root not found.',
   });
 }
+
+export function artifactManifestNotFoundError(): DomainError {
+  return new DomainError({
+    code: ErrorCode.ArtifactManifestNotFound,
+    httpStatus: 404,
+    safeMessage: 'Artifact manifest not found.',
+  });
+}
+
+export function gcJobNotFoundError(): DomainError {
+  return new DomainError({
+    code: ErrorCode.GcJobNotFound,
+    httpStatus: 404,
+    safeMessage: 'GC job not found.',
+  });
+}

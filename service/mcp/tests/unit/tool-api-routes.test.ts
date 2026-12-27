@@ -56,10 +56,12 @@ describe('Tool API routes', () => {
       'registry.list_workspaces',
       'registry.get_workspace',
       'registry.list_artifact_manifests',
+      'registry.get_artifact_manifest',
       'registry.list_retention_roots',
       'registry.analyze_retention_root',
       'registry.preview_gc_plan',
       'registry.list_gc_jobs',
+      'registry.get_gc_job',
       'registry.list_tasks',
       'registry.get_task',
       'registry.verify_publication',
@@ -1540,6 +1542,11 @@ describe('Tool API routes', () => {
       author: 'alice',
       retention_root_urns: [root.value.urn],
     });
+    const manifest = await deps.timeAwareCore.createArtifactManifest({
+      manifest_id: 'manifest-1',
+      author: 'alice',
+      artifact_blobs: [{ content: 'hello', encoding: 'utf8' }],
+    });
     const app = buildApp(deps);
     const execute = (tool: string, raw_input: unknown) =>
       app.request(`/v1/tools/${tool}:execute`, {
@@ -1696,7 +1703,24 @@ describe('Tool API routes', () => {
     });
     await expect(
       (await execute('registry.list_artifact_manifests', {})).json(),
-    ).resolves.toMatchObject({ error: null, result: { manifests: [] } });
+    ).resolves.toMatchObject({
+      error: null,
+      result: { manifests: [{ urn: manifest.value.urn }] },
+    });
+    await expect(
+      (await execute('registry.get_artifact_manifest', { manifest_id: 'manifest-1' })).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: {
+        manifest: { urn: manifest.value.urn },
+        blobs: [
+          {
+            urn: `urn:sg:artifact-blob:sha256:${'2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'}`,
+          },
+        ],
+        included_by_commits: [],
+      },
+    });
     await expect(
       (await execute('registry.list_refs', { commit_urn: child.value.urn })).json(),
     ).resolves.toMatchObject({
@@ -1750,6 +1774,15 @@ describe('Tool API routes', () => {
       error: null,
       result: { gc_jobs: [{ urn: 'urn:sg:gc-job:job-1' }] },
     });
+    await expect(
+      (await execute('registry.get_gc_job', { job_id: 'job-1' })).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: {
+        gc_job: { urn: 'urn:sg:gc-job:job-1' },
+        retention_roots: [{ urn: root.value.urn }],
+      },
+    });
 
     for (const [tool, raw_input, code, message] of [
       ['registry.get_commit', { commit_id: 'missing' }, 'COMMIT_NOT_FOUND', 'Commit not found.'],
@@ -1773,6 +1806,18 @@ describe('Tool API routes', () => {
         'RETENTION_ROOT_NOT_FOUND',
         'Retention root not found.',
       ],
+      [
+        'registry.get_artifact_manifest',
+        { manifest_id: 'missing' },
+        'ARTIFACT_MANIFEST_NOT_FOUND',
+        'Artifact manifest not found.',
+      ],
+      [
+        'registry.get_gc_job',
+        { job_id: 'missing' },
+        'GC_JOB_NOT_FOUND',
+        'GC job not found.',
+      ],
     ] as const) {
       const res = await execute(tool, raw_input);
       const body = (await res.json()) as Record<string, unknown>;
@@ -1794,10 +1839,16 @@ describe('Tool API routes', () => {
       ['registry.get_workspace', {}],
       ['registry.get_workspace', { workspace_id: 'team-alpha', transaction_as_of: 'not-a-date' }],
       ['registry.list_artifact_manifests', null],
+      ['registry.get_artifact_manifest', {}],
+      ['registry.get_artifact_manifest', { manifest_id: '' }],
+      ['registry.get_artifact_manifest', { manifest_id: 'x'.repeat(501) }],
       ['registry.list_retention_roots', []],
       ['registry.analyze_retention_root', {}],
       ['registry.preview_gc_plan', { root_id: 'root-1', valid_at: 'not-a-date' }],
       ['registry.list_gc_jobs', null],
+      ['registry.get_gc_job', {}],
+      ['registry.get_gc_job', { job_id: '' }],
+      ['registry.get_gc_job', { job_id: 'x'.repeat(501) }],
     ] as const) {
       const res = await execute(tool, raw_input);
       expect(res.status, `${tool} ${JSON.stringify(raw_input)}`).toBe(400);

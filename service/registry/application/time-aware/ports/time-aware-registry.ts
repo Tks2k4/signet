@@ -48,6 +48,17 @@ export type TimeAwareWorkspaceDetails = {
   base_commit_parents: TimeAwareSummary[];
 };
 
+export type TimeAwareArtifactManifestDetails = {
+  manifest: TimeAwareSummary;
+  blobs: TimeAwareSummary[];
+  included_by_commits: TimeAwareSummary[];
+};
+
+export type TimeAwareGcJobDetails = {
+  gc_job: TimeAwareSummary;
+  retention_roots: TimeAwareSummary[];
+};
+
 export type TimeAwareRetentionRootAnalysis = {
   retention_root: TimeAwareSummary;
   direct_commits: TimeAwareSummary[];
@@ -183,6 +194,7 @@ export interface TimeAwareRegistry {
 
   createArtifactManifest(input: TimeAwareManifestInput): Promise<CreateResult<TimeAwareSummary>>;
   getArtifactManifest(input: { manifest_urn: string }): Promise<TimeAwareSummary | null>;
+  getArtifactManifestDetails(input: { manifest_urn: string }): Promise<TimeAwareArtifactManifestDetails | null>;
   listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }>;
 
   createRetentionRoot(input: TimeAwareRetentionRootInput): Promise<CreateResult<TimeAwareSummary>>;
@@ -193,6 +205,7 @@ export interface TimeAwareRegistry {
 
   createGcJob(input: TimeAwareGcJobInput): Promise<CreateResult<TimeAwareSummary>>;
   getGcJob(input: { gc_job_urn: string }): Promise<TimeAwareSummary | null>;
+  getGcJobDetails(input: { gc_job_urn: string }): Promise<TimeAwareGcJobDetails | null>;
   listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }>;
   executeGcJob(input: { job_id: string; author: string }): Promise<TimeAwareSummary>;
 }

@@ -48,6 +48,10 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.listArtifactManifests();
   }
 
+  async getArtifactManifestDetails(input: { manifest_urn: string }) {
+    return await this.registry.getArtifactManifestDetails(input);
+  }
+
   async listRetentionRoots() {
     return await this.registry.listRetentionRoots();
   }
@@ -66,6 +70,10 @@ export class TimeAwareRegistryUseCase {
 
   async listGcJobs() {
     return await this.registry.listGcJobs();
+  }
+
+  async getGcJobDetails(input: { gc_job_urn: string }) {
+    return await this.registry.getGcJobDetails(input);
   }
 
   async createGcJob(input: { job_id: string; author: string; retention_root_urns: string[]; grace_period_days?: number }) {

@@ -53,7 +53,9 @@ import type {
   TransparencyLogVerification,
   TransparencyWitnessCheck,
   TransparencyWitnessCoverage,
+  TimeAwareArtifactManifestDetails,
   TimeAwareCommitDetails,
+  TimeAwareGcJobDetails,
   TimeAwareGcPlanBlocker,
   TimeAwareGcPlanItem,
   TimeAwareGcPlanPreview,
@@ -4927,6 +4929,8 @@ type RetentionFormValues = {
   validAt?: string;
   transactionAsOf?: string;
   rootId?: string;
+  manifestId?: string;
+  gcJobId?: string;
 };
 
 function buildRetentionHref(
@@ -4940,11 +4944,21 @@ function buildRetentionHref(
     params.push(`transaction_as_of=${encodeQueryComponent(merged.transactionAsOf)}`);
   }
   if (merged.rootId) params.push(`root_id=${encodeQueryComponent(merged.rootId)}`);
+  if (merged.manifestId) params.push(`manifest_id=${encodeQueryComponent(merged.manifestId)}`);
+  if (merged.gcJobId) params.push(`gc_job_id=${encodeQueryComponent(merged.gcJobId)}`);
   return params.length > 0 ? `/retention?${params.join('&')}` : '/retention';
 }
 
 function retentionRootId(summary: TimeAwareSummary): string {
   return timeAwareEntityId(summary, 'root_id', 'urn:sg:retention-root:');
+}
+
+function retentionManifestId(summary: TimeAwareSummary): string {
+  return timeAwareEntityId(summary, 'manifest_id', 'urn:sg:artifact-manifest:');
+}
+
+function retentionGcJobId(summary: TimeAwareSummary): string {
+  return timeAwareEntityId(summary, 'job_id', 'urn:sg:gc-job:');
 }
 
 function renderTimeAwareGcReasons(reasons: TimeAwareGcPlanReason[]): string {
@@ -5006,9 +5020,12 @@ function renderRetentionSummaryPanel(input: {
   items?: TimeAwareSummary[];
   tableId: string;
   emptyLabel: string;
+  inspectHref?: (item: TimeAwareSummary) => string;
+  inspectLabel?: string;
 }): string {
   const items = input.items;
   if (items === undefined) return '';
+  const columns = input.inspectHref ? ['URN', 'Properties', 'Inspect'] : ['URN', 'Properties'];
   return `<section class="panel">
     <h2>${escapeHtml(input.title)}</h2>
     <p class="muted">${escapeHtml(input.description)} ${escapeHtml(String(items.length))} record${
@@ -5018,15 +5035,76 @@ function renderRetentionSummaryPanel(input: {
       items.length === 0
         ? `<div class="empty"><p>${escapeHtml(input.emptyLabel)}</p></div>`
         : renderTable(
-            ['URN', 'Properties'],
+            columns,
             items.map((item) => [
               `<code>${escapeHtml(item.urn)}</code> ${copyButton(item.urn)}`,
               renderTimeAwareProperties(item.properties),
+              ...(input.inspectHref
+                ? [
+                    `<a href="${escapeHtml(input.inspectHref(item))}">${escapeHtml(
+                      input.inspectLabel ?? 'Inspect',
+                    )}</a>`,
+                  ]
+                : []),
             ]),
             '',
             input.tableId,
           )
     }
+  </section>`;
+}
+
+function renderRetentionManifestDetailPanel(
+  details: TimeAwareArtifactManifestDetails,
+  clearHref: string,
+): string {
+  return `<section class="panel" id="retention-manifest-detail-panel">
+    <h2>Artifact manifest detail <code>${escapeHtml(
+      retentionManifestId(details.manifest) || details.manifest.urn,
+    )}</code></h2>
+    <p class="detail-urn">URN <code>${escapeHtml(details.manifest.urn)}</code> ${copyButton(
+      details.manifest.urn,
+    )}</p>
+    ${renderPropertiesTable(details.manifest.properties)}
+    ${renderTimeAwareSummaryTable(
+      'Contained blobs',
+      details.blobs,
+      'retention-manifest-blobs',
+      'No blobs recorded.',
+    )}
+    ${renderTimeAwareSummaryTable(
+      'Included by commits',
+      details.included_by_commits,
+      'retention-manifest-commits',
+      'No commits include this manifest.',
+    )}
+    <p class="button-row">
+      <a role="button" class="secondary" href="${escapeHtml(clearHref)}">Clear manifest selection</a>
+    </p>
+  </section>`;
+}
+
+function renderRetentionGcJobDetailPanel(
+  details: TimeAwareGcJobDetails,
+  clearHref: string,
+): string {
+  return `<section class="panel" id="retention-gc-job-detail-panel">
+    <h2>GC job detail <code>${escapeHtml(
+      retentionGcJobId(details.gc_job) || details.gc_job.urn,
+    )}</code></h2>
+    <p class="detail-urn">URN <code>${escapeHtml(details.gc_job.urn)}</code> ${copyButton(
+      details.gc_job.urn,
+    )}</p>
+    ${renderPropertiesTable(details.gc_job.properties)}
+    ${renderTimeAwareSummaryTable(
+      'Retention roots',
+      details.retention_roots,
+      'retention-gc-job-retention-roots',
+      'No retention roots linked.',
+    )}
+    <p class="button-row">
+      <a role="button" class="secondary" href="${escapeHtml(clearHref)}">Clear GC job selection</a>
+    </p>
   </section>`;
 }
 
@@ -5183,8 +5261,10 @@ function renderGcPlanPreviewPanel(
 
 export function renderRetentionPlanning(input: {
   manifests?: TimeAwareSummary[];
+  manifestDetails?: TimeAwareArtifactManifestDetails;
   retentionRoots?: TimeAwareSummary[];
   gcJobs?: TimeAwareSummary[];
+  gcJobDetails?: TimeAwareGcJobDetails;
   retentionAnalysis?: TimeAwareRetentionRootAnalysis;
   gcPlanPreview?: TimeAwareGcPlanPreview;
   error?: string;
@@ -5195,7 +5275,7 @@ export function renderRetentionPlanning(input: {
   const intro = `
     <section class="panel">
       <h2>Read-only time-aware retention and GC planning</h2>
-      <p class="hero-sub">Inspect artifact manifests, retention roots, root reachability analysis, GC plan previews, and GC job summaries through the anonymous time-aware GET routes.</p>
+      <p class="hero-sub">Inspect artifact manifests and exact manifest details, retention roots, root reachability analysis, GC plan previews, and GC jobs with exact GC job details through the anonymous time-aware GET routes.</p>
       <p class="muted">Nothing on this page creates or executes GC jobs, deletes objects, or creates drafts; no write or execution controls are exposed. Optional temporal filters apply to root analysis and GC plan preview reads.</p>
       <form method="get" action="/retention">
         <label for="retention-valid-at">Valid at (ISO-like datetime, optional)</label>
@@ -5210,6 +5290,14 @@ export function renderRetentionPlanning(input: {
         <input id="retention-root-id" name="root_id" type="text" maxlength="500" value="${escapeHtml(
           values.rootId ?? '',
         )}" placeholder="root-1" />
+        <label for="retention-manifest-id">Artifact manifest id (optional exact manifest detail)</label>
+        <input id="retention-manifest-id" name="manifest_id" type="text" maxlength="500" value="${escapeHtml(
+          values.manifestId ?? '',
+        )}" placeholder="manifest-1" />
+        <label for="retention-gc-job-id">GC job id (optional exact job detail)</label>
+        <input id="retention-gc-job-id" name="gc_job_id" type="text" maxlength="500" value="${escapeHtml(
+          values.gcJobId ?? '',
+        )}" placeholder="job-1" />
         <div class="button-row">
           <button type="submit">Inspect</button>
           <a role="button" class="secondary" href="/retention">Reset</a>
@@ -5223,7 +5311,15 @@ export function renderRetentionPlanning(input: {
     ...(input.manifests !== undefined ? { items: input.manifests } : {}),
     tableId: 'retention-manifests-table',
     emptyLabel: 'No artifact manifests recorded.',
+    inspectHref: (item) => buildRetentionHref(values, { manifestId: retentionManifestId(item) }),
+    inspectLabel: 'Inspect manifest',
   });
+  const manifestDetailSection = input.manifestDetails
+    ? renderRetentionManifestDetailPanel(
+        input.manifestDetails,
+        buildRetentionHref(values, { manifestId: '' }),
+      )
+    : '';
   const rootSection = renderRetentionRootsPanel(input.retentionRoots, values);
   const clearHref = buildRetentionHref(values, { rootId: '' });
   const analysisSection = input.retentionAnalysis
@@ -5242,7 +5338,15 @@ export function renderRetentionPlanning(input: {
     ...(input.gcJobs !== undefined ? { items: input.gcJobs } : {}),
     tableId: 'retention-gc-jobs-table',
     emptyLabel: 'No GC jobs recorded.',
+    inspectHref: (item) => buildRetentionHref(values, { gcJobId: retentionGcJobId(item) }),
+    inspectLabel: 'Inspect job',
   });
+  const gcJobDetailSection = input.gcJobDetails
+    ? renderRetentionGcJobDetailPanel(
+        input.gcJobDetails,
+        buildRetentionHref(values, { gcJobId: '' }),
+      )
+    : '';
 
   return renderPage(
     'Retention planning',
@@ -5251,10 +5355,12 @@ export function renderRetentionPlanning(input: {
       ${renderError(input.error)}
       ${intro}
       ${manifestSection}
+      ${manifestDetailSection}
       ${rootSection}
       ${analysisSection}
       ${gcPlanSection}
       ${gcJobsSection}
+      ${gcJobDetailSection}
     `,
     input.page,
   );

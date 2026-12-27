@@ -466,7 +466,7 @@ describe('time-aware routes', () => {
   });
 
   it('explains retention-root lineage analysis', async () => {
-    const { app, deps } = await buildTestApp();
+    const { app, deps, token } = await buildTestApp();
 
     const manifestParent = await deps.timeAwareCore.createArtifactManifest({
       manifest_id: 'manifest-1',
@@ -560,6 +560,80 @@ describe('time-aware routes', () => {
       reachable_blobs: [],
       refs: [],
       workspaces: [],
+    });
+
+    const manifestDetails = await app.request('/v1/time-aware/manifests/manifest-2');
+    expect(manifestDetails.status).toBe(200);
+    await expect(manifestDetails.json()).resolves.toMatchObject({
+      manifest: { urn: 'urn:sg:artifact-manifest:manifest-2' },
+      blobs: [
+        {
+          urn: 'urn:sg:artifact-blob:sha256:486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7',
+        },
+      ],
+      included_by_commits: [{ urn: 'urn:sg:commit:c11' }],
+    });
+    const orphanManifestDetails = await app.request('/v1/time-aware/manifests/manifest-3');
+    expect(orphanManifestDetails.status).toBe(200);
+    await expect(orphanManifestDetails.json()).resolves.toMatchObject({
+      manifest: { urn: 'urn:sg:artifact-manifest:manifest-3' },
+      included_by_commits: [],
+    });
+    const missingManifest = await app.request('/v1/time-aware/manifests/missing');
+    expect(missingManifest.status).toBe(404);
+    await expect(missingManifest.json()).resolves.toMatchObject({
+      error: { code: 'ARTIFACT_MANIFEST_NOT_FOUND' },
+    });
+
+    const createGcJob = await app.request('/v1/time-aware/gc-jobs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        job_id: 'job-retention',
+        author: 'pablo',
+        retention_root_ids: ['root-1'],
+        grace_period_days: 3,
+      }),
+    });
+    expect(createGcJob.status).toBe(201);
+    const plannedGcJob = await app.request('/v1/time-aware/gc-jobs/job-retention');
+    expect(plannedGcJob.status).toBe(200);
+    await expect(plannedGcJob.json()).resolves.toMatchObject({
+      gc_job: {
+        urn: 'urn:sg:gc-job:job-retention',
+        properties: { status: 'planned', grace_period_days: 3 },
+      },
+      retention_roots: [{ urn: 'urn:sg:retention-root:root-1' }],
+    });
+    const executeGcJob = await app.request('/v1/time-aware/gc-jobs/job-retention/execute', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ author: 'pablo' }),
+    });
+    expect(executeGcJob.status).toBe(200);
+    const executedGcJob = await app.request('/v1/time-aware/gc-jobs/job-retention');
+    expect(executedGcJob.status).toBe(200);
+    await expect(executedGcJob.json()).resolves.toMatchObject({
+      gc_job: {
+        urn: 'urn:sg:gc-job:job-retention',
+        properties: {
+          status: 'completed',
+          execution_mode: 'plan_only',
+          analyzed_root_count: 1,
+        },
+      },
+      retention_roots: [{ urn: 'urn:sg:retention-root:root-1' }],
+    });
+    const missingGcJob = await app.request('/v1/time-aware/gc-jobs/missing');
+    expect(missingGcJob.status).toBe(404);
+    await expect(missingGcJob.json()).resolves.toMatchObject({
+      error: { code: 'GC_JOB_NOT_FOUND' },
     });
 
     const gcPlan = await app.request('/v1/time-aware/retention-roots/root-1/gc-plan');

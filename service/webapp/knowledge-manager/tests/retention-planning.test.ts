@@ -6,6 +6,8 @@ import {
   HttpRegistryApiClient,
   RegistryApiError,
   type RegistryApiClient,
+  type TimeAwareArtifactManifestDetails,
+  type TimeAwareGcJobDetails,
   type TimeAwareGcPlanPreview,
   type TimeAwareGcPlanReason,
   type TimeAwareRetentionRootAnalysis,
@@ -92,6 +94,22 @@ const gcJobFixture: TimeAwareSummary = {
     grace_period_days: 7,
   },
 };
+const manifestDetailsFixture: TimeAwareArtifactManifestDetails = {
+  manifest: {
+    urn: 'urn:sg:artifact-manifest:manifest-1',
+    properties: {
+      manifest_id: 'manifest-1',
+      author: 'alice',
+      created_at: '2026-03-01T00:00:00.000Z',
+    },
+  },
+  blobs: [blobA],
+  included_by_commits: [commitMain],
+};
+const gcJobDetailsFixture: TimeAwareGcJobDetails = {
+  gc_job: gcJobFixture,
+  retention_roots: [root1],
+};
 
 const protectReason: TimeAwareGcPlanReason = {
   code: 'retention_root_protects_commit',
@@ -157,6 +175,8 @@ function makeRetentionApp(
     listManifests?: () => Promise<{ manifests: TimeAwareSummary[] }>;
     listRoots?: () => Promise<{ retention_roots: TimeAwareSummary[] }>;
     listJobs?: () => Promise<{ gc_jobs: TimeAwareSummary[] }>;
+    getManifest?: (manifestId: string) => Promise<TimeAwareArtifactManifestDetails>;
+    getGcJob?: (jobId: string) => Promise<TimeAwareGcJobDetails>;
     analyze?: (
       rootId: string,
       opts?: TemporalOpts,
@@ -168,6 +188,8 @@ function makeRetentionApp(
     manifests: 0,
     roots: 0,
     jobs: 0,
+    manifestGets: [] as string[],
+    gcJobGets: [] as string[],
     analyses: [] as Array<{ rootId: string; opts: TemporalOpts | undefined }>,
     plans: [] as Array<{ rootId: string; opts: TemporalOpts | undefined }>,
   };
@@ -186,6 +208,16 @@ function makeRetentionApp(
       calls.jobs += 1;
       if (options.listJobs) return await options.listJobs();
       return { gc_jobs: [gcJobFixture] };
+    },
+    getArtifactManifest: async (manifestId: string) => {
+      calls.manifestGets.push(manifestId);
+      if (options.getManifest) return await options.getManifest(manifestId);
+      return manifestDetailsFixture;
+    },
+    getGcJob: async (jobId: string) => {
+      calls.gcJobGets.push(jobId);
+      if (options.getGcJob) return await options.getGcJob(jobId);
+      return gcJobDetailsFixture;
     },
     analyzeRetentionRoot: async (rootId: string, opts?: TemporalOpts) => {
       calls.analyses.push({ rootId, opts });
@@ -230,6 +262,8 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
         const pathname = new URL(url).pathname;
         let body: unknown = {};
         if (pathname === '/v1/time-aware/manifests') body = { manifests: [manifestFixture] };
+        else if (pathname === '/v1/time-aware/manifests/m%2F1') body = manifestDetailsFixture;
+        else if (pathname === '/v1/time-aware/gc-jobs/job%2F1') body = gcJobDetailsFixture;
         else if (pathname === '/v1/time-aware/retention-roots') {
           body = { retention_roots: [root1] };
         } else if (pathname.endsWith('/analysis')) body = analysisFixture;
@@ -242,6 +276,7 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
     await expect(client.listArtifactManifests()).resolves.toEqual({
       manifests: [manifestFixture],
     });
+    await expect(client.getArtifactManifest('m/1')).resolves.toEqual(manifestDetailsFixture);
     await expect(client.listRetentionRoots()).resolves.toEqual({
       retention_roots: [root1],
     });
@@ -256,14 +291,17 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
       client.previewGcPlan('root-1', { validAt: '2026-03-03T00:00:00Z' }),
     ).resolves.toEqual(gcPlanFixture);
     await expect(client.listGcJobs()).resolves.toEqual({ gc_jobs: [gcJobFixture] });
+    await expect(client.getGcJob('job/1')).resolves.toEqual(gcJobDetailsFixture);
 
     expect(seen.map((entry) => entry.url)).toEqual([
       `${apiOrigin}/v1/time-aware/manifests`,
+      `${apiOrigin}/v1/time-aware/manifests/m%2F1`,
       `${apiOrigin}/v1/time-aware/retention-roots`,
       `${apiOrigin}/v1/time-aware/retention-roots/root%2F1/analysis?valid_at=2026-03-03T00%3A00%3A00Z&transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/retention-roots/root%2F1/gc-plan`,
       `${apiOrigin}/v1/time-aware/retention-roots/root-1/gc-plan?valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/gc-jobs`,
+      `${apiOrigin}/v1/time-aware/gc-jobs/job%2F1`,
     ]);
     for (const entry of seen) {
       expect(entry.method).toBe('GET');
@@ -311,6 +349,8 @@ describe('GET /retention', () => {
       manifests: 1,
       roots: 1,
       jobs: 1,
+      manifestGets: [],
+      gcJobGets: [],
       analyses: [],
       plans: [],
     });
@@ -424,6 +464,37 @@ describe('GET /retention', () => {
     );
   });
 
+  it('renders exact manifest and GC job detail selections', async () => {
+    const { app, calls } = makeRetentionApp();
+    const res = await app.request('/retention?manifest_id=manifest-1&gc_job_id=job-1');
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(calls.manifestGets).toEqual(['manifest-1']);
+    expect(calls.gcJobGets).toEqual(['job-1']);
+    expect(calls.analyses).toEqual([]);
+    expect(calls.plans).toEqual([]);
+    expect(html).toContain('id="retention-manifest-detail-panel"');
+    expect(html).toContain('Artifact manifest detail <code>manifest-1</code>');
+    expect(html).toContain('id="retention-manifest-blobs"');
+    expect(html).toContain('id="retention-manifest-commits"');
+    expect(html).toContain(`urn:sg:artifact-blob:sha256:${'a'.repeat(64)}`);
+    expect(html).toContain('urn:sg:commit:c-main');
+    expect(html).toContain('Clear manifest selection');
+    expect(html).toContain('id="retention-gc-job-detail-panel"');
+    expect(html).toContain('GC job detail <code>job-1</code>');
+    expect(html).toContain('id="retention-gc-job-retention-roots"');
+    expect(html).toContain('urn:sg:retention-root:root-1');
+    expect(html).toContain('Clear GC job selection');
+    expect(html).toContain('value="manifest-1"');
+    expect(html).toContain('value="job-1"');
+    expect(html).toContain(
+      'href="/retention?manifest_id=manifest-1"',
+    );
+    expect(html).toContain(
+      'href="/retention?gc_job_id=job-1"',
+    );
+  });
+
   it('trims inputs, accepts 100/500-char boundaries, and treats blanks as absent', async () => {
     const { app, calls } = makeRetentionApp();
 
@@ -521,9 +592,89 @@ describe('GET /retention', () => {
       manifests: 0,
       roots: 0,
       jobs: 0,
+      manifestGets: [],
+      gcJobGets: [],
       analyses: [],
       plans: [],
     });
+  });
+
+  it('validates manifest and GC job ids locally and renders detail 404s retaining lists', async () => {
+    const { app, calls } = makeRetentionApp();
+    const trimmed = await app.request(
+      '/retention?manifest_id=%20manifest-1%20&gc_job_id=%20job-1%20',
+    );
+    expect(trimmed.status).toBe(200);
+    const trimmedHtml = await trimmed.text();
+    expect(trimmedHtml).toContain('value="manifest-1"');
+    expect(trimmedHtml).toContain('value="job-1"');
+    expect(calls.manifestGets).toEqual(['manifest-1']);
+    expect(calls.gcJobGets).toEqual(['job-1']);
+
+    const longManifest = 'm'.repeat(500);
+    const longJob = 'j'.repeat(500);
+    const boundary = await app.request(
+      `/retention?manifest_id=${longManifest}&gc_job_id=${longJob}`,
+    );
+    expect(boundary.status).toBe(200);
+    expect(calls.manifestGets.at(-1)).toBe(longManifest);
+    expect(calls.gcJobGets.at(-1)).toBe(longJob);
+
+    const callsBeforeInvalid = {
+      manifestGets: calls.manifestGets.length,
+      gcJobGets: calls.gcJobGets.length,
+      manifests: calls.manifests,
+      roots: calls.roots,
+      jobs: calls.jobs,
+    };
+    const overlongManifest = await app.request(`/retention?manifest_id=${'m'.repeat(501)}`);
+    expect(overlongManifest.status).toBe(400);
+    expect(await overlongManifest.text()).toContain(
+      'Manifest id must be at most 500 characters.',
+    );
+    const overlongJob = await app.request(`/retention?gc_job_id=${'j'.repeat(501)}`);
+    expect(overlongJob.status).toBe(400);
+    expect(await overlongJob.text()).toContain(
+      'GC job id must be at most 500 characters.',
+    );
+    const hostileManifest = `"><script>alert(1)</script>${'m'.repeat(500)}`;
+    const hostileJob = `"><script>alert(2)</script>${'j'.repeat(500)}`;
+    const hostile = await app.request(
+      `/retention?manifest_id=${encodeURIComponent(hostileManifest)}&gc_job_id=${encodeURIComponent(hostileJob)}`,
+    );
+    expect(hostile.status).toBe(400);
+    const hostileHtml = await hostile.text();
+    expect(hostileHtml).toContain('Manifest id must be at most 500 characters.');
+    expect(hostileHtml).toContain('GC job id must be at most 500 characters.');
+    expect(hostileHtml).not.toContain('<script>alert(');
+    expect(calls.manifestGets).toHaveLength(callsBeforeInvalid.manifestGets);
+    expect(calls.gcJobGets).toHaveLength(callsBeforeInvalid.gcJobGets);
+    expect(calls.manifests).toBe(callsBeforeInvalid.manifests);
+    expect(calls.roots).toBe(callsBeforeInvalid.roots);
+    expect(calls.jobs).toBe(callsBeforeInvalid.jobs);
+
+    const missing = makeRetentionApp({
+      getManifest: async () => {
+        throw new RegistryApiError(
+          'Artifact manifest not found.',
+          404,
+          'ARTIFACT_MANIFEST_NOT_FOUND',
+        );
+      },
+      getGcJob: async () => {
+        throw new RegistryApiError('GC job not found.', 404, 'GC_JOB_NOT_FOUND');
+      },
+    });
+    const missingRes = await missing.app.request('/retention?manifest_id=missing&gc_job_id=missing');
+    expect(missingRes.status).toBe(404);
+    const missingHtml = await missingRes.text();
+    expect(missingHtml).toContain('Artifact manifest not found.');
+    expect(missingHtml).toContain('GC job not found.');
+    expect(missingHtml).toContain('id="retention-manifests-table"');
+    expect(missingHtml).toContain('id="retention-gc-jobs-table"');
+    expect(missingHtml).not.toContain('id="retention-manifest-detail-panel"');
+    expect(missingHtml).not.toContain('id="retention-gc-job-detail-panel"');
+    expect(missingHtml).toContain('value="missing"');
   });
 
   it('renders empty list, analysis, and GC plan states', async () => {

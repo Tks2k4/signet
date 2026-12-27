@@ -106,7 +106,7 @@ The current public management-plane exposure through `service/api` includes:
 ### Current residual gaps
 Still intentionally incomplete:
 - mutable pointer history/versioning and richer workspace lifecycle time models remain future work (first-class pointer temporal metadata is implemented)
-- manifest-only and GC-job reads are still thinner than the richer commit/retention surfaces
+- manifest detail reads (contained blobs and including commits) and GC job detail reads (linked retention roots and plan-only execution state) are implemented; deeper GC job execution history and physical reclamation remain follow-up work
 - retention analysis is descriptive; GC planning preview and a durable, non-destructive GC job execution seam are implemented (`POST /v1/time-aware/gc-jobs`, `POST /v1/time-aware/gc-jobs/:jobId/execute`)
 
 ### Validation today

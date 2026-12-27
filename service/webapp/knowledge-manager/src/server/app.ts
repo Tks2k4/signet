@@ -61,7 +61,9 @@ import {
   type TrustedPublicKeyDetails,
   type TrustedPublicKeySummary,
   type TrustRootPosture,
+  type TimeAwareArtifactManifestDetails,
   type TimeAwareCommitDetails,
+  type TimeAwareGcJobDetails,
   type TimeAwareGcPlanPreview,
   type TimeAwareRefDetails,
   type TimeAwareRetentionRootAnalysis,
@@ -989,6 +991,8 @@ codeVerifier,
       validAt: (c.req.query('valid_at') ?? '').trim(),
       transactionAsOf: (c.req.query('transaction_as_of') ?? '').trim(),
       rootId: (c.req.query('root_id') ?? '').trim(),
+      manifestId: (c.req.query('manifest_id') ?? '').trim(),
+      gcJobId: (c.req.query('gc_job_id') ?? '').trim(),
     };
     const page = buildPageChrome(deps.env, c.req.path, c.req.query(), session);
     const render = (
@@ -998,6 +1002,8 @@ codeVerifier,
         gcJobs?: TimeAwareSummary[];
         retentionAnalysis?: TimeAwareRetentionRootAnalysis;
         gcPlanPreview?: TimeAwareGcPlanPreview;
+        manifestDetails?: TimeAwareArtifactManifestDetails;
+        gcJobDetails?: TimeAwareGcJobDetails;
         error?: string;
       },
       status: 200 | 400 | 401 | 403 | 404 | 409 | 500 | 502 | 503 | 504 = 200,
@@ -1012,6 +1018,8 @@ codeVerifier,
             ? { retentionAnalysis: extra.retentionAnalysis }
             : {}),
           ...(extra.gcPlanPreview !== undefined ? { gcPlanPreview: extra.gcPlanPreview } : {}),
+          ...(extra.manifestDetails !== undefined ? { manifestDetails: extra.manifestDetails } : {}),
+          ...(extra.gcJobDetails !== undefined ? { gcJobDetails: extra.gcJobDetails } : {}),
           ...(extra.error !== undefined ? { error: extra.error } : {}),
           page,
         }),
@@ -1032,6 +1040,12 @@ codeVerifier,
     }
     if (values.rootId.length > 500) {
       validationErrors.push('Retention root id must be at most 500 characters.');
+    }
+    if (values.manifestId.length > 500) {
+      validationErrors.push('Manifest id must be at most 500 characters.');
+    }
+    if (values.gcJobId.length > 500) {
+      validationErrors.push('GC job id must be at most 500 characters.');
     }
     if (validationErrors.length > 0) {
       return render({ error: validationErrors.join(' ') }, 400);
@@ -1065,6 +1079,12 @@ codeVerifier,
     const gcPlanPreview = values.rootId
       ? await attempt(() => deps.registryApi.previewGcPlan(values.rootId, temporal))
       : undefined;
+    const manifestDetails = values.manifestId
+      ? await attempt(() => deps.registryApi.getArtifactManifest(values.manifestId))
+      : undefined;
+    const gcJobDetails = values.gcJobId
+      ? await attempt(() => deps.registryApi.getGcJob(values.gcJobId))
+      : undefined;
 
     const uniqueErrors = [...new Set(readErrors)];
     return render(
@@ -1074,6 +1094,8 @@ codeVerifier,
         ...(gcJobList !== undefined ? { gcJobs: gcJobList.gc_jobs } : {}),
         ...(retentionAnalysis !== undefined ? { retentionAnalysis } : {}),
         ...(gcPlanPreview !== undefined ? { gcPlanPreview } : {}),
+        ...(manifestDetails !== undefined ? { manifestDetails } : {}),
+        ...(gcJobDetails !== undefined ? { gcJobDetails } : {}),
         ...(uniqueErrors.length > 0 ? { error: uniqueErrors.join(' ') } : {}),
       },
       readStatus,

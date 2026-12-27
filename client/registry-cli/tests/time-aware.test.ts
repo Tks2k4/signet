@@ -170,6 +170,16 @@ describe('time-aware CLI parsing', () => {
       action: 'gc-jobs-list',
       args: {},
     });
+    expect(parseArgs(['time-aware', 'manifests', 'get', '--manifest-id', 'manifest-1'])).toEqual({
+      group: 'time-aware',
+      action: 'manifests-get',
+      args: { 'manifest-id': 'manifest-1' },
+    });
+    expect(parseArgs(['time-aware', 'gc-jobs', 'get', '--job-id', 'job-1'])).toEqual({
+      group: 'time-aware',
+      action: 'gc-jobs-get',
+      args: { 'job-id': 'job-1' },
+    });
   });
 
   it('rejects malformed time-aware command shapes', () => {
@@ -180,8 +190,6 @@ describe('time-aware CLI parsing', () => {
       ['time-aware', '--flag', 'list'],
       ['time-aware', 'commits', 'bogus'],
       ['time-aware', 'bogus', 'list'],
-      ['time-aware', 'manifests', 'get'],
-      ['time-aware', 'gc-jobs', 'get'],
     ]) {
       expect(() => parseArgs(argv), JSON.stringify(argv)).toThrow(/Usage: registry-operator time-aware|Unknown command: time-aware/);
     }
@@ -221,10 +229,12 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
     await client.listWorkspaces({ baseCommitUrn: 'urn:sg:commit:c1' });
     await client.getWorkspace('team-alpha', { validAt: '2026-03-03T00:00:00Z' });
     await client.listArtifactManifests();
+    await client.getArtifactManifest('manifest/1');
     await client.listRetentionRoots();
     await client.analyzeRetentionRoot('root-1', { validAt: '2026-03-03T00:00:00Z' });
     await client.previewGcPlan('root-1', { transactionAsOf: '2026-03-10T00:00:00Z' });
     await client.listGcJobs();
+    await client.getGcJob('job/1');
 
     expect(calls.map((call) => call.url)).toEqual([
       'https://api.example.test/v1/time-aware/commits',
@@ -237,10 +247,12 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       'https://api.example.test/v1/time-aware/workspaces?base_commit_urn=urn%3Asg%3Acommit%3Ac1',
       'https://api.example.test/v1/time-aware/workspaces/team-alpha?valid_at=2026-03-03T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/manifests',
+      'https://api.example.test/v1/time-aware/manifests/manifest%2F1',
       'https://api.example.test/v1/time-aware/retention-roots',
       'https://api.example.test/v1/time-aware/retention-roots/root-1/analysis?valid_at=2026-03-03T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/retention-roots/root-1/gc-plan?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/gc-jobs',
+      'https://api.example.test/v1/time-aware/gc-jobs/job%2F1',
     ]);
     for (const call of calls) {
       expect(call.method).toBe('GET');
@@ -259,6 +271,8 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       ['TAG_NOT_FOUND', 'Tag not found.', 'tag'],
       ['WORKSPACE_NOT_FOUND', 'Workspace not found.', 'workspace'],
       ['RETENTION_ROOT_NOT_FOUND', 'Retention root not found.', 'root'],
+      ['ARTIFACT_MANIFEST_NOT_FOUND', 'Artifact manifest not found.', 'manifest'],
+      ['GC_JOB_NOT_FOUND', 'GC job not found.', 'job'],
     ] as const) {
       const fetchFn: typeof fetch = async () =>
         new Response(JSON.stringify({ error: { code, message } }), {
@@ -270,7 +284,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
         fetchFn,
         extraHeaders,
       });
-      const promise =
+      const makeCall = () =>
         call === 'commit'
           ? client.getCommit('missing')
           : call === 'ref'
@@ -279,19 +293,13 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
               ? client.getTag('missing')
               : call === 'workspace'
                 ? client.getWorkspace('missing')
-                : client.analyzeRetentionRoot('missing');
-      await expect(promise).rejects.toBeInstanceOf(RegistryOperatorApiError);
-      await expect(
-        call === 'commit'
-          ? client.getCommit('missing')
-          : call === 'ref'
-            ? client.getRef('missing')
-            : call === 'tag'
-              ? client.getTag('missing')
-              : call === 'workspace'
-                ? client.getWorkspace('missing')
-                : client.analyzeRetentionRoot('missing'),
-      ).rejects.toMatchObject({ status: 404, code });
+                : call === 'manifest'
+                  ? client.getArtifactManifest('missing')
+                  : call === 'job'
+                    ? client.getGcJob('missing')
+                    : client.analyzeRetentionRoot('missing');
+      await expect(makeCall()).rejects.toBeInstanceOf(RegistryOperatorApiError);
+      await expect(makeCall()).rejects.toMatchObject({ status: 404, code });
     }
   });
 });
@@ -358,6 +366,16 @@ describe('runTimeAwareCommand', () => {
       payload: { manifests: [] },
     },
     {
+      action: 'manifests-get',
+      args: { 'manifest-id': 'manifest-1' },
+      url: 'https://api.example.test/v1/time-aware/manifests/manifest-1',
+      payload: {
+        manifest: { urn: 'urn:sg:artifact-manifest:manifest-1', properties: {} },
+        blobs: [],
+        included_by_commits: [],
+      },
+    },
+    {
       action: 'retention-roots-list',
       args: {},
       url: 'https://api.example.test/v1/time-aware/retention-roots',
@@ -380,6 +398,15 @@ describe('runTimeAwareCommand', () => {
       args: {},
       url: 'https://api.example.test/v1/time-aware/gc-jobs',
       payload: { gc_jobs: [] },
+    },
+    {
+      action: 'gc-jobs-get',
+      args: { 'job-id': 'job-1' },
+      url: 'https://api.example.test/v1/time-aware/gc-jobs/job-1',
+      payload: {
+        gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
+        retention_roots: [],
+      },
     },
   ];
 
@@ -534,6 +561,30 @@ describe('runTimeAwareCommand', () => {
       args: { 'root-id': '' },
       message: /--root-id requires a non-empty value/,
     },
+    {
+      action: 'manifests-get',
+      name: 'missing manifest id',
+      args: {},
+      message: /missing required --manifest-id/,
+    },
+    {
+      action: 'manifests-get',
+      name: 'overlong manifest id',
+      args: { 'manifest-id': 'x'.repeat(501) },
+      message: /--manifest-id must be 1-500 characters/,
+    },
+    {
+      action: 'gc-jobs-get',
+      name: 'missing job id',
+      args: {},
+      message: /missing required --job-id/,
+    },
+    {
+      action: 'gc-jobs-get',
+      name: 'empty job id',
+      args: { 'job-id': '' },
+      message: /--job-id requires a non-empty value/,
+    },
   ];
 
   for (const testCase of invalidCases) {
@@ -552,7 +603,7 @@ describe('runTimeAwareCommand', () => {
   }
 
   it('exports usage strings for every action', () => {
-    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(13);
+    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(15);
     expect(TIME_AWARE_USAGE['commits-list']).toBe(
       'registry-operator time-aware commits list [--valid-at <iso>] [--transaction-as-of <iso>]',
     );
@@ -564,6 +615,12 @@ describe('runTimeAwareCommand', () => {
     );
     expect(TIME_AWARE_USAGE['retention-roots-gc-plan']).toBe(
       'registry-operator time-aware retention-roots gc-plan --root-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
+    );
+    expect(TIME_AWARE_USAGE['manifests-get']).toBe(
+      'registry-operator time-aware manifests get --manifest-id <id>',
+    );
+    expect(TIME_AWARE_USAGE['gc-jobs-get']).toBe(
+      'registry-operator time-aware gc-jobs get --job-id <id>',
     );
     for (const usage of Object.values(TIME_AWARE_USAGE)) {
       expect(usage.startsWith('registry-operator time-aware ')).toBe(true);

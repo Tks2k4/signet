@@ -18,6 +18,8 @@ import type {
   DraftWorkspaceFromRefInput,
   TimeAwareCommitDetails,
   TimeAwareArtifactBlobInput,
+  TimeAwareArtifactManifestDetails,
+  TimeAwareGcJobDetails,
   TimeAwareCommitInput,
   TimeAwareGcPlanBlocker,
   TimeAwareGcPlanItem,
@@ -320,6 +322,28 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return mapNode(await this.deps.graph.getNode(input.manifest_urn));
   }
 
+  async getArtifactManifestDetails(
+    input: { manifest_urn: string },
+  ): Promise<TimeAwareArtifactManifestDetails | null> {
+    const manifest = await this.deps.graph.getNode(input.manifest_urn);
+    if (!manifest || manifest.entity_type !== 'ARTIFACT_MANIFEST') return null;
+    const blobs = await this.resolveTypedTargets(
+      manifest.urn,
+      'sg:containsBlob',
+      'ARTIFACT_BLOB',
+    );
+    const included_by_commits = await this.resolveSources(
+      manifest.urn,
+      'sg:includesManifest',
+      'COMMIT',
+    );
+    return {
+      manifest: toSummary(manifest),
+      blobs,
+      included_by_commits,
+    };
+  }
+
   async listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }> {
     return { manifests: await listType(this.deps.graph, 'ARTIFACT_MANIFEST') };
   }
@@ -490,6 +514,20 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return mapNode(await this.deps.graph.getNode(input.gc_job_urn));
   }
 
+  async getGcJobDetails(input: { gc_job_urn: string }): Promise<TimeAwareGcJobDetails | null> {
+    const gc_job = await this.deps.graph.getNode(input.gc_job_urn);
+    if (!gc_job || gc_job.entity_type !== 'GC_JOB') return null;
+    const retention_roots = await this.resolveTypedTargets(
+      gc_job.urn,
+      'sg:analyzesRetentionRoot',
+      'RETENTION_ROOT',
+    );
+    return {
+      gc_job: toSummary(gc_job),
+      retention_roots,
+    };
+  }
+
   async executeGcJob(input: { job_id: string; author: string }): Promise<TimeAwareSummary> {
     const urn = gcJobUrn(input.job_id);
     const existing = await this.deps.graph.getNode(urn);
@@ -624,6 +662,20 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   ): Promise<TimeAwareSummary[]> {
     const edges = await this.deps.graph.listEdgesFrom(from_urn, predicate);
     return await this.resolveSummaries(edges.map((edge) => edge.to_urn), temporal);
+  }
+
+  private async resolveTypedTargets(
+    from_urn: string,
+    predicate: string,
+    entity_type: GraphNode['entity_type'],
+  ): Promise<TimeAwareSummary[]> {
+    const edges = await this.deps.graph.listEdgesFrom(from_urn, predicate);
+    const target_urns: string[] = [];
+    for (const edge of edges) {
+      const node = await this.deps.graph.getNode(edge.to_urn);
+      if (node?.entity_type === entity_type) target_urns.push(node.urn);
+    }
+    return await this.resolveSummaries(target_urns);
   }
 
   private async resolveSources(

@@ -6,7 +6,9 @@ import { TufMetadataService } from '../../../../registry/application/services/tu
 import { DefaultTimeAwareRegistry } from '../../../../registry/application/time-aware/services/default-time-aware-registry.js';
 import type { TimeAwareRegistry } from '../../../../registry/application/time-aware/ports/time-aware-registry.js';
 import {
+  artifactManifestUrn,
   commitUrn,
+  gcJobUrn,
   refUrn,
   retentionRootUrn,
   tagUrn,
@@ -245,7 +247,9 @@ import {
   skillActiveVersionNotFoundError,
 } from './version-error-mapping.js';
 import {
+  artifactManifestNotFoundError,
   commitNotFoundError,
+  gcJobNotFoundError,
   refNotFoundError,
   retentionRootNotFoundError,
   tagNotFoundError,
@@ -325,6 +329,10 @@ import type {
   RegistryListArtifactManifestsOutput,
 } from '../../contracts/tools/registry-list-artifact-manifests.js';
 import type {
+  RegistryGetArtifactManifestInput,
+  RegistryGetArtifactManifestOutput,
+} from '../../contracts/tools/registry-get-artifact-manifest.js';
+import type {
   RegistryListRetentionRootsInput,
   RegistryListRetentionRootsOutput,
 } from '../../contracts/tools/registry-list-retention-roots.js';
@@ -340,6 +348,10 @@ import type {
   RegistryListGcJobsInput,
   RegistryListGcJobsOutput,
 } from '../../contracts/tools/registry-list-gc-jobs.js';
+import type {
+  RegistryGetGcJobInput,
+  RegistryGetGcJobOutput,
+} from '../../contracts/tools/registry-get-gc-job.js';
 import type {
   RegistrySearchInput,
   RegistrySearchOutput,
@@ -755,6 +767,17 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     return await this.timeAware.listArtifactManifests();
   }
 
+  async getArtifactManifest(
+    input: RegistryGetArtifactManifestInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryGetArtifactManifestOutput> {
+    const got = await this.timeAware.getArtifactManifestDetails({
+      manifest_urn: artifactManifestUrn(input.manifest_id),
+    });
+    if (!got) throw artifactManifestNotFoundError();
+    return got;
+  }
+
   async listRetentionRoots(
     _input: RegistryListRetentionRootsInput,
     _ctx: ExecutionContext,
@@ -791,6 +814,17 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     _ctx: ExecutionContext,
   ): Promise<RegistryListGcJobsOutput> {
     return await this.timeAware.listGcJobs();
+  }
+
+  async getGcJob(
+    input: RegistryGetGcJobInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryGetGcJobOutput> {
+    const got = await this.timeAware.getGcJobDetails({
+      gc_job_urn: gcJobUrn(input.job_id),
+    });
+    if (!got) throw gcJobNotFoundError();
+    return got;
   }
 
   async listTasks(

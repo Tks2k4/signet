@@ -38,6 +38,17 @@ export const TimeAwareWorkspaceDetailsSchema = z.object({
   base_commit_parents: z.array(TimeAwareSummarySchema),
 });
 
+export const TimeAwareArtifactManifestDetailsSchema = z.object({
+  manifest: TimeAwareSummarySchema,
+  blobs: z.array(TimeAwareSummarySchema),
+  included_by_commits: z.array(TimeAwareSummarySchema),
+});
+
+export const TimeAwareGcJobDetailsSchema = z.object({
+  gc_job: TimeAwareSummarySchema,
+  retention_roots: z.array(TimeAwareSummarySchema),
+});
+
 export const TimeAwareRetentionRootAnalysisSchema = z.object({
   retention_root: TimeAwareSummarySchema,
   direct_commits: z.array(TimeAwareSummarySchema),

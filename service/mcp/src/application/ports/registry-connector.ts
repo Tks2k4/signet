@@ -84,6 +84,10 @@ import type {
   RegistryListArtifactManifestsOutput,
 } from '../../contracts/tools/registry-list-artifact-manifests.js';
 import type {
+  RegistryGetArtifactManifestInput,
+  RegistryGetArtifactManifestOutput,
+} from '../../contracts/tools/registry-get-artifact-manifest.js';
+import type {
   RegistryListRetentionRootsInput,
   RegistryListRetentionRootsOutput,
 } from '../../contracts/tools/registry-list-retention-roots.js';
@@ -99,6 +103,10 @@ import type {
   RegistryListGcJobsInput,
   RegistryListGcJobsOutput,
 } from '../../contracts/tools/registry-list-gc-jobs.js';
+import type {
+  RegistryGetGcJobInput,
+  RegistryGetGcJobOutput,
+} from '../../contracts/tools/registry-get-gc-job.js';
 import type {
   RegistryGetSkillInput,
   RegistryGetSkillOutput,
@@ -350,6 +358,10 @@ export interface RegistryConnector {
     input: RegistryListArtifactManifestsInput,
     ctx: ExecutionContext,
   ): Promise<RegistryListArtifactManifestsOutput>;
+  getArtifactManifest(
+    input: RegistryGetArtifactManifestInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryGetArtifactManifestOutput>;
   listRetentionRoots(
     input: RegistryListRetentionRootsInput,
     ctx: ExecutionContext,
@@ -366,6 +378,10 @@ export interface RegistryConnector {
     input: RegistryListGcJobsInput,
     ctx: ExecutionContext,
   ): Promise<RegistryListGcJobsOutput>;
+  getGcJob(
+    input: RegistryGetGcJobInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryGetGcJobOutput>;
   listTasks(
     input: RegistryListTasksInput,
     ctx: ExecutionContext,

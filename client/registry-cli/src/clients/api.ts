@@ -216,6 +216,7 @@ export type RegistryOperatorApiClient = {
     options?: { validAt?: string; transactionAsOf?: string },
   ): Promise<Record<string, unknown>>;
   listArtifactManifests(): Promise<Record<string, unknown>>;
+  getArtifactManifest(manifestId: string): Promise<Record<string, unknown>>;
   listRetentionRoots(): Promise<Record<string, unknown>>;
   analyzeRetentionRoot(
     rootId: string,
@@ -226,6 +227,7 @@ export type RegistryOperatorApiClient = {
     options?: { validAt?: string; transactionAsOf?: string },
   ): Promise<Record<string, unknown>>;
   listGcJobs(): Promise<Record<string, unknown>>;
+  getGcJob(jobId: string): Promise<Record<string, unknown>>;
   getArtifactRetention(sha256: string): Promise<Record<string, unknown>>;
   listWebhookSubscriptions(
     options?: { limit?: number; offset?: number },
@@ -982,6 +984,12 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
     return await this.fetchJson('/v1/time-aware/manifests');
   }
 
+  async getArtifactManifest(manifestId: string): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      `/v1/time-aware/manifests/${encodeURIComponent(manifestId)}`,
+    );
+  }
+
   async listRetentionRoots(): Promise<Record<string, unknown>> {
     return await this.fetchJson('/v1/time-aware/retention-roots');
   }
@@ -1018,6 +1026,10 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
 
   async listGcJobs(): Promise<Record<string, unknown>> {
     return await this.fetchJson('/v1/time-aware/gc-jobs');
+  }
+
+  async getGcJob(jobId: string): Promise<Record<string, unknown>> {
+    return await this.fetchJson(`/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}`);
   }
 
   async getArtifactRetention(sha256: string): Promise<Record<string, unknown>> {

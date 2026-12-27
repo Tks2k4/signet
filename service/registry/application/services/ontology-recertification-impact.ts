@@ -11,6 +11,11 @@ import type {
   RegistryOntologyRecertificationImpact,
 } from '../ports/registry-service.js';
 import type { GraphStore } from '../../domain/signet/db/graph/freeform/registry/graph-store.js';
+import { effectiveNamespaceId } from '../../domain/signet/db/graph/freeform/registry/namespaces.js';
+import {
+  agentUrn,
+  skillUrn,
+} from '../../domain/signet/db/graph/freeform/registry/urn.js';
 import { canonicalJsonString } from './canonical-json.js';
 import {
   buildOntologyDriftReport,
@@ -139,6 +144,10 @@ export class OntologyRecertificationImpact {
       certificationOntologyVersion: string;
     }> = [];
     const boundOntologyVersions = new Set<string>();
+    const authorizedNamespaces = input.authorized_namespaces !== undefined
+      ? new Set(input.authorized_namespaces)
+      : null;
+    const namespaceByRootUrn = new Map<string, string>();
     const entityTypes: Array<'SKILL_VERSION' | 'AGENT_VERSION'> = [];
     if (input.entity_type !== 'agent') entityTypes.push('SKILL_VERSION');
     if (input.entity_type !== 'skill') entityTypes.push('AGENT_VERSION');
@@ -149,6 +158,26 @@ export class OntologyRecertificationImpact {
         if (!isImpactLifecycle(nodeLifecycle) || !lifecycleIncludes(lifecycle, nodeLifecycle)) {
           counts.skipped_count += 1;
           continue;
+        }
+        if (authorizedNamespaces) {
+          const logicalKey = stringOrUndefined(
+            node.properties[entityType === 'SKILL_VERSION' ? 'skill_key' : 'agent_key'],
+          );
+          const rootUrn = logicalKey
+            ? entityType === 'SKILL_VERSION'
+              ? skillUrn(logicalKey)
+              : agentUrn(logicalKey)
+            : null;
+          let namespace = rootUrn ? namespaceByRootUrn.get(rootUrn) : undefined;
+          if (rootUrn && namespace === undefined) {
+            const root = await this.deps.graph.getNode(rootUrn);
+            namespace = root ? effectiveNamespaceId(root.properties) : '';
+            namespaceByRootUrn.set(rootUrn, namespace);
+          }
+          if (!rootUrn || !namespace || !authorizedNamespaces.has(namespace)) {
+            counts.skipped_count += 1;
+            continue;
+          }
         }
         const certificationOntologyVersion = stringOrUndefined(
           node.properties['certification_ontology_version'],

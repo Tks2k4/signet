@@ -1388,7 +1388,7 @@ CAS + graph data and is excluded from canonical publication/RDF signatures.
 | GET | `/v1/recertification/ontology-impact` | Read-only certified/deprecated-version impact against operator-current skill-area or registry-shape ontology |
 | GET | `/v1/recertification/published-ontology-impact` | Read-only impact for an operator-selected exact published or deprecated validation report |
 | GET | `/v1/revalidation-jobs` | List scheduled revalidation/recertification jobs |
-| POST | `/v1/revalidation-jobs` | Create a bounded job (`revalidation:write`; `mode=revalidate|recertify`) |
+| POST | `/v1/revalidation-jobs` | Create a bounded job (`revalidation:write`; `scope=due|approaching|all|ontology_impact`, `mode=revalidate|recertify`) |
 | GET | `/v1/revalidation-jobs/{jobId}` | Get a revalidation/recertification job |
 | POST | `/v1/revalidation-jobs/{jobId}/execute` | Execute a job (`revalidation:write`; idempotent on replay) |
 
@@ -1407,9 +1407,14 @@ fail explicitly (`REVALIDATION_JOB_NOT_FOUND`); queue defaults are
 `state=all`, `entity_type=all`; none of these read surfaces writes jobs or
 runs revalidation.
 
-Job creation body: `{ job_id, author, scope?, entity_type?, limit?, mode? }`.
+Job creation body:
+`{ job_id, author, scope?, entity_type?, limit?, mode?, ontology_kind?, base_ontology_version? }`.
 `scope` defaults to `due`, `entity_type` to `all`, `limit` is clamped to
-1..200, and `mode` defaults to `revalidate`:
+1..200, and `mode` defaults to `revalidate`. Queue scopes (`due`,
+`approaching`, `all`) process the recertification queue; `scope:
+"ontology_impact"` selects lifecycle-`certified` versions with exact
+`assessment: "drift_detected"` rows against verified operator-current ontology
+(detailed below). Both share the mode semantics:
 
 - `mode: "revalidate"` records fresh validation outcomes only; lifecycle status
   is unchanged (the existing non-destructive scheduled re-validation path).
@@ -1441,16 +1446,73 @@ without a revision) before any side effects; a concurrent execute receives
 `409 REVALIDATION_JOB_EXECUTE_CONFLICT`, while replay after completion returns
 the recorded run idempotently.
 
-Job idempotency/conflict checks include `mode` and the principal-derived
-creator; the planned job records `mode`, `created_by`, and `revision`, and
-completed jobs record `execution_mode` (plus `results_sha256` and
-`results_artifact_urn` for the execution evidence artifact, which also records
-the mode and per-candidate outcomes). Both write routes require the
-`revalidation:write` API-key scope (legacy `write`/`lifecycle` keys retain full
-access). The Helm CronJob (`revalidation.mode: recertify`) and the Cloudflare
-scheduled runner (`REVALIDATION_MODE=recertify`) expose the same opt-in
-(default `revalidate`). Read job records remain read-only and never execute or
-renew anything.
+#### Ontology-impact-targeted jobs (`scope: "ontology_impact"`)
+
+`scope: "ontology_impact"` requires `ontology_kind=skill_area|registry_shape`
+(API schema rejects a missing kind with `400 VALIDATION_ERROR`; direct core
+calls reject invalid scope/kind/base or ontology fields on a queue scope with
+`REVALIDATION_JOB_SCOPE_INVALID`, also 400). Optional
+`base_ontology_version` (1–200 characters) narrows the selection to versions
+whose certification evidence is bound to that exact ontology version.
+`entity_type`, `limit`, and `mode` apply as above; `mode` still defaults to
+`revalidate`. `ontology_kind` and `base_ontology_version` are forbidden on
+queue scopes, stored on the planned job, and included in job
+idempotency/conflict comparison with `scope`/`entity_type`/`limit`/`mode`.
+
+Execution recomputes the same bounded exact-evidence ontology impact as
+`GET /v1/recertification/ontology-impact` with `lifecycle=certified` (read-only
+rows, paged 200 items at a time) and targets only
+`assessment: "drift_detected"` rows; aligned rows and
+`ontology_unreadable`/`evidence_mismatch` rows are never guessed into a
+renewal, and deprecated/other lifecycles are excluded. Impact order is
+preserved (oldest valid `certified_at` first, then publication URN), while
+namespace authority and mode eligibility are filtered **before** the job limit
+is applied so unauthorized rows cannot starve eligible candidates; namespace
+authority is also applied during impact candidate evaluation so
+out-of-namespace rows are skipped before impact evaluation budgets are
+charged. Each targeted row then runs the normal `revalidate` or `recertify`
+operation with the same validation-first, human-review,
+publication-trust, actor-attribution, audit, and per-candidate `skipped` error
+semantics as queue-scoped jobs. For `mode: "recertify"`, the job passes each
+targeted version's exact existing `bound_ontology_version` as the
+recertification governance ontology so exact certification-evidence
+fingerprints are preserved even when the bound policy has no
+`required_ontology_version` gate; policy-required ontology gates still apply
+and reject a conflicting rebind. The job does not silently rebind
+certification to operator-current ontology, and semantic drift is not cleared
+by refreshing validation or certification evidence.
+
+Selection fails closed before any per-version side effects if the current
+ontology is undeclared/cleared/invalid or cannot be evaluated, if the current
+declaration or impact set changes between selection pages (fetched pages are
+re-verified for identical ordered item content and snapshot before any side
+effects), or if the impact evaluation budget is exceeded. Duplicate selected
+publications across pages also fail closed. The revisioned claim is released back to
+`planned` (with a new revision and no `executed_at`/results) so the job can be
+retried, and the execute request returns `409 ONTOLOGY_IMPACT_NOT_EVALUATED`
+or `413 ONTOLOGY_RECERTIFICATION_IMPACT_TOO_LARGE`. Malformed pre-revision legacy
+records with `scope: "ontology_impact"` are refused with
+`409 REVALIDATION_JOB_EXECUTE_CONFLICT` before claiming. Completed jobs record
+`current_ontology_declaration_sha256` and `current_ontology_version` in
+addition to the target fields; result entries add `assessment: "drift_detected"`,
+`bound_ontology_version`, and `drift_changes_sha256`, and the execution evidence
+artifact includes `ontology_kind`, `base_ontology_version` (or null), the
+current declaration/ontology snapshot, and per-candidate outcomes. Automatic
+job creation on an operator-current ontology declaration remains deferred;
+ontology-impact-targeted jobs are explicit API writes.
+
+Job idempotency/conflict checks include `mode`, the ontology-impact target
+fields, and the principal-derived creator; the planned job records `mode`,
+`created_by`, `ontology_kind`/`base_ontology_version` for ontology-impact jobs,
+and `revision`, and completed jobs record `execution_mode` (plus
+`results_sha256` and `results_artifact_urn` for the execution evidence
+artifact, which also records the mode and per-candidate outcomes). Both write
+routes require the `revalidation:write` API-key scope (legacy `write`/`lifecycle`
+keys retain full access). The Helm CronJob (`revalidation.mode: recertify`) and
+the Cloudflare scheduled runner (`REVALIDATION_MODE=recertify`) expose the same
+opt-in (default `revalidate`) queue-scoped modes; they do not create
+ontology-impact-targeted jobs automatically. Read job records remain read-only
+and never execute or renew anything.
 
 #### Advisory ontology recertification impact
 
@@ -1518,9 +1580,13 @@ form), the typed SDK clients (`RegistryClient.getOntologyImpact` in TypeScript,
 `RegistryClient.get_ontology_impact` in Python; each defaults to `skill_area`
 and accepts `registry_shape`), and the read-only MCP tool
 `registry.get_ontology_impact` (same default/optional kind) wrap this GET as
-read-only advisory surfaces; automatic ontology-driven recertification and
-corpus-wide latest-report inference remain deferred (opt-in scheduled
-recertification job mode is delivered separately); the attention inbox surfaces
+read-only advisory surfaces; explicit ontology-impact-targeted
+revalidation/recertification jobs (`POST /v1/revalidation-jobs` with
+`scope: "ontology_impact"`) select certified drift rows separately without
+rebinding ontology, while automatic job creation on a current-ontology
+declaration and corpus-wide latest-report inference remain deferred (queue- and
+impact-scoped scheduled recertification jobs are delivered separately); the
+attention inbox surfaces
 operator-current posture, certified impact rows for every declared current
 kind, and for each declared current a per-kind bounded scan of every strict
 validation report linked to a lifecycle-published version — evaluated against
@@ -1860,6 +1926,9 @@ Errors use a stable machine-readable shape:
 
 Common codes:
 - `VALIDATION_ERROR` — request failed schema validation (400)
+- `REVALIDATION_JOB_SCOPE_INVALID` — invalid revalidation job scope, ontology-impact target, or ontology fields on a queue scope (400)
+- `REVALIDATION_JOB_MODE_INVALID` — invalid revalidation job mode (400)
+- `ONTOLOGY_IMPACT_NOT_EVALUATED` — ontology-impact job execution could not evaluate or pin a stable current impact snapshot (409; claim released back to planned)
 - `TIME_AWARE_TEMPORAL_INVALID` — invalid time-aware pointer temporal metadata content/size or window (400; wrong JSON types remain `VALIDATION_ERROR`)
 - `AUTH_UNAUTHENTICATED` — missing/invalid bearer token (401)
 - `AUTH_FORBIDDEN` — authenticated but not allowed (403)

@@ -139,6 +139,7 @@ import type {
   RegistryOperationKind,
   RegistryOperationResult,
   RegistryOntologyDriftReport,
+  RegistryOntologyRecertificationImpact,
   RegistryPublicationVerification,
   RegistrySkillVersionDetails,
   RegistryService,
@@ -7198,13 +7199,20 @@ export class DefaultRegistryService implements RegistryService {
     job_id: string;
     author: string;
     created_by?: string;
-    scope?: import('../ports/registry-service.js').RegistryRecertificationState | 'all';
+    scope?: import('../ports/registry-service.js').RegistryRevalidationJobScope;
     entity_type?: 'skill' | 'agent' | 'all';
     limit?: number;
     mode?: import('../ports/registry-service.js').RegistryRevalidationJobMode;
+    ontology_kind?: import('../ports/registry-service.js').OntologyCurrentKind;
+    base_ontology_version?: string;
   }): Promise<CreateResult<import('../ports/registry-service.js').RegistryRevalidationJobSummary>> {
     const urn = revalidationJobUrn(input.job_id);
-    const scope = input.scope ?? 'due';
+    const scope = normalizeRevalidationJobScope(input.scope);
+    const ontologyTarget = normalizeRevalidationJobOntologyTarget({
+      scope,
+      ontology_kind: input.ontology_kind,
+      base_ontology_version: input.base_ontology_version,
+    });
     const entityType = input.entity_type ?? 'all';
     const limit = clampRevalidationLimit(input.limit);
     const mode = normalizeRevalidationJobMode(input.mode);
@@ -7221,7 +7229,10 @@ export class DefaultRegistryService implements RegistryService {
         (existing.properties['scope'] ?? 'due') === scope &&
         (existing.properties['entity_type'] ?? 'all') === entityType &&
         existing.properties['limit'] === limit &&
-        (existing.properties['mode'] ?? 'revalidate') === mode;
+        (existing.properties['mode'] ?? 'revalidate') === mode &&
+        (existing.properties['ontology_kind'] ?? null) === (ontologyTarget.ontology_kind ?? null) &&
+        (existing.properties['base_ontology_version'] ?? null) ===
+          (ontologyTarget.base_ontology_version ?? null);
       if (same) {
         return { value: { urn: existing.urn, properties: existing.properties }, created: false };
       }
@@ -7239,6 +7250,12 @@ export class DefaultRegistryService implements RegistryService {
       scope,
       entity_type: entityType,
       limit,
+      ...(ontologyTarget.ontology_kind !== undefined
+        ? { ontology_kind: ontologyTarget.ontology_kind }
+        : {}),
+      ...(ontologyTarget.base_ontology_version !== undefined
+        ? { base_ontology_version: ontologyTarget.base_ontology_version }
+        : {}),
       revision: 1,
       created_at: nowIso(),
     };
@@ -7272,6 +7289,27 @@ export class DefaultRegistryService implements RegistryService {
         | import('../ports/registry-service.js').RegistryRevalidationJobMode
         | undefined,
     );
+    const scope = normalizeRevalidationJobScope(
+      stringOrUndefined(node.properties['scope']),
+    );
+    if (
+      scope === 'ontology_impact' &&
+      !(
+        typeof node.properties['revision'] === 'number' &&
+        Number.isSafeInteger(node.properties['revision']) &&
+        node.properties['revision'] >= 0
+      )
+    ) {
+      throw new RegistryCoreError(
+        'REVALIDATION_JOB_EXECUTE_CONFLICT',
+        'Ontology-impact revalidation jobs require a revisioned job record.',
+      );
+    }
+    const ontologyTarget = normalizeRevalidationJobOntologyTarget({
+      scope,
+      ontology_kind: node.properties['ontology_kind'],
+      base_ontology_version: node.properties['base_ontology_version'],
+    });
     const actor = input.authority?.actor ?? input.author;
     const claimedAt = nowIso();
     // Durable claim BEFORE any per-version side effects so concurrent execute
@@ -7346,51 +7384,88 @@ export class DefaultRegistryService implements RegistryService {
       };
       await this.deps.graph.upsertNode(node);
     }
-    const scope =
-      (stringOrUndefined(node.properties['scope']) as
-        | import('../ports/registry-service.js').RegistryRecertificationState
-        | 'all'
-        | undefined) ?? 'due';
     const entityType =
       (stringOrUndefined(node.properties['entity_type']) as 'skill' | 'agent' | 'all' | undefined) ?? 'all';
     const limit = clampRevalidationLimit(
       typeof node.properties['limit'] === 'number' ? (node.properties['limit'] as number) : undefined,
     );
-
-    // The queue is recomputed at execution time. Select authorized and
-    // mode-eligible candidates BEFORE applying the job limit so non-certified
-    // or unauthorized rows can never starve renewable certified candidates.
-    const queue = await this.getRecertificationQueue({ state: scope, entity_type: entityType });
     const allowedNamespaces = input.authority?.namespace_enforcement
       ? new Set(input.authority.allowed_namespaces)
       : null;
-    const namespaceByRootUrn = new Map<string, string>();
-    const candidates: typeof queue.items = [];
-    for (const item of queue.items) {
-      if (candidates.length >= limit) break;
-      if (allowedNamespaces) {
-        const rootUrn = item.entity_type === 'SKILL_VERSION'
-          ? skillUrn(item.logical_key)
-          : agentUrn(item.logical_key);
-        let namespace = namespaceByRootUrn.get(rootUrn);
-        if (namespace === undefined) {
-          const root = await this.deps.graph.getNode(rootUrn);
-          namespace = root ? effectiveNamespaceId(root.properties) : '';
-          namespaceByRootUrn.set(rootUrn, namespace);
-        }
-        if (!namespace || !allowedNamespaces.has(namespace)) continue;
+
+    // Candidates are recomputed at execution time. Select authorized and
+    // mode-eligible candidates BEFORE applying the job limit so non-certified
+    // or unauthorized rows can never starve renewable certified candidates.
+    let ontologySelection: {
+      candidates: OntologyImpactJobCandidate[];
+      snapshot: { declaration_sha256: string | null; ontology_version: string | null };
+    } | null = null;
+    let candidates: RevalidationJobCandidate[];
+    if (scope === 'ontology_impact') {
+      try {
+        ontologySelection = await this.selectOntologyImpactJobCandidates({
+          ontology_kind: ontologyTarget.ontology_kind!,
+          ...(ontologyTarget.base_ontology_version !== undefined
+            ? { base_ontology_version: ontologyTarget.base_ontology_version }
+            : {}),
+          entity_type: entityType,
+          limit,
+          mode,
+          allowedNamespaces,
+        });
+        candidates = ontologySelection.candidates;
+      } catch (err) {
+        // Candidate selection is read-only and precedes all per-version side
+        // effects; release the revisioned claim so the job can be retried.
+        await this.releaseRevalidationJobClaim(node);
+        throw err;
       }
-      // Automatic recertification only renews currently certified snapshots;
-      // deprecated/other rows stay eligible for manual recertify or the
-      // non-destructive revalidate job mode.
-      if (mode === 'recertify' && item.lifecycle_status !== 'certified') continue;
-      candidates.push(item);
+    } else {
+      const queue = await this.getRecertificationQueue({
+        state: scope,
+        entity_type: entityType,
+      });
+      const namespaceByRootUrn = new Map<string, string>();
+      candidates = [];
+      for (const item of queue.items) {
+        if (candidates.length >= limit) break;
+        if (allowedNamespaces) {
+          const rootUrn = item.entity_type === 'SKILL_VERSION'
+            ? skillUrn(item.logical_key)
+            : agentUrn(item.logical_key);
+          let namespace = namespaceByRootUrn.get(rootUrn);
+          if (namespace === undefined) {
+            const root = await this.deps.graph.getNode(rootUrn);
+            namespace = root ? effectiveNamespaceId(root.properties) : '';
+            namespaceByRootUrn.set(rootUrn, namespace);
+          }
+          if (!namespace || !allowedNamespaces.has(namespace)) continue;
+        }
+        // Automatic recertification only renews currently certified snapshots;
+        // deprecated/other rows stay eligible for manual recertify or the
+        // non-destructive revalidate job mode.
+        if (mode === 'recertify' && item.lifecycle_status !== 'certified') continue;
+        candidates.push({
+          publication_urn: item.publication_urn,
+          entity_type: item.entity_type,
+          logical_key: item.logical_key,
+          version: item.version,
+          lifecycle_status: item.lifecycle_status,
+        });
+      }
     }
     const jobNote = `${mode === 'recertify' ? 'recertification' : 'revalidation'} job ${input.job_id}`;
 
     const results: Array<Record<string, unknown>> = [];
     for (const item of candidates) {
       try {
+        // Ontology-impact recertification pins the version's exact existing
+        // bound certification ontology so evidence fingerprints are preserved
+        // (rather than dropped on a policy without a required-ontology gate);
+        // policy gates still reject a different bound version.
+        const ontologyPin = item.ontology_impact
+          ? { governance: { ontology_version: item.ontology_impact.bound_ontology_version } }
+          : {};
         const outcome =
           mode === 'recertify'
             ? item.entity_type === 'SKILL_VERSION'
@@ -7399,12 +7474,14 @@ export class DefaultRegistryService implements RegistryService {
                   version: item.version,
                   author: actor,
                   note: jobNote,
+                  ...ontologyPin,
                 })
               : await this.recertifyAgentVersion({
                   agent_key: item.logical_key,
                   version: item.version,
                   author: actor,
                   note: jobNote,
+                  ...ontologyPin,
                 })
             : item.entity_type === 'SKILL_VERSION'
               ? await this.revalidateSkillVersion({
@@ -7432,6 +7509,13 @@ export class DefaultRegistryService implements RegistryService {
           ...(Array.isArray(versionProperties['revalidation_failures'])
             ? { failures: versionProperties['revalidation_failures'] }
             : {}),
+          ...(item.ontology_impact
+            ? {
+                assessment: item.ontology_impact.assessment,
+                bound_ontology_version: item.ontology_impact.bound_ontology_version,
+                drift_changes_sha256: item.ontology_impact.drift_changes_sha256,
+              }
+            : {}),
         });
       } catch (err) {
         results.push({
@@ -7442,6 +7526,13 @@ export class DefaultRegistryService implements RegistryService {
           outcome: 'skipped',
           error: err instanceof Error ? err.message : String(err),
           ...(err instanceof RegistryCoreError ? { error_code: err.code } : {}),
+          ...(item.ontology_impact
+            ? {
+                assessment: item.ontology_impact.assessment,
+                bound_ontology_version: item.ontology_impact.bound_ontology_version,
+                drift_changes_sha256: item.ontology_impact.drift_changes_sha256,
+              }
+            : {}),
         });
       }
     }
@@ -7453,6 +7544,15 @@ export class DefaultRegistryService implements RegistryService {
       scope,
       entity_type: entityType,
       limit,
+      ...(scope === 'ontology_impact'
+        ? {
+            ontology_kind: ontologyTarget.ontology_kind,
+            base_ontology_version: ontologyTarget.base_ontology_version ?? null,
+            current_ontology_declaration_sha256:
+              ontologySelection?.snapshot.declaration_sha256 ?? null,
+            current_ontology_version: ontologySelection?.snapshot.ontology_version ?? null,
+          }
+        : {}),
       executed_at: executedAt,
       executed_by: actor,
       results,
@@ -7477,9 +7577,179 @@ export class DefaultRegistryService implements RegistryService {
       skipped_count: countOf('skipped'),
       results_sha256: artifact.sha256,
       results_artifact_urn: artifactUrn(artifact.sha256),
+      ...(scope === 'ontology_impact'
+        ? {
+            current_ontology_declaration_sha256:
+              ontologySelection?.snapshot.declaration_sha256 ?? null,
+            current_ontology_version: ontologySelection?.snapshot.ontology_version ?? null,
+          }
+        : {}),
     };
     await this.deps.graph.upsertNode({ urn, entity_type: 'REVALIDATION_JOB', properties });
     return { urn, properties };
+  }
+
+  private async selectOntologyImpactJobCandidates(input: {
+    ontology_kind: import('../ports/registry-service.js').OntologyCurrentKind;
+    base_ontology_version?: string;
+    entity_type: 'skill' | 'agent' | 'all';
+    limit: number;
+    mode: import('../ports/registry-service.js').RegistryRevalidationJobMode;
+    allowedNamespaces: Set<string> | null;
+  }): Promise<{
+    candidates: OntologyImpactJobCandidate[];
+    snapshot: { declaration_sha256: string | null; ontology_version: string | null };
+  }> {
+    const pageSize = 200;
+    const candidates: OntologyImpactJobCandidate[] = [];
+    const selectedUrns = new Set<string>();
+    const pages: Array<{ offset: number; fingerprint: string }> = [];
+    const namespaceByRootUrn = new Map<string, string>();
+    let snapshot: { declaration_sha256: string | null; ontology_version: string | null } | null = null;
+    let total: number | null = null;
+    let offset = 0;
+    const query = (pageOffset: number) => ({
+      ontology_kind: input.ontology_kind,
+      lifecycle: 'certified' as const,
+      entity_type: input.entity_type,
+      ...(input.base_ontology_version !== undefined
+        ? { base_ontology_version: input.base_ontology_version }
+        : {}),
+      ...(input.allowedNamespaces
+        ? { authorized_namespaces: [...input.allowedNamespaces] }
+        : {}),
+      limit: pageSize,
+      offset: pageOffset,
+    });
+    const impactFingerprint = (impact: RegistryOntologyRecertificationImpact) =>
+      canonicalJsonString({
+        offset: impact.offset,
+        total: impact.total,
+        items: impact.items,
+      });
+    const sameSnapshot = (
+      left: { declaration_sha256: string | null; ontology_version: string | null },
+      right: { declaration_sha256: string | null; ontology_version: string | null },
+    ) =>
+      left.declaration_sha256 === right.declaration_sha256 &&
+      left.ontology_version === right.ontology_version;
+    const changeError = () =>
+      new RegistryCoreError(
+        'ONTOLOGY_IMPACT_NOT_EVALUATED',
+        'Ontology impact changed during job candidate selection; retry.',
+      );
+    while (candidates.length < input.limit && (total === null || offset < total)) {
+      const impact = await this.getOntologyRecertificationImpact(query(offset));
+      if (!impact.evaluated) {
+        throw new RegistryCoreError(
+          'ONTOLOGY_IMPACT_NOT_EVALUATED',
+          `Ontology impact could not be evaluated: ${impact.current.reason ?? impact.current.status}.`,
+        );
+      }
+      const pageSnapshot = {
+        declaration_sha256: impact.current.declaration_sha256,
+        ontology_version: impact.current.ontology_package?.ontology_version ?? null,
+      };
+      if (snapshot === null) {
+        snapshot = pageSnapshot;
+        total = impact.total;
+      } else if (!sameSnapshot(snapshot, pageSnapshot) || total !== impact.total) {
+        throw changeError();
+      }
+      pages.push({ offset, fingerprint: impactFingerprint(impact) });
+      for (const item of impact.items) {
+        if (candidates.length >= input.limit) break;
+        // Only exact drift findings are targeted; unreadable/mismatched
+        // evidence is never guessed into a renewal.
+        if (item.assessment !== 'drift_detected') continue;
+        if (input.mode === 'recertify' && item.lifecycle_status !== 'certified') continue;
+        if (input.allowedNamespaces) {
+          const rootUrn = item.entity_type === 'SKILL_VERSION'
+            ? skillUrn(item.logical_key)
+            : agentUrn(item.logical_key);
+          let namespace = namespaceByRootUrn.get(rootUrn);
+          if (namespace === undefined) {
+            const root = await this.deps.graph.getNode(rootUrn);
+            namespace = root ? effectiveNamespaceId(root.properties) : '';
+            namespaceByRootUrn.set(rootUrn, namespace);
+          }
+          if (!namespace || !input.allowedNamespaces.has(namespace)) continue;
+        }
+        if (selectedUrns.has(item.publication_urn)) throw changeError();
+        selectedUrns.add(item.publication_urn);
+        candidates.push({
+          publication_urn: item.publication_urn,
+          entity_type: item.entity_type,
+          logical_key: item.logical_key,
+          version: item.version,
+          lifecycle_status: item.lifecycle_status,
+          ontology_impact: {
+            assessment: 'drift_detected',
+            bound_ontology_version: item.bound_ontology_version,
+            drift_changes_sha256: item.drift_ref?.changes_sha256 ?? null,
+          },
+        });
+      }
+      if (impact.items.length === 0) break;
+      offset += pageSize;
+    }
+    // Re-fetch every page that contributed to selection and require its
+    // ordered item content and snapshot to be unchanged; this detects a
+    // same-total impact-set change that offset paging alone would miss.
+    if (pages.length > 1) {
+      for (const page of pages) {
+        const verify = await this.getOntologyRecertificationImpact(query(page.offset));
+        if (!verify.evaluated) {
+          throw new RegistryCoreError(
+            'ONTOLOGY_IMPACT_NOT_EVALUATED',
+            `Ontology impact could not be evaluated: ${verify.current.reason ?? verify.current.status}.`,
+          );
+        }
+        const verifySnapshot = {
+          declaration_sha256: verify.current.declaration_sha256,
+          ontology_version: verify.current.ontology_package?.ontology_version ?? null,
+        };
+        if (
+          !snapshot ||
+          !sameSnapshot(snapshot, verifySnapshot) ||
+          total !== verify.total ||
+          impactFingerprint(verify) !== page.fingerprint
+        ) {
+          throw changeError();
+        }
+      }
+    }
+    return {
+      candidates,
+      snapshot: snapshot ?? { declaration_sha256: null, ontology_version: null },
+    };
+  }
+
+  private async releaseRevalidationJobClaim(
+    node: import('../../domain/signet/db/graph/freeform/registry/graph-store.js').GraphNode,
+  ): Promise<void> {
+    const revision = node.properties['revision'];
+    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+      throw new RegistryCoreError(
+        'REVALIDATION_JOB_EXECUTE_CONFLICT',
+        'Revalidation job claim has no revision to release.',
+      );
+    }
+    const { execution_started_at: _executionStartedAt, ...rest } = node.properties;
+    const released = await this.deps.graph.updateNodeIfRevision(
+      {
+        urn: node.urn,
+        entity_type: node.entity_type,
+        properties: { ...rest, status: 'planned', revision: revision + 1 },
+      },
+      revision,
+    );
+    if (!released.updated) {
+      throw new RegistryCoreError(
+        'REVALIDATION_JOB_EXECUTE_CONFLICT',
+        'Revalidation job state changed while releasing failed candidate selection.',
+      );
+    }
   }
 
   async getRevalidationJob(input: {
@@ -14249,6 +14519,84 @@ function normalizeRevalidationJobMode(
     'Revalidation job mode must be revalidate or recertify.',
   );
 }
+
+function normalizeRevalidationJobScope(
+  value: unknown,
+): import('../ports/registry-service.js').RegistryRevalidationJobScope {
+  if (value === undefined) return 'due';
+  if (value === 'due' || value === 'approaching' || value === 'all' || value === 'ontology_impact') {
+    return value;
+  }
+  throw new RegistryCoreError(
+    'REVALIDATION_JOB_SCOPE_INVALID',
+    'Revalidation job scope must be due, approaching, all, or ontology_impact.',
+  );
+}
+
+function normalizeRevalidationJobOntologyTarget(input: {
+  scope: import('../ports/registry-service.js').RegistryRevalidationJobScope;
+  ontology_kind?: unknown;
+  base_ontology_version?: unknown;
+}): {
+  ontology_kind?: import('../ports/registry-service.js').OntologyCurrentKind;
+  base_ontology_version?: string;
+} {
+  const hasOntologyKind = input.ontology_kind !== undefined;
+  const hasBaseOntologyVersion = input.base_ontology_version !== undefined;
+  if (input.scope !== 'ontology_impact') {
+    if (hasOntologyKind || hasBaseOntologyVersion) {
+      throw new RegistryCoreError(
+        'REVALIDATION_JOB_SCOPE_INVALID',
+        'ontology_kind and base_ontology_version require scope ontology_impact.',
+      );
+    }
+    return {};
+  }
+  if (input.ontology_kind !== 'skill_area' && input.ontology_kind !== 'registry_shape') {
+    throw new RegistryCoreError(
+      'REVALIDATION_JOB_SCOPE_INVALID',
+      'scope ontology_impact requires ontology_kind skill_area or registry_shape.',
+    );
+  }
+  if (
+    hasBaseOntologyVersion &&
+    (typeof input.base_ontology_version !== 'string' ||
+      input.base_ontology_version.length === 0 ||
+      input.base_ontology_version.length > 200)
+  ) {
+    throw new RegistryCoreError(
+      'REVALIDATION_JOB_SCOPE_INVALID',
+      'base_ontology_version must be a non-empty string of at most 200 characters.',
+    );
+  }
+  return {
+    ontology_kind: input.ontology_kind,
+    ...(hasBaseOntologyVersion
+      ? { base_ontology_version: input.base_ontology_version as string }
+      : {}),
+  };
+}
+
+type RevalidationJobCandidate = {
+  publication_urn: string;
+  entity_type: 'SKILL_VERSION' | 'AGENT_VERSION';
+  logical_key: string;
+  version: number;
+  lifecycle_status: string;
+  ontology_impact?: {
+    assessment: 'drift_detected';
+    bound_ontology_version: string;
+    drift_changes_sha256: string | null;
+  };
+};
+
+type OntologyImpactJobCandidate = RevalidationJobCandidate & {
+  ontology_impact: {
+    assessment: 'drift_detected';
+    bound_ontology_version: string;
+    drift_changes_sha256: string | null;
+  };
+};
 
 // Queue membership is derived, never stored: a live version is `due` when its
 // certification is expired, its verification is stale, or its last

@@ -109,6 +109,7 @@ const executeRevalidationJobRoute = createRoute({
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid revalidation job execute payload' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Not found' },
     409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Conflict' },
+    413: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ontology impact evaluation scope is too large' },
     500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
@@ -225,6 +226,12 @@ export function registerRevalidationRoutes(
         entity_type: parsed.data.entity_type,
         mode: parsed.data.mode,
         ...(parsed.data.limit !== undefined ? { limit: parsed.data.limit } : {}),
+        ...(parsed.data.ontology_kind !== undefined
+          ? { ontology_kind: parsed.data.ontology_kind }
+          : {}),
+        ...(parsed.data.base_ontology_version !== undefined
+          ? { base_ontology_version: parsed.data.base_ontology_version }
+          : {}),
       });
       if (principal) {
         await auditApiWrite({
@@ -323,7 +330,7 @@ export function registerRevalidationRoutes(
       }
       return c.json(
         { error: { code: mapped.code, message: mapped.message } },
-        mapped.httpStatus as 400 | 404 | 409 | 500,
+        mapped.httpStatus as 400 | 404 | 409 | 413 | 500,
       );
     }
   });
@@ -370,6 +377,9 @@ function revalidationJobAuthorityFor(
 }
 
 function toRevalidationApiError(err: unknown): ApiError {
+  if (err instanceof CasIntegrityError) {
+    return new ApiError('ONTOLOGY_PACKAGE_INVALID', 400, 'Ontology package CAS integrity check failed.');
+  }
   if (err instanceof RegistryCoreError) {
     switch (err.code) {
       case 'REVALIDATION_JOB_NOT_FOUND':
@@ -378,7 +388,16 @@ function toRevalidationApiError(err: unknown): ApiError {
       case 'REVALIDATION_JOB_EXECUTE_CONFLICT':
         return new ApiError(err.code, 409, err.message);
       case 'REVALIDATION_JOB_MODE_INVALID':
+      case 'REVALIDATION_JOB_SCOPE_INVALID':
+      case 'ONTOLOGY_CURRENT_INVALID':
+      case 'ONTOLOGY_DRIFT_INVALID':
+      case 'ONTOLOGY_PACKAGE_INVALID':
         return new ApiError(err.code, 400, err.message);
+      case 'ONTOLOGY_IMPACT_NOT_EVALUATED':
+      case 'ONTOLOGY_CURRENT_CONFLICT':
+        return new ApiError(err.code, 409, err.message);
+      case 'ONTOLOGY_RECERTIFICATION_IMPACT_TOO_LARGE':
+        return new ApiError(err.code, 413, err.message);
       default:
         return new ApiError(err.code, 500, err.message);
     }

@@ -536,13 +536,23 @@ jobs default to `mode: revalidate` (fresh validation evidence only);
 `mode: recertify` opts into automatic certification renewal through the same
 validation, human-review, and publication trust gates, records failed
 validation without renewal, and records `execution_mode` plus execution
-evidence. Candidate selection is namespace-authorized and mode-eligible before
+evidence. Explicit `scope: "ontology_impact"` jobs target only
+lifecycle-`certified` rows with exact `drift_detected` findings from the
+operator-current ontology impact query (required `ontology_kind`, optional
+`base_ontology_version`, namespace/mode filtered before the limit and before
+impact budget charging, ordered oldest-certified first); recertification pins
+each row's existing bound ontology so exact evidence fingerprints persist,
+normal semantics apply without silently rebinding ontology or clearing drift,
+and selection fails closed back to `planned` when impact cannot be evaluated
+or changes across selection pages.
+Candidate selection is namespace-authorized and mode-eligible before
 the job limit (so non-certified rows cannot starve certified candidates); API
 execution derives the lifecycle actor from the authenticated principal, and a
 durable revisioned claim prevents concurrent double execution (the chart
 CronJob and Cloudflare scheduled runner mirror the mode via
 `revalidation.mode: recertify` / `REVALIDATION_MODE`; job writes require the
-`revalidation:write` scope). The
+`revalidation:write` scope). Automatic job creation on an operator-current
+ontology declaration remains deferred. The
 webapp drives the whole path from the queue page and version cards. Queue and
 job records are also inspectable read-only via API
 (`/v1/recertification/queue`, `/v1/revalidation-jobs`), MCP

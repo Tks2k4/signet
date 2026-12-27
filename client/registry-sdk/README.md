@@ -171,7 +171,7 @@ pinned root before trusting it.
 - `getGovernanceLogProof(leafIndex)` / `replayGovernanceLog()` — read-only RFC 6962 inclusion proof and root-recomputation replay check for the internal governance Merkle log (404 `GOVERNANCE_LOG_LEAF_NOT_FOUND` for missing leaves)
 - `getGovernanceTransparencyComparison()` — read-only governance-log/companion-log anchoring comparison (`consistent`/`companion_empty`/`divergent`; 409 `TRANSPARENCY_RECONCILIATION_NOT_CONFIGURED` when the companion is not configured)
 - `getRecertificationQueue({ state?, entity_type?, limit?, offset? })` — read-only freshness-derived due/approaching recertification queue (`state`: `due`/`approaching`/`all`, `entity_type`: `skill`/`agent`/`all`, `limit` 1..200); no writes or automatic recertification
-- `listRevalidationJobs()` / `getRevalidationJob(jobId)` — read-only durable revalidation job records; no writes or job execution
+- `listRevalidationJobs()` / `getRevalidationJob(jobId)` — read-only durable revalidation job records (including explicit `scope: "ontology_impact"` jobs and their recorded ontology-impact/count properties); no writes or job execution
 - `getGraphSubgraph({ root_urn, depth? })`
 - `listTasks({ limit?, offset?, operation?, skill_key?, agent_key? })` / `getTask(taskUrn)` — lifecycle task lineage
 - `getUsageSignal({ publication_urn?, artifact_sha256? })` — read-only aggregate usage counts/timestamps for exactly one target; returns the signal or `null` when unrecorded (no identities)

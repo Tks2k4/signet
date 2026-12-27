@@ -300,7 +300,9 @@ API-only.
   (`skill`/`agent`/`all`), `limit` (1..200), and `offset` pagination; no writes
   and no automatic recertification
 - `registry.list_revalidation_jobs` — read-only list of durable scheduled
-  revalidation jobs (URN plus recorded properties); no writes or job execution
+  revalidation jobs (URN plus recorded properties, including `scope: "ontology_impact"`
+  jobs with their `ontology_kind`/`base_ontology_version` and current-ontology
+  evidence); no writes or job execution
 - `registry.get_revalidation_job` — read-only inspection of one revalidation
   job by exact `job_id`; missing jobs return `REVALIDATION_JOB_NOT_FOUND`; no
   writes or job execution

@@ -38,16 +38,50 @@ export const RecertificationQueueOutputSchema = z.object({
 
 export const RevalidationJobModeSchema = z.enum(['revalidate', 'recertify']);
 
-export const CreateRevalidationJobInputSchema = z.object({
-  job_id: z.string().min(1).max(200),
-  author: z.string().min(1).max(200),
-  /** Which queue states to process; `due` covers expired/stale/failed. */
-  scope: z.enum(['due', 'approaching', 'all']).default('due'),
-  entity_type: z.enum(['skill', 'agent', 'all']).default('all'),
-  limit: z.coerce.number().int().positive().max(200).optional(),
-  /** `revalidate` records validation only; `recertify` opts into automatic renewal through the same validation/review/trust gates. */
-  mode: RevalidationJobModeSchema.default('revalidate'),
-});
+export const RevalidationJobScopeSchema = z.enum([
+  'due',
+  'approaching',
+  'all',
+  'ontology_impact',
+]);
+
+export const CreateRevalidationJobInputSchema = z
+  .object({
+    job_id: z.string().min(1).max(200),
+    author: z.string().min(1).max(200),
+    /**
+     * Queue states `due`/`approaching`/`all`, or `ontology_impact` to target
+     * certified versions with exact ontology drift against operator-current.
+     */
+    scope: RevalidationJobScopeSchema.default('due'),
+    entity_type: z.enum(['skill', 'agent', 'all']).default('all'),
+    limit: z.coerce.number().int().positive().max(200).optional(),
+    /** `revalidate` records validation only; `recertify` opts into automatic renewal through the same validation/review/trust gates. */
+    mode: RevalidationJobModeSchema.default('revalidate'),
+    /** Required for `scope: "ontology_impact"`; forbidden for queue scopes. */
+    ontology_kind: z.enum(['skill_area', 'registry_shape']).optional(),
+    /** Optional exact bound-ontology narrowing for `scope: "ontology_impact"`. */
+    base_ontology_version: z.string().min(1).max(200).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.scope === 'ontology_impact') {
+      if (value.ontology_kind === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['ontology_kind'],
+          message: 'ontology_kind is required when scope is ontology_impact.',
+        });
+      }
+      return;
+    }
+    if (value.ontology_kind !== undefined || value.base_ontology_version !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['ontology_kind'],
+        message: 'ontology_kind and base_ontology_version require scope ontology_impact.',
+      });
+    }
+  });
 
 export const RecertificationQueueQuerySchema = z.object({
   state: z.enum(['due', 'approaching', 'all']).default('all'),

@@ -144,8 +144,9 @@ It is intentionally thin:
   `/artifacts?sha256=...`
 - an anonymous read-only revalidation jobs page (`/revalidation`) over
   `GET /v1/revalidation-jobs` and `GET /v1/revalidation-jobs/{jobId}`: lists
-  durable job records with properties (including requested `mode` and recorded
-  `execution_mode`) and inspect links; optional `job_id`
+  durable job records with properties (including requested `scope` such as
+  `ontology_impact`, `ontology_kind`/`base_ontology_version`, requested `mode`,
+  and recorded `execution_mode`) and inspect links; optional `job_id`
   (up to 200 characters) is trimmed and validated locally with status 400 and
   no API call on invalid input (200-char boundary accepted), and an exact job
   selection renders its URN/properties with a clear-selection link. List and

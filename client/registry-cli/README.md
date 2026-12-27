@@ -416,8 +416,11 @@ to the trust-root posture window).
 (Cloudflare Access headers applied when configured, JSON stdout, no writes or
 job execution). Queue filters are validated locally (`--state`
 `due`/`approaching`/`all`, `--entity-type` `skill`/`agent`/`all`, `--limit`
-1..200, `--offset` >=0). Missing jobs fail with the API's
-`REVALIDATION_JOB_NOT_FOUND` error.
+1..200, `--offset` >=0). Job inspection returns recorded properties as-is,
+including queue-scoped jobs and explicit `scope: "ontology_impact"` jobs
+(`ontology_kind`, optional `base_ontology_version`, current-ontology execution
+evidence, and per-candidate drift results in the referenced evidence artifact).
+Missing jobs fail with the API's `REVALIDATION_JOB_NOT_FOUND` error.
 
 ```bash
 registry-operator recertification queue --state due --entity-type skill

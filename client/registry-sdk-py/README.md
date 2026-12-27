@@ -627,7 +627,9 @@ What you get:
   — read-only freshness-derived recertification queue; no writes or automatic
   recertification.
 - `list_revalidation_jobs()` / `get_revalidation_job(job_id)` — read-only
-  durable revalidation job records; no writes or job execution.
+  durable revalidation job records (including explicit `scope: "ontology_impact"`
+  jobs and their recorded ontology-impact/count properties); no writes or job
+  execution.
 - `RegistryClient` read parity with the TS SDK: skills/agents and versions,
   publication envelopes/verification/gate hints/provenance, `search`,
   task lineage, public keys, transparency logs/history, graph subgraphs,

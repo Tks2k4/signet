@@ -5,6 +5,7 @@ import type {
   RegistryRecertificationQueue,
   RegistryRevalidationJobAuthority,
   RegistryRevalidationJobMode,
+  RegistryRevalidationJobScope,
   RegistryRevalidationJobSummary,
   RegistryValidationReportSelection,
 } from '../../../../registry/application/ports/registry-service.js';
@@ -36,10 +37,12 @@ export class RevalidationUseCase {
     job_id: string;
     author: string;
     created_by?: string;
-    scope?: 'due' | 'approaching' | 'all';
+    scope?: RegistryRevalidationJobScope;
     entity_type?: 'skill' | 'agent' | 'all';
     limit?: number;
     mode?: RegistryRevalidationJobMode;
+    ontology_kind?: 'skill_area' | 'registry_shape';
+    base_ontology_version?: string;
   }): Promise<{ value: RegistryRevalidationJobSummary; created: boolean }> {
     return await this.registry.createRevalidationJob(input);
   }

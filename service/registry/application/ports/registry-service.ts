@@ -554,6 +554,8 @@ export type RegistryRecertificationQueue = {
 
 export type RegistryRevalidationJobMode = 'revalidate' | 'recertify';
 
+export type RegistryRevalidationJobScope = RegistryRecertificationState | 'all' | 'ontology_impact';
+
 export type RegistryRevalidationJobAuthority = {
   actor: string;
   namespace_enforcement: boolean;
@@ -2007,6 +2009,12 @@ export type OntologyRecertificationImpactQuery = {
   other_kind_evidence?: 'mismatch' | 'omit';
   /** Internal attention-inbox scan filter; not exposed on the HTTP contract. */
   unreadable_evidence?: 'report' | 'omit';
+  /**
+   * Internal namespace-authorized scoping for ontology-impact jobs; not
+   * exposed on the HTTP contract. Candidates outside these namespaces are
+   * skipped before impact budgets are charged.
+   */
+  authorized_namespaces?: string[];
 };
 
 export type OntologyRecertificationImpactCurrent = {
@@ -2541,10 +2549,12 @@ export interface RegistryService {
     job_id: string;
     author: string;
     created_by?: string;
-    scope?: RegistryRecertificationState | 'all';
+    scope?: RegistryRevalidationJobScope;
     entity_type?: 'skill' | 'agent' | 'all';
     limit?: number;
     mode?: RegistryRevalidationJobMode;
+    ontology_kind?: OntologyCurrentKind;
+    base_ontology_version?: string;
   }): Promise<CreateResult<RegistryRevalidationJobSummary>>;
   executeRevalidationJob(input: {
     job_id: string;

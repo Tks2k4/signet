@@ -384,8 +384,19 @@ author, and a durable `planned -> running` claim (revisioned CAS, with an
 atomic legacy claim node) prevents concurrent execute calls from double
 renewing. Job idempotency includes mode and creator, completed jobs record
 `execution_mode` and execution evidence, and `/v1/revalidation-jobs` writes
-require the `revalidation:write` scope. Automatic ontology-change-driven
-recertification triggers remain deferred.
+require the `revalidation:write` scope. Revalidation jobs also accept
+`scope: "ontology_impact"` with required `ontology_kind` (`skill_area` or
+`registry_shape`) and optional `base_ontology_version`: execution selects only
+lifecycle-certified exact `drift_detected` rows from the operator-current
+ontology impact query, preserves impact ordering while enforcing namespace
+authority/mode eligibility before the limit (namespace scoping also applies
+before impact budget charging), pins each recertified row's existing bound
+ontology so evidence fingerprints persist without rebinding ontology or
+clearing drift, records
+current declaration/ontology evidence and per-result drift metadata, and fails
+closed (releasing the planned claim) when impact is unevaluated, too large, or
+changes across pages. Automatic job creation on an ontology-change declaration
+remains deferred; ontology-impact jobs are explicit API writes.
 
 ## Exact ontology-version certification gate (delivered)
 
@@ -395,10 +406,11 @@ validate the publication. The gate is certify-only in hints, rejects a
 different certification-time ontology rebind, and records package URN plus
 package and semantic digests in certification evidence. Existing policies and
 ontology rebinding behavior remain unchanged when the field is absent.
-Automatic ontology-change-driven recertification remains follow-up work
-(opt-in scheduled recertification jobs are delivered separately above);
-immutable supersession lineage, operator-approved currency declarations, and
-advisory drift analysis are delivered separately below.
+Automatic job creation on an ontology-change declaration remains deferred
+(opt-in queue-scoped and explicit ontology-impact-targeted
+revalidation/recertification jobs are delivered separately above); immutable
+supersession lineage, operator-approved currency declarations, and advisory
+drift analysis are delivered separately below.
 
 ## Immutable ontology supersession lineage (delivered)
 

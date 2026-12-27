@@ -47169,7 +47169,8 @@
                     "enum": [
                       "due",
                       "approaching",
-                      "all"
+                      "all",
+                      "ontology_impact"
                     ],
                     "default": "due"
                   },
@@ -47195,6 +47196,18 @@
                       "recertify"
                     ],
                     "default": "revalidate"
+                  },
+                  "ontology_kind": {
+                    "type": "string",
+                    "enum": [
+                      "skill_area",
+                      "registry_shape"
+                    ]
+                  },
+                  "base_ontology_version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
                   }
                 },
                 "required": [
@@ -47570,6 +47583,36 @@
           },
           "409": {
             "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Ontology impact evaluation scope is too large",
             "content": {
               "application/json": {
                 "schema": {

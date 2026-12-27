@@ -19503,7 +19503,7 @@ export interface paths {
                          * @default due
                          * @enum {string}
                          */
-                        scope?: "due" | "approaching" | "all";
+                        scope?: "due" | "approaching" | "all" | "ontology_impact";
                         /**
                          * @default all
                          * @enum {string}
@@ -19515,6 +19515,9 @@ export interface paths {
                          * @enum {string}
                          */
                         mode?: "revalidate" | "recertify";
+                        /** @enum {string} */
+                        ontology_kind?: "skill_area" | "registry_shape";
+                        base_ontology_version?: string;
                     };
                 };
             };
@@ -19689,6 +19692,20 @@ export interface paths {
                 };
                 /** @description Conflict */
                 409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Ontology impact evaluation scope is too large */
+                413: {
                     headers: {
                         [name: string]: unknown;
                     };

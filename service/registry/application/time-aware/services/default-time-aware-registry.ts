@@ -114,9 +114,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       child_commits: await this.resolveSources(input.commit_urn, 'sg:parentCommit', 'COMMIT', input),
       manifests,
       blobs,
-      refs: await this.resolveSources(input.commit_urn, 'sg:pointsToCommit', 'REF'),
-      tags: await this.resolveSources(input.commit_urn, 'sg:pointsToCommit', 'TAG'),
-      workspaces: await this.resolveSources(input.commit_urn, 'sg:basedOnCommit', 'WORKSPACE'),
+      refs: await this.resolveSources(input.commit_urn, 'sg:pointsToCommit', 'REF', input),
+      tags: await this.resolveSources(input.commit_urn, 'sg:pointsToCommit', 'TAG', input),
+      workspaces: await this.resolveSources(input.commit_urn, 'sg:basedOnCommit', 'WORKSPACE', input),
     };
   }
 
@@ -126,6 +126,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async createRef(input: TimeAwareRefInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = refUrn(input.ref_name);
+    const temporal = validatedTemporalProperties(input);
     return await this.upsertPointingNode({
       urn,
       entity_type: 'REF',
@@ -133,6 +134,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         ref_name: input.ref_name,
         author: input.author,
         updated_at: nowIso(),
+        ...temporal,
       },
       target_urn: input.commit_urn,
       predicate: 'sg:pointsToCommit',
@@ -145,16 +147,17 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return mapNode(await this.deps.graph.getNode(input.ref_urn));
   }
 
-  async getRefDetails(input: { ref_urn: string }): Promise<TimeAwareRefDetails | null> {
+  async getRefDetails(input: { ref_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareRefDetails | null> {
     const ref = await this.deps.graph.getNode(input.ref_urn);
-    if (!ref) return null;
+    if (!ref || !matchesTemporalQuery(ref, input)) return null;
 
-    const target_commit = await this.resolveSingleTarget(input.ref_urn, 'sg:pointsToCommit');
+    const detailTarget = await this.resolveDetailTarget(input.ref_urn, 'sg:pointsToCommit', input);
+    if (!detailTarget) return null;
 
     return {
       ref: toSummary(ref),
-      target_commit,
-      target_commit_parents: target_commit ? await this.resolveTargets(target_commit.urn, 'sg:parentCommit') : [],
+      target_commit: detailTarget.target,
+      target_commit_parents: detailTarget.parents,
     };
   }
 
@@ -164,6 +167,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async createTag(input: TimeAwareTagInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = tagUrn(input.tag_name);
+    const temporal = validatedTemporalProperties(input);
     return await this.upsertPointingNode({
       urn,
       entity_type: 'TAG',
@@ -171,6 +175,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         tag_name: input.tag_name,
         author: input.author,
         ...(input.immutable_reason ? { immutable_reason: input.immutable_reason } : {}),
+        ...temporal,
       },
       target_urn: input.commit_urn,
       predicate: 'sg:pointsToCommit',
@@ -183,16 +188,17 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return mapNode(await this.deps.graph.getNode(input.tag_urn));
   }
 
-  async getTagDetails(input: { tag_urn: string }): Promise<TimeAwareTagDetails | null> {
+  async getTagDetails(input: { tag_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareTagDetails | null> {
     const tag = await this.deps.graph.getNode(input.tag_urn);
-    if (!tag) return null;
+    if (!tag || !matchesTemporalQuery(tag, input)) return null;
 
-    const target_commit = await this.resolveSingleTarget(input.tag_urn, 'sg:pointsToCommit');
+    const detailTarget = await this.resolveDetailTarget(input.tag_urn, 'sg:pointsToCommit', input);
+    if (!detailTarget) return null;
 
     return {
       tag: toSummary(tag),
-      target_commit,
-      target_commit_parents: target_commit ? await this.resolveTargets(target_commit.urn, 'sg:parentCommit') : [],
+      target_commit: detailTarget.target,
+      target_commit_parents: detailTarget.parents,
     };
   }
 
@@ -202,6 +208,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async createWorkspace(input: TimeAwareWorkspaceInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = workspaceUrn(input.workspace_id);
+    const temporal = validatedTemporalProperties(input);
     return await this.upsertPointingNode({
       urn,
       entity_type: 'WORKSPACE',
@@ -210,6 +217,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         owner: input.owner,
         ...(input.expires_at ? { expires_at: input.expires_at } : {}),
         ...(input.promotion_path ? { promotion_path: input.promotion_path } : {}),
+        ...temporal,
       },
       target_urn: input.base_commit_urn,
       predicate: 'sg:basedOnCommit',
@@ -219,6 +227,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   }
 
   async createDraftWorkspaceFromRef(input: DraftWorkspaceFromRefInput): Promise<CreateResult<TimeAwareSummary>> {
+    const temporal = validatedTemporalProperties(input);
     const ref = await this.deps.graph.getNode(refUrn(input.ref_name));
     if (!ref) {
       throw new TimeAwareRegistryError('REF_NOT_FOUND', `Ref not found: ${input.ref_name}`);
@@ -234,6 +243,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       owner: input.owner,
       ...(input.expires_at ? { expires_at: input.expires_at } : {}),
       ...(input.promotion_path ? { promotion_path: input.promotion_path } : {}),
+      ...temporal,
     });
   }
 
@@ -241,16 +251,21 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return mapNode(await this.deps.graph.getNode(input.workspace_urn));
   }
 
-  async getWorkspaceDetails(input: { workspace_urn: string }): Promise<TimeAwareWorkspaceDetails | null> {
+  async getWorkspaceDetails(input: { workspace_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareWorkspaceDetails | null> {
     const workspace = await this.deps.graph.getNode(input.workspace_urn);
-    if (!workspace) return null;
+    if (!workspace || !matchesTemporalQuery(workspace, input)) return null;
 
-    const base_commit = await this.resolveSingleTarget(input.workspace_urn, 'sg:basedOnCommit');
+    const detailTarget = await this.resolveDetailTarget(
+      input.workspace_urn,
+      'sg:basedOnCommit',
+      input,
+    );
+    if (!detailTarget) return null;
 
     return {
       workspace: toSummary(workspace),
-      base_commit,
-      base_commit_parents: base_commit ? await this.resolveTargets(base_commit.urn, 'sg:parentCommit') : [],
+      base_commit: detailTarget.target,
+      base_commit_parents: detailTarget.parents,
     };
   }
 
@@ -371,9 +386,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       reachable_manifests,
       direct_blobs,
       reachable_blobs,
-      refs: await this.resolvePointerSet(commit_urns, 'REF', 'sg:pointsToCommit'),
-      tags: await this.resolvePointerSet(commit_urns, 'TAG', 'sg:pointsToCommit'),
-      workspaces: await this.resolvePointerSet(commit_urns, 'WORKSPACE', 'sg:basedOnCommit'),
+      refs: await this.resolvePointerSet(commit_urns, 'REF', 'sg:pointsToCommit', input),
+      tags: await this.resolvePointerSet(commit_urns, 'TAG', 'sg:pointsToCommit', input),
+      workspaces: await this.resolvePointerSet(commit_urns, 'WORKSPACE', 'sg:basedOnCommit', input),
     };
   }
 
@@ -585,6 +600,23 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return targets[0] ?? null;
   }
 
+  private async resolveDetailTarget(
+    from_urn: string,
+    predicate: string,
+    temporal: TimeAwareTemporalQuery,
+  ): Promise<{ target: TimeAwareSummary | null; parents: TimeAwareSummary[] } | null> {
+    const target = await this.resolveSingleTarget(from_urn, predicate);
+    const temporalRequested =
+      temporal.valid_at !== undefined || temporal.transaction_as_of !== undefined;
+    if (temporalRequested) {
+      if (!target || !matchesTemporalProperties(target.properties, temporal)) return null;
+    }
+    const parents = target
+      ? await this.resolveTargets(target.urn, 'sg:parentCommit', temporal)
+      : [];
+    return { target, parents };
+  }
+
   private async resolveTargets(
     from_urn: string,
     predicate: string,
@@ -623,7 +655,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         return [];
       }
 
-      return await this.resolveSources(commit_urn, predicate, entity_type);
+      return await this.resolveSources(commit_urn, predicate, entity_type, temporal);
     }
 
     const pointers = await listType(this.deps.graph, entity_type);
@@ -631,6 +663,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
     const filtered: TimeAwareSummary[] = [];
     for (const pointer of pointers) {
+      if (!matchesTemporalProperties(pointer.properties, temporal)) continue;
       const target = await this.resolveSingleTarget(pointer.urn, predicate);
       if (!target) continue;
       const targetNode = await this.deps.graph.getNode(target.urn);
@@ -695,13 +728,17 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     commit_urns: string[],
     entity_type: GraphNode['entity_type'],
     predicate: string,
+    temporal?: TimeAwareTemporalQuery,
   ): Promise<TimeAwareSummary[]> {
     const collected = new Set<string>();
     for (const commit_urn of commit_urns) {
       const edges = await this.deps.graph.listEdgesTo(commit_urn, predicate);
       for (const edge of edges) {
         const node = await this.deps.graph.getNode(edge.from_urn);
-        if (node?.entity_type === entity_type) {
+        if (
+          node?.entity_type === entity_type &&
+          (!temporal || matchesTemporalQuery(node, temporal))
+        ) {
           collected.add(node.urn);
         }
       }
@@ -918,24 +955,66 @@ function sameProperties(a: Record<string, unknown>, b: Record<string, unknown>) 
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function matchesTemporalQuery(node: GraphNode, temporal?: TimeAwareTemporalQuery) {
+function validatedTemporalProperties(input: {
+  transaction_time?: string;
+  valid_from?: string;
+  valid_to?: string;
+}): Record<string, string> {
+  const temporal: Record<string, string> = {};
+  for (const key of ['transaction_time', 'valid_from', 'valid_to'] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (
+      typeof value !== 'string' ||
+      value.length === 0 ||
+      value.length > 100 ||
+      parseInstant(value) === null
+    ) {
+      throw new TimeAwareRegistryError(
+        'TIME_AWARE_TEMPORAL_INVALID',
+        `${key} must be an ISO-like datetime of at most 100 characters.`,
+      );
+    }
+    temporal[key] = value;
+  }
+  if (temporal['valid_from'] !== undefined && temporal['valid_to'] !== undefined) {
+    const from = parseInstant(temporal['valid_from'])!;
+    const to = parseInstant(temporal['valid_to'])!;
+    if (from >= to) {
+      throw new TimeAwareRegistryError(
+        'TIME_AWARE_TEMPORAL_INVALID',
+        'valid_from must be before valid_to.',
+      );
+    }
+  }
+  return temporal;
+}
+
+function matchesTemporalProperties(
+  properties: Record<string, unknown>,
+  temporal?: TimeAwareTemporalQuery,
+) {
   if (!temporal) return true;
 
   const valid_at = parseInstant(temporal.valid_at);
   if (valid_at !== null) {
-    const valid_from = parseInstantProperty(node.properties['valid_from']);
-    const valid_to = parseInstantProperty(node.properties['valid_to']);
+    const valid_from = parseInstantProperty(properties['valid_from']);
+    const valid_to = parseInstantProperty(properties['valid_to']);
     if (valid_from !== null && valid_at < valid_from) return false;
     if (valid_to !== null && valid_at >= valid_to) return false;
   }
 
   const transaction_as_of = parseInstant(temporal.transaction_as_of);
   if (transaction_as_of !== null) {
-    const transaction_time = parseInstantProperty(node.properties['transaction_time']);
+    const transaction_time = parseInstantProperty(properties['transaction_time']);
     if (transaction_time !== null && transaction_time > transaction_as_of) return false;
   }
 
   return true;
+}
+
+function matchesTemporalQuery(node: GraphNode, temporal?: TimeAwareTemporalQuery) {
+  return matchesTemporalProperties(node.properties, temporal);
 }
 
 function sameValues(a: string[], b: string[]) {

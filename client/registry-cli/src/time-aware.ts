@@ -40,13 +40,16 @@ export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
     'registry-operator time-aware commits get --commit-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'refs-list':
     'registry-operator time-aware refs list [--commit-urn <urn>] [--valid-at <iso>] [--transaction-as-of <iso>]',
-  'refs-get': 'registry-operator time-aware refs get --ref-name <name>',
+  'refs-get':
+    'registry-operator time-aware refs get --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'tags-list':
     'registry-operator time-aware tags list [--commit-urn <urn>] [--valid-at <iso>] [--transaction-as-of <iso>]',
-  'tags-get': 'registry-operator time-aware tags get --tag-name <name>',
+  'tags-get':
+    'registry-operator time-aware tags get --tag-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'workspaces-list':
     'registry-operator time-aware workspaces list [--base-commit-urn <urn>] [--valid-at <iso>] [--transaction-as-of <iso>]',
-  'workspaces-get': 'registry-operator time-aware workspaces get --workspace-id <id>',
+  'workspaces-get':
+    'registry-operator time-aware workspaces get --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'manifests-list': 'registry-operator time-aware manifests list',
   'retention-roots-list': 'registry-operator time-aware retention-roots list',
   'retention-roots-analysis':
@@ -164,23 +167,29 @@ export async function runTimeAwareCommand(
     case 'refs-list':
       result = await api.listRefs(readCommitFilter(args, usage, 'commit-urn'));
       break;
-    case 'refs-get':
-      result = await api.getRef(requireStringArg(args, 'ref-name', usage));
+    case 'refs-get': {
+      const refName = requireStringArg(args, 'ref-name', usage);
+      result = await api.getRef(refName, readTemporalOptions(args, usage));
       break;
+    }
     case 'tags-list':
       result = await api.listTags(readCommitFilter(args, usage, 'commit-urn'));
       break;
-    case 'tags-get':
-      result = await api.getTag(requireStringArg(args, 'tag-name', usage));
+    case 'tags-get': {
+      const tagName = requireStringArg(args, 'tag-name', usage);
+      result = await api.getTag(tagName, readTemporalOptions(args, usage));
       break;
+    }
     case 'workspaces-list':
       result = await api.listWorkspaces(
         readCommitFilter(args, usage, 'base-commit-urn'),
       );
       break;
-    case 'workspaces-get':
-      result = await api.getWorkspace(requireStringArg(args, 'workspace-id', usage));
+    case 'workspaces-get': {
+      const workspaceId = requireStringArg(args, 'workspace-id', usage);
+      result = await api.getWorkspace(workspaceId, readTemporalOptions(args, usage));
       break;
+    }
     case 'manifests-list':
       result = await api.listArtifactManifests();
       break;

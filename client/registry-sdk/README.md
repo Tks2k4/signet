@@ -84,11 +84,11 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 - `listCommits({ valid_at?, transaction_as_of? })`
 - `getCommit(commitId, { valid_at?, transaction_as_of? })`
 - `listRefs({ commit_urn?, valid_at?, transaction_as_of? })`
-- `getRef(refName)`
+- `getRef(refName, { valid_at?, transaction_as_of? })`
 - `listTags({ commit_urn?, valid_at?, transaction_as_of? })`
-- `getTag(tagName)`
+- `getTag(tagName, { valid_at?, transaction_as_of? })`
 - `listWorkspaces({ base_commit_urn?, valid_at?, transaction_as_of? })`
-- `getWorkspace(workspaceId)`
+- `getWorkspace(workspaceId, { valid_at?, transaction_as_of? })`
 - `listArtifactManifests()`
 - `listRetentionRoots()`
 - `analyzeRetentionRoot(rootId, { valid_at?, transaction_as_of? })`
@@ -96,8 +96,10 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 - `listGcJobs()`
 
 These wrap the anonymous read-only `/v1/time-aware/*` management reads
-(temporal filters, navigation details, retention-root analysis, GC plan
-preview, and GC job summaries). They never create commits, workspaces, or GC
+(temporal filters over commit and pointer metadata, navigation details,
+retention-root analysis, GC plan preview, and GC job summaries). List filters
+require both pointer metadata and target/base commit visibility; detail reads
+return 404 outside visibility. They never create commits, workspaces, or GC
 jobs and never execute GC.
 
 ### Discovery

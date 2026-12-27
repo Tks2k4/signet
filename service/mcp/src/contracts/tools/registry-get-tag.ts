@@ -1,9 +1,14 @@
 import { z } from 'zod';
 
-import { TimeAwareIdSchema, TimeAwareTagDetailsSchema } from './time-aware-schemas.js';
+import {
+  TimeAwareIdSchema,
+  TimeAwareTagDetailsSchema,
+  TimeAwareTemporalQueryShape,
+} from './time-aware-schemas.js';
 
 export const RegistryGetTagInputSchema = z.object({
   tag_name: TimeAwareIdSchema,
+  ...TimeAwareTemporalQueryShape,
 });
 
 export const RegistryGetTagOutputSchema = TimeAwareTagDetailsSchema;

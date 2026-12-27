@@ -1,9 +1,14 @@
 import { z } from 'zod';
 
-import { TimeAwareIdSchema, TimeAwareRefDetailsSchema } from './time-aware-schemas.js';
+import {
+  TimeAwareIdSchema,
+  TimeAwareRefDetailsSchema,
+  TimeAwareTemporalQueryShape,
+} from './time-aware-schemas.js';
 
 export const RegistryGetRefInputSchema = z.object({
   ref_name: TimeAwareIdSchema,
+  ...TimeAwareTemporalQueryShape,
 });
 
 export const RegistryGetRefOutputSchema = TimeAwareRefDetailsSchema;

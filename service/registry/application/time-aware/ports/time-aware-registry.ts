@@ -13,6 +13,12 @@ export type TimeAwareTemporalQuery = {
   transaction_as_of?: string | undefined;
 };
 
+export type TimeAwareTemporalMetadataInput = {
+  transaction_time?: string;
+  valid_from?: string;
+  valid_to?: string;
+};
+
 export type TimeAwareCommitDetails = {
   commit: TimeAwareSummary;
   parent_commits: TimeAwareSummary[];
@@ -101,20 +107,20 @@ export type TimeAwareCommitInput = {
   valid_to?: string;
 };
 
-export type TimeAwareRefInput = {
+export type TimeAwareRefInput = TimeAwareTemporalMetadataInput & {
   ref_name: string;
   commit_urn: string;
   author: string;
 };
 
-export type TimeAwareTagInput = {
+export type TimeAwareTagInput = TimeAwareTemporalMetadataInput & {
   tag_name: string;
   commit_urn: string;
   author: string;
   immutable_reason?: string;
 };
 
-export type TimeAwareWorkspaceInput = {
+export type TimeAwareWorkspaceInput = TimeAwareTemporalMetadataInput & {
   workspace_id: string;
   base_commit_urn: string;
   owner: string;
@@ -143,7 +149,7 @@ export type TimeAwareGcJobInput = {
   grace_period_days?: number;
 };
 
-export type DraftWorkspaceFromRefInput = {
+export type DraftWorkspaceFromRefInput = TimeAwareTemporalMetadataInput & {
   workspace_id: string;
   ref_name: string;
   owner: string;
@@ -159,17 +165,17 @@ export interface TimeAwareRegistry {
 
   createRef(input: TimeAwareRefInput): Promise<CreateResult<TimeAwareSummary>>;
   getRef(input: { ref_urn: string }): Promise<TimeAwareSummary | null>;
-  getRefDetails(input: { ref_urn: string }): Promise<TimeAwareRefDetails | null>;
+  getRefDetails(input: { ref_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareRefDetails | null>;
   listRefs(input?: { commit_urn?: string | undefined } & TimeAwareTemporalQuery): Promise<{ refs: TimeAwareSummary[] }>;
 
   createTag(input: TimeAwareTagInput): Promise<CreateResult<TimeAwareSummary>>;
   getTag(input: { tag_urn: string }): Promise<TimeAwareSummary | null>;
-  getTagDetails(input: { tag_urn: string }): Promise<TimeAwareTagDetails | null>;
+  getTagDetails(input: { tag_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareTagDetails | null>;
   listTags(input?: { commit_urn?: string | undefined } & TimeAwareTemporalQuery): Promise<{ tags: TimeAwareSummary[] }>;
 
   createWorkspace(input: TimeAwareWorkspaceInput): Promise<CreateResult<TimeAwareSummary>>;
   getWorkspace(input: { workspace_urn: string }): Promise<TimeAwareSummary | null>;
-  getWorkspaceDetails(input: { workspace_urn: string }): Promise<TimeAwareWorkspaceDetails | null>;
+  getWorkspaceDetails(input: { workspace_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareWorkspaceDetails | null>;
   listWorkspaces(
     input?: { base_commit_urn?: string | undefined } & TimeAwareTemporalQuery,
   ): Promise<{ workspaces: TimeAwareSummary[] }>;

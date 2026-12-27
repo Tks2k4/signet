@@ -1583,19 +1583,28 @@ export interface RegistryApiClient {
     validAt?: string;
     transactionAsOf?: string;
   }): Promise<{ refs: TimeAwareSummary[] }>;
-  getRef(refName: string): Promise<TimeAwareRefDetails>;
+  getRef(
+    refName: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareRefDetails>;
   listTags(opts?: {
     commitUrn?: string;
     validAt?: string;
     transactionAsOf?: string;
   }): Promise<{ tags: TimeAwareSummary[] }>;
-  getTag(tagName: string): Promise<TimeAwareTagDetails>;
+  getTag(
+    tagName: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareTagDetails>;
   listWorkspaces(opts?: {
     baseCommitUrn?: string;
     validAt?: string;
     transactionAsOf?: string;
   }): Promise<{ workspaces: TimeAwareSummary[] }>;
-  getWorkspace(workspaceId: string): Promise<TimeAwareWorkspaceDetails>;
+  getWorkspace(
+    workspaceId: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareWorkspaceDetails>;
   listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }>;
   listRetentionRoots(): Promise<{ retention_roots: TimeAwareSummary[] }>;
   analyzeRetentionRoot(
@@ -2083,8 +2092,13 @@ export class HttpRegistryApiClient implements RegistryApiClient {
     return await this.fetchJson(`/v1/time-aware/refs${timeAwareQuery(opts ?? {})}`);
   }
 
-  async getRef(refName: string): Promise<TimeAwareRefDetails> {
-    return await this.fetchJson(`/v1/time-aware/refs/${encodeURIComponent(refName)}`);
+  async getRef(
+    refName: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareRefDetails> {
+    return await this.fetchJson(
+      `/v1/time-aware/refs/${encodeURIComponent(refName)}${timeAwareQuery(opts ?? {})}`,
+    );
   }
 
   async listTags(opts?: {
@@ -2095,8 +2109,13 @@ export class HttpRegistryApiClient implements RegistryApiClient {
     return await this.fetchJson(`/v1/time-aware/tags${timeAwareQuery(opts ?? {})}`);
   }
 
-  async getTag(tagName: string): Promise<TimeAwareTagDetails> {
-    return await this.fetchJson(`/v1/time-aware/tags/${encodeURIComponent(tagName)}`);
+  async getTag(
+    tagName: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareTagDetails> {
+    return await this.fetchJson(
+      `/v1/time-aware/tags/${encodeURIComponent(tagName)}${timeAwareQuery(opts ?? {})}`,
+    );
   }
 
   async listWorkspaces(opts?: {
@@ -2107,8 +2126,13 @@ export class HttpRegistryApiClient implements RegistryApiClient {
     return await this.fetchJson(`/v1/time-aware/workspaces${timeAwareQuery(opts ?? {})}`);
   }
 
-  async getWorkspace(workspaceId: string): Promise<TimeAwareWorkspaceDetails> {
-    return await this.fetchJson(`/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}`);
+  async getWorkspace(
+    workspaceId: string,
+    opts?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareWorkspaceDetails> {
+    return await this.fetchJson(
+      `/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}${timeAwareQuery(opts ?? {})}`,
+    );
   }
 
   async listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }> {

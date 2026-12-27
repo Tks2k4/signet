@@ -112,11 +112,11 @@ function makeTimeAwareApp(
     listCommits?: (opts?: TemporalOpts) => Promise<{ commits: TimeAwareSummary[] }>;
     getCommit?: (commitId: string, opts?: TemporalOpts) => Promise<TimeAwareCommitDetails>;
     listRefs?: (opts?: RefFilterOpts) => Promise<{ refs: TimeAwareSummary[] }>;
-    getRef?: (refName: string) => Promise<TimeAwareRefDetails>;
+    getRef?: (refName: string, opts?: TemporalOpts) => Promise<TimeAwareRefDetails>;
     listTags?: (opts?: RefFilterOpts) => Promise<{ tags: TimeAwareSummary[] }>;
-    getTag?: (tagName: string) => Promise<TimeAwareTagDetails>;
+    getTag?: (tagName: string, opts?: TemporalOpts) => Promise<TimeAwareTagDetails>;
     listWorkspaces?: (opts?: WorkspaceFilterOpts) => Promise<{ workspaces: TimeAwareSummary[] }>;
-    getWorkspace?: (workspaceId: string) => Promise<TimeAwareWorkspaceDetails>;
+    getWorkspace?: (workspaceId: string, opts?: TemporalOpts) => Promise<TimeAwareWorkspaceDetails>;
   } = {},
 ) {
   const calls = {
@@ -125,9 +125,9 @@ function makeTimeAwareApp(
     tags: [] as Array<RefFilterOpts | undefined>,
     workspaces: [] as Array<WorkspaceFilterOpts | undefined>,
     getCommits: [] as Array<{ commitId: string; opts: TemporalOpts | undefined }>,
-    getRefs: [] as string[],
-    getTags: [] as string[],
-    getWorkspaces: [] as string[],
+    getRefs: [] as Array<{ refName: string; opts: TemporalOpts | undefined }>,
+    getTags: [] as Array<{ tagName: string; opts: TemporalOpts | undefined }>,
+    getWorkspaces: [] as Array<{ workspaceId: string; opts: TemporalOpts | undefined }>,
   };
   const registryApi = {
     listCommits: async (opts?: TemporalOpts) => {
@@ -145,9 +145,9 @@ function makeTimeAwareApp(
       if (options.listRefs) return await options.listRefs(opts);
       return { refs: [refMain] };
     },
-    getRef: async (refName: string) => {
-      calls.getRefs.push(refName);
-      if (options.getRef) return await options.getRef(refName);
+    getRef: async (refName: string, opts?: TemporalOpts) => {
+      calls.getRefs.push({ refName, opts });
+      if (options.getRef) return await options.getRef(refName, opts);
       return refDetailsFixture;
     },
     listTags: async (opts?: RefFilterOpts) => {
@@ -155,9 +155,9 @@ function makeTimeAwareApp(
       if (options.listTags) return await options.listTags(opts);
       return { tags: [tagV1] };
     },
-    getTag: async (tagName: string) => {
-      calls.getTags.push(tagName);
-      if (options.getTag) return await options.getTag(tagName);
+    getTag: async (tagName: string, opts?: TemporalOpts) => {
+      calls.getTags.push({ tagName, opts });
+      if (options.getTag) return await options.getTag(tagName, opts);
       return tagDetailsFixture;
     },
     listWorkspaces: async (opts?: WorkspaceFilterOpts) => {
@@ -165,9 +165,9 @@ function makeTimeAwareApp(
       if (options.listWorkspaces) return await options.listWorkspaces(opts);
       return { workspaces: [workspaceWs1] };
     },
-    getWorkspace: async (workspaceId: string) => {
-      calls.getWorkspaces.push(workspaceId);
-      if (options.getWorkspace) return await options.getWorkspace(workspaceId);
+    getWorkspace: async (workspaceId: string, opts?: TemporalOpts) => {
+      calls.getWorkspaces.push({ workspaceId, opts });
+      if (options.getWorkspace) return await options.getWorkspace(workspaceId, opts);
       return workspaceDetailsFixture;
     },
   } as unknown as RegistryApiClient;
@@ -227,32 +227,38 @@ describe('HttpRegistryApiClient time-aware reads', () => {
     await expect(
       client.listRefs({ commitUrn: 'urn:sg:commit:c-main', validAt: '2026-03-03T00:00:00Z' }),
     ).resolves.toEqual({ refs: [refMain] });
-    await expect(client.getRef('refs/main')).resolves.toEqual(refDetailsFixture);
+    await expect(
+      client.getRef('refs/main', { validAt: '2026-03-03T00:00:00Z' }),
+    ).resolves.toEqual(refDetailsFixture);
     await expect(
       client.listTags({
         commitUrn: 'urn:sg:commit:c-main',
         transactionAsOf: '2026-03-10T00:00:00Z',
       }),
     ).resolves.toEqual({ tags: [tagV1] });
-    await expect(client.getTag('release/v1')).resolves.toEqual(tagDetailsFixture);
+    await expect(
+      client.getTag('release/v1', { transactionAsOf: '2026-03-10T00:00:00Z' }),
+    ).resolves.toEqual(tagDetailsFixture);
     await expect(
       client.listWorkspaces({
         baseCommitUrn: 'urn:sg:commit:c-main',
         validAt: '2026-03-03T00:00:00Z',
       }),
     ).resolves.toEqual({ workspaces: [workspaceWs1] });
-    await expect(client.getWorkspace('ws/1')).resolves.toEqual(workspaceDetailsFixture);
+    await expect(
+      client.getWorkspace('ws/1', { validAt: '2026-03-03T00:00:00Z' }),
+    ).resolves.toEqual(workspaceDetailsFixture);
 
     expect(seen.map((entry) => entry.url)).toEqual([
       `${apiOrigin}/v1/time-aware/commits`,
       `${apiOrigin}/v1/time-aware/commits?valid_at=2026-03-03T00%3A00%3A00Z&transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/commits/c%2F1?valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/refs?commit_urn=urn%3Asg%3Acommit%3Ac-main&valid_at=2026-03-03T00%3A00%3A00Z`,
-      `${apiOrigin}/v1/time-aware/refs/refs%2Fmain`,
+      `${apiOrigin}/v1/time-aware/refs/refs%2Fmain?valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/tags?commit_urn=urn%3Asg%3Acommit%3Ac-main&transaction_as_of=2026-03-10T00%3A00%3A00Z`,
-      `${apiOrigin}/v1/time-aware/tags/release%2Fv1`,
+      `${apiOrigin}/v1/time-aware/tags/release%2Fv1?transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/workspaces?base_commit_urn=urn%3Asg%3Acommit%3Ac-main&valid_at=2026-03-03T00%3A00%3A00Z`,
-      `${apiOrigin}/v1/time-aware/workspaces/ws%2F1`,
+      `${apiOrigin}/v1/time-aware/workspaces/ws%2F1?valid_at=2026-03-03T00%3A00%3A00Z`,
     ]);
     for (const entry of seen) {
       expect(entry.method).toBe('GET');
@@ -394,9 +400,24 @@ describe('GET /time-aware', () => {
         opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
       },
     ]);
-    expect(calls.getRefs).toEqual(['main']);
-    expect(calls.getTags).toEqual(['v1']);
-    expect(calls.getWorkspaces).toEqual(['ws-1']);
+    expect(calls.getRefs).toEqual([
+      {
+        refName: 'main',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
+    expect(calls.getTags).toEqual([
+      {
+        tagName: 'v1',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
+    expect(calls.getWorkspaces).toEqual([
+      {
+        workspaceId: 'ws-1',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
 
     expect(html).toContain('Selected commit <code>c-main</code>');
     expect(html).toContain('id="time-aware-commit-parents"');
@@ -454,9 +475,24 @@ describe('GET /time-aware', () => {
         transactionAsOf: '2026-03-10T00:00:00Z',
       },
     ]);
-    expect(calls.getRefs).toEqual(['main']);
-    expect(calls.getTags).toEqual(['v1']);
-    expect(calls.getWorkspaces).toEqual(['ws-1']);
+    expect(calls.getRefs).toEqual([
+      {
+        refName: 'main',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
+    expect(calls.getTags).toEqual([
+      {
+        tagName: 'v1',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
+    expect(calls.getWorkspaces).toEqual([
+      {
+        workspaceId: 'ws-1',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
 
     const longDate = `2026-03-03T00:00:00.${'0'.repeat(79)}Z`;
     expect(longDate).toHaveLength(100);
@@ -480,9 +516,18 @@ describe('GET /time-aware', () => {
       transactionAsOf: longDate,
     });
     expect(calls.getCommits.at(-1)?.commitId).toBe(longId);
-    expect(calls.getRefs.at(-1)).toBe(longId);
-    expect(calls.getTags.at(-1)).toBe(longId);
-    expect(calls.getWorkspaces.at(-1)).toBe(longId);
+    expect(calls.getRefs.at(-1)).toEqual({
+      refName: longId,
+      opts: { validAt: longDate, transactionAsOf: longDate },
+    });
+    expect(calls.getTags.at(-1)).toEqual({
+      tagName: longId,
+      opts: { validAt: longDate, transactionAsOf: longDate },
+    });
+    expect(calls.getWorkspaces.at(-1)).toEqual({
+      workspaceId: longId,
+      opts: { validAt: longDate, transactionAsOf: longDate },
+    });
 
     const callsBeforeBlank = {
       commits: calls.commits.length,
@@ -634,7 +679,7 @@ describe('GET /time-aware', () => {
     expect(missingRefHtml).toContain('id="time-aware-workspaces-table"');
     expect(missingRefHtml).not.toContain('Selected ref');
     expect(missingRefHtml).toContain('value="missing"');
-    expect(missingRef.calls.getRefs).toEqual(['missing']);
+    expect(missingRef.calls.getRefs).toEqual([{ refName: 'missing', opts: {} }]);
 
     const mixed = makeTimeAwareApp({
       getCommit: async () => {

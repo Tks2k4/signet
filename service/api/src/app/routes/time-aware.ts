@@ -76,7 +76,10 @@ const listRefsRoute = createRoute({
 const getRefRoute = createRoute({
   method: 'get',
   path: '/v1/time-aware/refs/{refName}',
-  request: { params: z.object({ refName: z.string() }) },
+  request: {
+    params: z.object({ refName: z.string() }),
+    query: TimeAwareTemporalQuerySchema,
+  },
   responses: {
     200: { content: { 'application/json': { schema: TimeAwareRefDetailsSchema } }, description: 'Get ref details' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid ref name' },
@@ -97,7 +100,10 @@ const listTagsRoute = createRoute({
 const getTagRoute = createRoute({
   method: 'get',
   path: '/v1/time-aware/tags/{tagName}',
-  request: { params: z.object({ tagName: z.string() }) },
+  request: {
+    params: z.object({ tagName: z.string() }),
+    query: TimeAwareTemporalQuerySchema,
+  },
   responses: {
     200: { content: { 'application/json': { schema: TimeAwareTagDetailsSchema } }, description: 'Get tag details' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid tag name' },
@@ -118,7 +124,10 @@ const listWorkspacesRoute = createRoute({
 const getWorkspaceRoute = createRoute({
   method: 'get',
   path: '/v1/time-aware/workspaces/{workspaceId}',
-  request: { params: z.object({ workspaceId: z.string() }) },
+  request: {
+    params: z.object({ workspaceId: z.string() }),
+    query: TimeAwareTemporalQuerySchema,
+  },
   responses: {
     200: { content: { 'application/json': { schema: TimeAwareWorkspaceDetailsSchema } }, description: 'Get workspace details' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid workspace id' },
@@ -282,11 +291,18 @@ export function registerTimeAwareRoutes(
   });
   app.openapi(getRefRoute, async (c) => {
     const refName = c.req.param('refName');
-    if (!refName) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid ref name.' } }, 400);
+    const parsed = TimeAwareTemporalQuerySchema.safeParse(c.req.query());
+    if (!refName || !parsed.success) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid ref query parameters.' } }, 400);
     }
 
-    const got = await deps.timeAware.getRefDetails({ ref_urn: refUrn(refName) });
+    const got = await deps.timeAware.getRefDetails({
+      ref_urn: refUrn(refName),
+      ...(parsed.data.valid_at ? { valid_at: parsed.data.valid_at } : {}),
+      ...(parsed.data.transaction_as_of
+        ? { transaction_as_of: parsed.data.transaction_as_of }
+        : {}),
+    });
     if (!got) {
       return c.json({ error: { code: 'REF_NOT_FOUND', message: 'Ref not found.' } }, 404);
     }
@@ -307,11 +323,18 @@ export function registerTimeAwareRoutes(
   });
   app.openapi(getTagRoute, async (c) => {
     const tagName = c.req.param('tagName');
-    if (!tagName) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid tag name.' } }, 400);
+    const parsed = TimeAwareTemporalQuerySchema.safeParse(c.req.query());
+    if (!tagName || !parsed.success) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid tag query parameters.' } }, 400);
     }
 
-    const got = await deps.timeAware.getTagDetails({ tag_urn: tagUrn(tagName) });
+    const got = await deps.timeAware.getTagDetails({
+      tag_urn: tagUrn(tagName),
+      ...(parsed.data.valid_at ? { valid_at: parsed.data.valid_at } : {}),
+      ...(parsed.data.transaction_as_of
+        ? { transaction_as_of: parsed.data.transaction_as_of }
+        : {}),
+    });
     if (!got) {
       return c.json({ error: { code: 'TAG_NOT_FOUND', message: 'Tag not found.' } }, 404);
     }
@@ -332,11 +355,18 @@ export function registerTimeAwareRoutes(
   });
   app.openapi(getWorkspaceRoute, async (c) => {
     const workspaceId = c.req.param('workspaceId');
-    if (!workspaceId) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid workspace id.' } }, 400);
+    const parsed = TimeAwareTemporalQuerySchema.safeParse(c.req.query());
+    if (!workspaceId || !parsed.success) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid workspace query parameters.' } }, 400);
     }
 
-    const got = await deps.timeAware.getWorkspaceDetails({ workspace_urn: workspaceUrn(workspaceId) });
+    const got = await deps.timeAware.getWorkspaceDetails({
+      workspace_urn: workspaceUrn(workspaceId),
+      ...(parsed.data.valid_at ? { valid_at: parsed.data.valid_at } : {}),
+      ...(parsed.data.transaction_as_of
+        ? { transaction_as_of: parsed.data.transaction_as_of }
+        : {}),
+    });
     if (!got) {
       return c.json({ error: { code: 'WORKSPACE_NOT_FOUND', message: 'Workspace not found.' } }, 404);
     }
@@ -602,6 +632,8 @@ function toTimeAwareApiError(err: unknown): ApiError {
         return new ApiError(err.code, 404, err.message);
       case 'REF_TARGET_NOT_FOUND':
         return new ApiError(err.code, 409, err.message);
+      case 'TIME_AWARE_TEMPORAL_INVALID':
+        return new ApiError(err.code, 400, err.message);
       default:
         if (err.code.endsWith('_NOT_FOUND')) {
           return new ApiError(err.code, 404, err.message);

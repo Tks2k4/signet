@@ -492,7 +492,7 @@ export class ToolRegistry {
         name: ToolName.RegistryListRefs,
         version: '1.0.0',
         description:
-          'Read-only time-aware ref summaries, optionally filtered by commit_urn and ISO-like valid_at/transaction_as_of. No writes.',
+          'Read-only time-aware ref summaries, optionally filtered by commit_urn and ISO-like valid_at/transaction_as_of (pointer metadata and target commit visibility). No writes.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListRefsInputSchema,
         outputSchema: RegistryListRefsOutputSchema,
@@ -501,7 +501,7 @@ export class ToolRegistry {
         name: ToolName.RegistryGetRef,
         version: '1.0.0',
         description:
-          'Read-only time-aware ref detail for ref_name with resolved target commit and target commit parents. Missing refs return REF_NOT_FOUND; no writes.',
+          'Read-only time-aware ref detail for ref_name with resolved target commit and target commit parents (optional ISO-like valid_at/transaction_as_of filters pointer and target visibility). Missing refs return REF_NOT_FOUND; no writes.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetRefInputSchema,
         outputSchema: RegistryGetRefOutputSchema,
@@ -510,7 +510,7 @@ export class ToolRegistry {
         name: ToolName.RegistryListTags,
         version: '1.0.0',
         description:
-          'Read-only time-aware tag summaries, optionally filtered by commit_urn and ISO-like valid_at/transaction_as_of. No writes.',
+          'Read-only time-aware tag summaries, optionally filtered by commit_urn and ISO-like valid_at/transaction_as_of (pointer metadata and target commit visibility). No writes.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListTagsInputSchema,
         outputSchema: RegistryListTagsOutputSchema,
@@ -519,7 +519,7 @@ export class ToolRegistry {
         name: ToolName.RegistryGetTag,
         version: '1.0.0',
         description:
-          'Read-only time-aware tag detail for tag_name with resolved target commit and target commit parents. Missing tags return TAG_NOT_FOUND; no writes.',
+          'Read-only time-aware tag detail for tag_name with resolved target commit and target commit parents (optional ISO-like valid_at/transaction_as_of filters pointer and target visibility). Missing tags return TAG_NOT_FOUND; no writes.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetTagInputSchema,
         outputSchema: RegistryGetTagOutputSchema,
@@ -528,7 +528,7 @@ export class ToolRegistry {
         name: ToolName.RegistryListWorkspaces,
         version: '1.0.0',
         description:
-          'Read-only time-aware workspace summaries, optionally filtered by base_commit_urn and ISO-like valid_at/transaction_as_of. No writes.',
+          'Read-only time-aware workspace summaries, optionally filtered by base_commit_urn and ISO-like valid_at/transaction_as_of (pointer metadata and base commit visibility). No writes.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListWorkspacesInputSchema,
         outputSchema: RegistryListWorkspacesOutputSchema,
@@ -537,7 +537,7 @@ export class ToolRegistry {
         name: ToolName.RegistryGetWorkspace,
         version: '1.0.0',
         description:
-          'Read-only time-aware workspace detail for workspace_id with resolved base commit and base commit parents. Missing workspaces return WORKSPACE_NOT_FOUND; no writes.',
+          'Read-only time-aware workspace detail for workspace_id with resolved base commit and base commit parents (optional ISO-like valid_at/transaction_as_of filters pointer and base commit visibility). Missing workspaces return WORKSPACE_NOT_FOUND; no writes.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetWorkspaceInputSchema,
         outputSchema: RegistryGetWorkspaceOutputSchema,

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const IsoDateTimeSchema = z.string().min(1).refine((value) => !Number.isNaN(Date.parse(value)), {
+export const IsoDateTimeSchema = z.string().min(1).max(100).refine((value) => !Number.isNaN(Date.parse(value)), {
   message: 'Expected ISO-like datetime string.',
 });
 

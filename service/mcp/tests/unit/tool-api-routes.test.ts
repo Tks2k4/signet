@@ -1511,16 +1511,24 @@ describe('Tool API routes', () => {
       ref_name: 'main',
       commit_urn: child.value.urn,
       author: 'alice',
+      transaction_time: '2026-03-05T00:00:00Z',
+      valid_from: '2026-03-05T00:00:00Z',
     });
     await deps.timeAwareCore.createTag({
       tag_name: 'release-1',
       commit_urn: child.value.urn,
       author: 'alice',
+      transaction_time: '2026-03-06T00:00:00Z',
+      valid_from: '2026-03-06T00:00:00Z',
+      valid_to: '2026-03-08T00:00:00Z',
     });
     await deps.timeAwareCore.createWorkspace({
       workspace_id: 'team-alpha',
       base_commit_urn: child.value.urn,
       owner: 'alpha',
+      transaction_time: '2026-03-06T00:00:00Z',
+      valid_from: '2026-03-06T00:00:00Z',
+      valid_to: '2026-03-08T00:00:00Z',
     });
     const root = await deps.timeAwareCore.createRetentionRoot({
       root_id: 'root-1',
@@ -1576,10 +1584,80 @@ describe('Tool API routes', () => {
       result: { ref: { urn: 'urn:sg:ref:main' }, target_commit: { urn: child.value.urn } },
     });
     await expect(
+      (
+        await execute('registry.get_ref', {
+          ref_name: 'main',
+          valid_at: '2026-03-06T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: {
+        ref: {
+          urn: 'urn:sg:ref:main',
+          properties: { valid_from: '2026-03-05T00:00:00Z' },
+        },
+        target_commit: { urn: child.value.urn },
+      },
+    });
+    await expect(
+      (
+        await execute('registry.get_ref', {
+          ref_name: 'main',
+          valid_at: '2026-03-03T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: { code: 'REF_NOT_FOUND', message: 'Ref not found.' },
+      result: null,
+    });
+    await expect(
+      (
+        await execute('registry.list_refs', {
+          valid_at: '2026-03-06T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: { refs: [{ urn: 'urn:sg:ref:main' }] },
+    });
+    await expect(
+      (
+        await execute('registry.list_refs', {
+          valid_at: '2026-03-03T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({ error: null, result: { refs: [] } });
+    await expect(
       (await execute('registry.get_tag', { tag_name: 'release-1' })).json(),
     ).resolves.toMatchObject({
       error: null,
       result: { tag: { urn: 'urn:sg:tag:release-1' }, target_commit: { urn: child.value.urn } },
+    });
+    await expect(
+      (
+        await execute('registry.get_tag', {
+          tag_name: 'release-1',
+          valid_at: '2026-03-07T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: { tag: { urn: 'urn:sg:tag:release-1' }, target_commit: { urn: child.value.urn } },
+    });
+    await expect(
+      (
+        await execute('registry.get_tag', {
+          tag_name: 'release-1',
+          valid_at: '2026-03-05T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: { code: 'TAG_NOT_FOUND', message: 'Tag not found.' },
+      result: null,
     });
     await expect(
       (await execute('registry.get_workspace', { workspace_id: 'team-alpha' })).json(),
@@ -1589,6 +1667,32 @@ describe('Tool API routes', () => {
         workspace: { urn: 'urn:sg:workspace:team-alpha' },
         base_commit: { urn: child.value.urn },
       },
+    });
+    await expect(
+      (
+        await execute('registry.get_workspace', {
+          workspace_id: 'team-alpha',
+          valid_at: '2026-03-07T00:00:00Z',
+          transaction_as_of: '2026-03-10T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: {
+        workspace: { urn: 'urn:sg:workspace:team-alpha' },
+        base_commit: { urn: child.value.urn },
+      },
+    });
+    await expect(
+      (
+        await execute('registry.get_workspace', {
+          workspace_id: 'team-alpha',
+          transaction_as_of: '2026-03-01T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_NOT_FOUND', message: 'Workspace not found.' },
+      result: null,
     });
     await expect(
       (await execute('registry.list_artifact_manifests', {})).json(),
@@ -1682,10 +1786,13 @@ describe('Tool API routes', () => {
       ['registry.get_commit', { commit_id: '' }],
       ['registry.list_refs', { commit_urn: '' }],
       ['registry.get_ref', {}],
+      ['registry.get_ref', { ref_name: 'main', valid_at: 'not-a-date' }],
       ['registry.list_tags', { transaction_as_of: 'not-a-date' }],
       ['registry.get_tag', { tag_name: '' }],
+      ['registry.get_tag', { tag_name: 'release-1', valid_at: 'not-a-date' }],
       ['registry.list_workspaces', { base_commit_urn: '' }],
       ['registry.get_workspace', {}],
+      ['registry.get_workspace', { workspace_id: 'team-alpha', transaction_as_of: 'not-a-date' }],
       ['registry.list_artifact_manifests', null],
       ['registry.list_retention_roots', []],
       ['registry.analyze_retention_root', {}],

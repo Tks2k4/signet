@@ -596,6 +596,7 @@ export class RegistryServiceConnector implements RegistryConnector {
   ): Promise<RegistryGetRefOutput> {
     const got = await this.requireTimeAware().getRefDetails({
       ref_urn: refUrn(input.ref_name),
+      ...temporalQuery(input),
     });
     if (!got) throw refNotFoundError();
     return got;
@@ -620,6 +621,7 @@ export class RegistryServiceConnector implements RegistryConnector {
   ): Promise<RegistryGetTagOutput> {
     const got = await this.requireTimeAware().getTagDetails({
       tag_urn: tagUrn(input.tag_name),
+      ...temporalQuery(input),
     });
     if (!got) throw tagNotFoundError();
     return got;
@@ -644,6 +646,7 @@ export class RegistryServiceConnector implements RegistryConnector {
   ): Promise<RegistryGetWorkspaceOutput> {
     const got = await this.requireTimeAware().getWorkspaceDetails({
       workspace_urn: workspaceUrn(input.workspace_id),
+      ...temporalQuery(input),
     });
     if (!got) throw workspaceNotFoundError();
     return got;

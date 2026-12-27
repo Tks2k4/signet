@@ -12,7 +12,9 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.listCommits(input);
   }
 
-  async getRefDetails(input: { ref_urn: string }) {
+  async getRefDetails(
+    input: { ref_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined },
+  ) {
     return await this.registry.getRefDetails(input);
   }
 
@@ -20,7 +22,9 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.listRefs(input);
   }
 
-  async getTagDetails(input: { tag_urn: string }) {
+  async getTagDetails(
+    input: { tag_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined },
+  ) {
     return await this.registry.getTagDetails(input);
   }
 
@@ -28,7 +32,9 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.listTags(input);
   }
 
-  async getWorkspaceDetails(input: { workspace_urn: string }) {
+  async getWorkspaceDetails(
+    input: { workspace_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined },
+  ) {
     return await this.registry.getWorkspaceDetails(input);
   }
 
@@ -82,6 +88,9 @@ export class TimeAwareRegistryUseCase {
       owner: input.owner,
       ...(input.expires_at ? { expires_at: input.expires_at } : {}),
       ...(input.promotion_path ? { promotion_path: input.promotion_path } : {}),
+      ...(input.transaction_time !== undefined ? { transaction_time: input.transaction_time } : {}),
+      ...(input.valid_from !== undefined ? { valid_from: input.valid_from } : {}),
+      ...(input.valid_to !== undefined ? { valid_to: input.valid_to } : {}),
     });
   }
 }

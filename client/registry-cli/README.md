@@ -475,7 +475,9 @@ registry-operator agent-versions active --agent-key agent:demo
 `retention-roots`, and `gc-jobs` wrap the anonymous read-only
 `GET /v1/time-aware/*` management GETs (Cloudflare Access headers applied when
 configured, JSON stdout, no writes). Optional temporal filters `--valid-at`
-and `--transaction-as-of` are validated locally as ISO-like datetimes;
+and `--transaction-as-of` are validated locally as ISO-like datetimes and apply
+to both list and detail reads (pointer lists/details honor first-class pointer
+metadata + target/base commit visibility);
 `refs list`/`tags list` accept `--commit-urn`, and `workspaces list` accepts
 `--base-commit-urn`. Detail/analysis commands require their exact identifier
 (`--commit-id`, `--ref-name`, `--tag-name`, `--workspace-id`, `--root-id`);
@@ -492,11 +494,11 @@ registry-operator time-aware commits get --commit-id c1 --transaction-as-of 2026
 
 registry-operator time-aware refs list --commit-urn urn:sg:commit:c1
 
-registry-operator time-aware refs get --ref-name main
+registry-operator time-aware refs get --ref-name main --valid-at 2026-03-03T00:00:00Z
 
-registry-operator time-aware tags get --tag-name release-1
+registry-operator time-aware tags get --tag-name release-1 --transaction-as-of 2026-03-10T00:00:00Z
 
-registry-operator time-aware workspaces get --workspace-id team-alpha
+registry-operator time-aware workspaces get --workspace-id team-alpha --valid-at 2026-03-03T00:00:00Z
 
 registry-operator time-aware manifests list
 

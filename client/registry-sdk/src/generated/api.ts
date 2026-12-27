@@ -17769,7 +17769,10 @@ export interface paths {
         };
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    valid_at?: string;
+                    transaction_as_of?: string;
+                };
                 header?: never;
                 path: {
                     refName: string;
@@ -17906,7 +17909,10 @@ export interface paths {
         };
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    valid_at?: string;
+                    transaction_as_of?: string;
+                };
                 header?: never;
                 path: {
                     tagName: string;
@@ -18050,7 +18056,10 @@ export interface paths {
         };
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    valid_at?: string;
+                    transaction_as_of?: string;
+                };
                 header?: never;
                 path: {
                     workspaceId: string;
@@ -18741,6 +18750,9 @@ export interface paths {
                         owner: string;
                         expires_at?: string;
                         promotion_path?: string;
+                        transaction_time?: string;
+                        valid_from?: string;
+                        valid_to?: string;
                     };
                 };
             };

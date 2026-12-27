@@ -240,14 +240,14 @@ Current responsibilities:
   - provenance traversal and audit replay (`GET .../versions/:v/provenance`)
 - expose the first time-aware management-plane operations:
   - list commits/refs/tags/workspaces/manifests/retention roots/gc jobs
-  - read commit/ref/tag/workspace navigation details
+  - read commit/ref/tag/workspace navigation details with optional temporal visibility filters
   - resolve commit-attached manifests and blobs
-  - filter refs/tags/workspaces by target/base commit
-  - apply `valid_at` and `transaction_as_of` query operators over commit-backed time-aware reads
+  - filter refs/tags/workspaces by target/base commit and first-class pointer temporal metadata (`transaction_time`/`valid_from`/`valid_to`)
+  - apply `valid_at` and `transaction_as_of` query operators over pointer metadata and commit-backed time-aware reads
   - analyze retention-root reachability across commit ancestry and artifact manifests
   - preview read-only GC planning sets and blockers from a retention root
   - create and execute durable, non-destructive GC jobs (`POST /v1/time-aware/gc-jobs`, `POST /v1/time-aware/gc-jobs/:jobId/execute`)
-  - create draft workspace from ref
+  - create draft workspace from ref (optional pointer temporal metadata fields)
 - expose the current trust/transparency management-plane operations:
   - trusted public-key create/read/revoke flows with rotation policy
     (algorithm/window validation, supersession chains, rotation evidence),

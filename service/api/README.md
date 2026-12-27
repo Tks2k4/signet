@@ -374,11 +374,11 @@ Current scope:
 - list commits
 - get commit details with parents, children, refs, tags, workspaces, manifests, and blobs
 - list refs
-- get ref details and filter refs by target commit
+- get ref details and filter refs by target commit and optional pointer temporal metadata
 - list tags
-- get tag details and filter tags by target commit
+- get tag details and filter tags by target commit and optional pointer temporal metadata
 - list workspaces
-- get workspace details and filter workspaces by base commit
+- get workspace details and filter workspaces by base commit and optional pointer temporal metadata
 - list artifact manifests
 - list retention roots
 - analyze a retention root across direct and inherited commit retention plus commit-linked manifests/blobs
@@ -386,16 +386,23 @@ Current scope:
 - list GC jobs
 - create a draft workspace from a ref
 
-Temporal query operators now supported on commit-backed time-aware reads:
+Temporal query operators now supported on commit- and pointer-backed time-aware reads:
 - `valid_at=<iso-datetime>`
 - `transaction_as_of=<iso-datetime>`
 
+REF, TAG, and WORKSPACE nodes support optional first-class temporal metadata
+`transaction_time`, `valid_from`, and `valid_to` (ISO-like, at most 100
+characters; `valid_from < valid_to` when both are present; invalid content or
+windows return `TIME_AWARE_TEMPORAL_INVALID`). `POST
+/v1/time-aware/refs/:refName/workspaces/:workspaceId/draft` accepts these
+optional fields.
+
 Current behavior:
 - `GET /v1/time-aware/commits` supports temporal filtering
-- `GET /v1/time-aware/commits/:commitId` can resolve commit details as of a transaction/valid-time query and returns `404` when the commit is not visible under that query
-- `GET /v1/time-aware/refs`, `GET /v1/time-aware/tags`, and `GET /v1/time-aware/workspaces` apply temporal filtering based on the visibility of their target/base commit
-- `GET /v1/time-aware/retention-roots/:rootId/analysis` applies temporal filtering before ancestry/manifests/blob reachability are expanded
-- `GET /v1/time-aware/retention-roots/:rootId/gc-plan` derives protected sets, global candidate manifests/blobs, and blockers from the current retention graph under the same temporal query
+- `GET /v1/time-aware/commits/:commitId` can resolve commit details as of a transaction/valid-time query and returns `404` when the commit is not visible under that query; linked pointers honor pointer temporal metadata
+- `GET /v1/time-aware/refs`, `/refs/:refName`, `/tags`, `/tags/:tagName`, `/workspaces`, and `/workspaces/:workspaceId` support optional temporal filters requiring both pointer and target/base commit visibility; hidden detail reads return `404` and detail parents are filtered by the query
+- `GET /v1/time-aware/retention-roots/:rootId/analysis` applies temporal filtering before ancestry/manifests/blob reachability are expanded and honors pointer temporal metadata in pointer sets
+- `GET /v1/time-aware/retention-roots/:rootId/gc-plan` derives protected sets, global candidate manifests/blobs, and blockers from the current retention graph under the same temporal query, including pointer temporal metadata
 
 Current time-aware backing concepts:
 - `COMMIT`

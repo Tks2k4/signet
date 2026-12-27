@@ -178,6 +178,293 @@ describe('time-aware routes', () => {
     expect(invalidTemporalRefs.status).toBe(400);
   });
 
+  it('filters pointer lists/details by first-class pointer temporal metadata', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const base = await deps.timeAwareCore.createCommit({
+      commit_id: 'c0',
+      author: 'pablo',
+      message: 'base commit',
+      transaction_time: '2026-03-01T00:00:00Z',
+      valid_from: '2026-03-01T00:00:00Z',
+      valid_to: '2026-04-01T00:00:00Z',
+    });
+    const next = await deps.timeAwareCore.createCommit({
+      commit_id: 'c1',
+      author: 'pablo',
+      message: 'next commit',
+      parent_commit_urns: [base.value.urn],
+      transaction_time: '2026-03-05T00:00:00Z',
+      valid_from: '2026-03-05T00:00:00Z',
+    });
+    await deps.timeAwareCore.createRef({
+      ref_name: 'main',
+      commit_urn: base.value.urn,
+      author: 'pablo',
+      transaction_time: '2026-03-02T00:00:00Z',
+      valid_from: '2026-03-02T00:00:00Z',
+      valid_to: '2026-03-04T00:00:00Z',
+    });
+    await deps.timeAwareCore.createTag({
+      tag_name: 'release-1',
+      commit_urn: next.value.urn,
+      author: 'pablo',
+      transaction_time: '2026-03-06T00:00:00Z',
+      valid_from: '2026-03-06T00:00:00Z',
+      valid_to: '2026-03-08T00:00:00Z',
+    });
+    await deps.timeAwareCore.createRef({
+      ref_name: 'future',
+      commit_urn: next.value.urn,
+      author: 'pablo',
+      transaction_time: '2026-03-01T00:00:00Z',
+      valid_from: '2026-03-01T00:00:00Z',
+      valid_to: '2026-03-04T00:00:00Z',
+    });
+    await deps.timeAwareCore.createWorkspace({
+      workspace_id: 'team-future',
+      base_commit_urn: next.value.urn,
+      owner: 'future',
+      transaction_time: '2026-03-01T00:00:00Z',
+      valid_from: '2026-03-01T00:00:00Z',
+      valid_to: '2026-03-04T00:00:00Z',
+    });
+
+    const draft = await app.request('/v1/time-aware/refs/main/workspaces/team-alpha/draft', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        owner: 'alpha',
+        promotion_path: 'main>approved',
+        transaction_time: '2026-03-02T00:00:00Z',
+        valid_from: '2026-03-02T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      }),
+    });
+    expect(draft.status).toBe(201);
+    await expect(draft.json()).resolves.toMatchObject({
+      created: true,
+      workspace: {
+        urn: 'urn:sg:workspace:team-alpha',
+        properties: {
+          workspace_id: 'team-alpha',
+          owner: 'alpha',
+          transaction_time: '2026-03-02T00:00:00Z',
+          valid_from: '2026-03-02T00:00:00Z',
+          valid_to: '2026-03-04T00:00:00Z',
+        },
+      },
+    });
+    const draftReplay = await app.request('/v1/time-aware/refs/main/workspaces/team-alpha/draft', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        owner: 'alpha',
+        promotion_path: 'main>approved',
+        transaction_time: '2026-03-02T00:00:00Z',
+        valid_from: '2026-03-02T00:00:00Z',
+        valid_to: '2026-03-04T00:00:00Z',
+      }),
+    });
+    expect(draftReplay.status).toBe(200);
+    await expect(draftReplay.json()).resolves.toMatchObject({
+      created: false,
+      workspace: {
+        urn: 'urn:sg:workspace:team-alpha',
+        properties: { valid_from: '2026-03-02T00:00:00Z' },
+      },
+    });
+
+    const refsVisible = await app.request(
+      '/v1/time-aware/refs?valid_at=2026-03-03T00:00:00Z&transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    await expect(refsVisible.json()).resolves.toMatchObject({
+      refs: [{ urn: 'urn:sg:ref:main' }],
+    });
+    const refsHiddenByPointerWindow = await app.request(
+      '/v1/time-aware/refs?valid_at=2026-03-04T00:00:00Z&transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    await expect(refsHiddenByPointerWindow.json()).resolves.toEqual({ refs: [] });
+    const refsHiddenByPointerTransaction = await app.request(
+      '/v1/time-aware/refs?valid_at=2026-03-03T00:00:00Z&transaction_as_of=2026-03-01T00:00:00Z',
+    );
+    await expect(refsHiddenByPointerTransaction.json()).resolves.toEqual({ refs: [] });
+
+    const tagsVisible = await app.request(
+      '/v1/time-aware/tags?valid_at=2026-03-07T00:00:00Z&transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    await expect(tagsVisible.json()).resolves.toMatchObject({
+      tags: [{ urn: 'urn:sg:tag:release-1' }],
+    });
+    const tagsHiddenByPointerWindow = await app.request(
+      '/v1/time-aware/tags?valid_at=2026-03-05T00:00:00Z&transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    await expect(tagsHiddenByPointerWindow.json()).resolves.toEqual({ tags: [] });
+
+    const workspacesVisible = await app.request(
+      '/v1/time-aware/workspaces?valid_at=2026-03-03T00:00:00Z&transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    await expect(workspacesVisible.json()).resolves.toMatchObject({
+      workspaces: [{ urn: 'urn:sg:workspace:team-alpha' }],
+    });
+    const workspacesHiddenByPointerTransaction = await app.request(
+      '/v1/time-aware/workspaces?valid_at=2026-03-03T00:00:00Z&transaction_as_of=2026-03-01T00:00:00Z',
+    );
+    await expect(workspacesHiddenByPointerTransaction.json()).resolves.toEqual({ workspaces: [] });
+
+    const refVisible = await app.request(
+      '/v1/time-aware/refs/main?valid_at=2026-03-03T00:00:00Z',
+    );
+    expect(refVisible.status).toBe(200);
+    await expect(refVisible.json()).resolves.toMatchObject({
+      ref: {
+        urn: 'urn:sg:ref:main',
+        properties: { transaction_time: '2026-03-02T00:00:00Z' },
+      },
+    });
+    const refHidden = await app.request(
+      '/v1/time-aware/refs/main?valid_at=2026-03-04T00:00:00Z',
+    );
+    expect(refHidden.status).toBe(404);
+    await expect(refHidden.json()).resolves.toMatchObject({
+      error: { code: 'REF_NOT_FOUND' },
+    });
+    const refInvalid = await app.request('/v1/time-aware/refs/main?valid_at=not-a-date');
+    expect(refInvalid.status).toBe(400);
+    const refHiddenTarget = await app.request(
+      '/v1/time-aware/refs/future?valid_at=2026-03-03T00:00:00Z',
+    );
+    expect(refHiddenTarget.status).toBe(404);
+    await expect(refHiddenTarget.json()).resolves.toMatchObject({
+      error: { code: 'REF_NOT_FOUND' },
+    });
+    const workspaceHiddenBase = await app.request(
+      '/v1/time-aware/workspaces/team-future?valid_at=2026-03-03T00:00:00Z',
+    );
+    expect(workspaceHiddenBase.status).toBe(404);
+    await expect(workspaceHiddenBase.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_NOT_FOUND' },
+    });
+
+    const tagVisible = await app.request(
+      '/v1/time-aware/tags/release-1?valid_at=2026-03-07T00:00:00Z',
+    );
+    expect(tagVisible.status).toBe(200);
+    const tagHidden = await app.request(
+      '/v1/time-aware/tags/release-1?valid_at=2026-03-05T00:00:00Z',
+    );
+    expect(tagHidden.status).toBe(404);
+    await expect(tagHidden.json()).resolves.toMatchObject({
+      error: { code: 'TAG_NOT_FOUND' },
+    });
+
+    const workspaceVisible = await app.request(
+      '/v1/time-aware/workspaces/team-alpha?transaction_as_of=2026-03-10T00:00:00Z',
+    );
+    expect(workspaceVisible.status).toBe(200);
+    await expect(workspaceVisible.json()).resolves.toMatchObject({
+      workspace: {
+        urn: 'urn:sg:workspace:team-alpha',
+        properties: { valid_to: '2026-03-04T00:00:00Z' },
+      },
+    });
+    const workspaceHidden = await app.request(
+      '/v1/time-aware/workspaces/team-alpha?transaction_as_of=2026-03-01T00:00:00Z',
+    );
+    expect(workspaceHidden.status).toBe(404);
+    await expect(workspaceHidden.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_NOT_FOUND' },
+    });
+
+    const emptyWindowDraft = await app.request(
+      '/v1/time-aware/refs/main/workspaces/team-beta/draft',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          owner: 'beta',
+          valid_from: '2026-03-03T00:00:00Z',
+          valid_to: '2026-03-03T00:00:00Z',
+        }),
+      },
+    );
+    expect(emptyWindowDraft.status).toBe(400);
+    await expect(emptyWindowDraft.json()).resolves.toMatchObject({
+      error: { code: 'TIME_AWARE_TEMPORAL_INVALID' },
+    });
+    const invalidDateDraft = await app.request(
+      '/v1/time-aware/refs/main/workspaces/team-gamma/draft',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          owner: 'gamma',
+          transaction_time: 'not-a-date',
+        }),
+      },
+    );
+    expect(invalidDateDraft.status).toBe(400);
+    await expect(invalidDateDraft.json()).resolves.toMatchObject({
+      error: { code: 'TIME_AWARE_TEMPORAL_INVALID' },
+    });
+    const overlongDateDraft = await app.request(
+      '/v1/time-aware/refs/main/workspaces/team-delta/draft',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          owner: 'delta',
+          valid_from: '2026-03-01T00:00:00Z'.padEnd(101, ' '),
+        }),
+      },
+    );
+    expect(overlongDateDraft.status).toBe(400);
+    await expect(overlongDateDraft.json()).resolves.toMatchObject({
+      error: { code: 'TIME_AWARE_TEMPORAL_INVALID' },
+    });
+    for (const [workspaceId, body] of [
+      ['team-epsilon', { owner: 'epsilon', valid_from: '' }],
+      [
+        'team-zeta',
+        {
+          owner: 'zeta',
+          valid_from: '',
+          valid_to: '2026-03-04T00:00:00Z',
+        },
+      ],
+    ] as const) {
+      const emptyTemporalDraft = await app.request(
+        `/v1/time-aware/refs/main/workspaces/${workspaceId}/draft`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      expect(emptyTemporalDraft.status).toBe(400);
+      await expect(emptyTemporalDraft.json()).resolves.toMatchObject({
+        error: { code: 'TIME_AWARE_TEMPORAL_INVALID' },
+      });
+    }
+  });
+
   it('explains retention-root lineage analysis', async () => {
     const { app, deps } = await buildTestApp();
 

@@ -13,6 +13,7 @@ export type TagUrn = `urn:sg:tag:${string}`;
 export type WorkspaceUrn = `urn:sg:workspace:${string}`;
 export type RetentionRootUrn = `urn:sg:retention-root:${string}`;
 export type GcJobUrn = `urn:sg:gc-job:${string}`;
+export type GcJobExecutionUrn = `urn:sg:gc-job-execution:${string}`;
 export type RevalidationJobUrn = `urn:sg:revalidation-job:${string}`;
 export type UsageSignalUrn = `urn:sg:usage-signal:${string}`;
 export type HarnessUrn = `urn:sg:harness:${string}`;
@@ -93,7 +94,11 @@ export function retentionRootUrn(root_id: string): RetentionRootUrn {
 }
 
 export function gcJobUrn(job_id: string): GcJobUrn {
-  return `urn:sg:gc-job:${job_id}` as const;
+  return `urn:sg:gc-job:${encodeUrnSegment(job_id)}` as const;
+}
+
+export function gcJobExecutionUrn(job_id: string, version: number): GcJobExecutionUrn {
+  return `urn:sg:gc-job-execution:${encodeUrnSegment(job_id)}:v${version}` as const;
 }
 
 export function revalidationJobUrn(job_id: string): RevalidationJobUrn {

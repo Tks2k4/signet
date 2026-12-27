@@ -14,6 +14,7 @@ import {
   workspaceUrn,
 } from '../../../registry/domain/signet/db/graph/freeform/registry/urn.js';
 import type { RegistryService } from '../../../registry/application/ports/registry-service.js';
+import { TimeAwareRegistryError } from '../../../registry/application/time-aware/errors/time-aware-registry-error.js';
 import type { TimeAwareRegistry } from '../../../registry/application/time-aware/ports/time-aware-registry.js';
 import type { AuditPublisher } from '../../src/application/ports/audit-publisher.js';
 import type { CognitiveService } from '../../src/application/ports/cognitive-service.js';
@@ -92,6 +93,10 @@ import {
   RegistryGetGcJobInputSchema,
   RegistryGetGcJobOutputSchema,
 } from '../../src/contracts/tools/registry-get-gc-job.js';
+import {
+  RegistryListGcJobExecutionsInputSchema,
+  RegistryListGcJobExecutionsOutputSchema,
+} from '../../src/contracts/tools/registry-list-gc-job-executions.js';
 import { ErrorCode } from '../../src/domain/errors/error-codes.js';
 import { ToolRegistry } from '../../src/domain/tools/tool-registry.js';
 import { InMemoryRegistryConnector } from '../../src/infrastructure/registry/inmemory-registry-connector.js';
@@ -235,6 +240,25 @@ const gcPlan = {
       blocker: summary(ROOT_2),
       reasons: [{ code: 'overlap', detail: 'overlap', related_urns: [ROOT_2] }],
     },
+  ],
+};
+
+const gcJobExecutions = {
+  gc_job: summary(JOB, { job_id: 'job-1', status: 'completed', execution_version: 1 }),
+  execution_version: 1,
+  executions: [
+    summary('urn:sg:gc-job-execution:job-1:v1', {
+      job_id: 'job-1',
+      job_urn: JOB,
+      execution_version: 1,
+      operation: 'execute',
+      execution_mode: 'plan_only',
+      author: 'alice',
+      analyzed_root_count: 1,
+      candidate_blob_count: 0,
+      protected_blob_count: 1,
+      blocker_count: 1,
+    }),
   ],
 };
 
@@ -496,9 +520,11 @@ describe('time-aware tool schemas', () => {
     }
     for (const payload of [{ job_id: 'job-1' }, { job_id: 'x'.repeat(500) }]) {
       expect(RegistryGetGcJobInputSchema.safeParse(payload).success).toBe(true);
+      expect(RegistryListGcJobExecutionsInputSchema.safeParse(payload).success).toBe(true);
     }
     for (const payload of [{}, { job_id: '' }, { job_id: 'x'.repeat(501) }]) {
       expect(RegistryGetGcJobInputSchema.safeParse(payload).success).toBe(false);
+      expect(RegistryListGcJobExecutionsInputSchema.safeParse(payload).success).toBe(false);
     }
   });
 
@@ -540,6 +566,7 @@ describe('time-aware tool schemas', () => {
         retention_roots: [summary(ROOT_1)],
       }).success,
     ).toBe(true);
+    expect(RegistryListGcJobExecutionsOutputSchema.safeParse(gcJobExecutions).success).toBe(true);
 
     for (const payload of [
       null,
@@ -600,6 +627,16 @@ describe('time-aware tool schemas', () => {
     expect(
       RegistryGetGcJobOutputSchema.safeParse({ gc_job: summary(JOB) }).success,
     ).toBe(false);
+    expect(
+      RegistryListGcJobExecutionsOutputSchema.safeParse({ ...gcJobExecutions, execution_version: -1 })
+        .success,
+    ).toBe(false);
+    expect(
+      RegistryListGcJobExecutionsOutputSchema.safeParse({
+        ...gcJobExecutions,
+        executions: [{ urn: 1, properties: {} }],
+      }).success,
+    ).toBe(false);
   });
 
   it('emits JSON Schema for every input and output contract', () => {
@@ -638,6 +675,8 @@ describe('time-aware tool schemas', () => {
       RegistryListGcJobsOutputSchema,
       RegistryGetGcJobInputSchema,
       RegistryGetGcJobOutputSchema,
+      RegistryListGcJobExecutionsInputSchema,
+      RegistryListGcJobExecutionsOutputSchema,
     ]) {
       expect(z.toJSONSchema(schema)).toBeTypeOf('object');
     }
@@ -673,7 +712,7 @@ describe('time-aware read core factory', () => {
 });
 
 describe('time-aware tool registry metadata', () => {
-  it('registers seventeen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
+  it('registers eighteen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
     const registry = ToolRegistry.buildDefault();
     const names = registry.list().map((entry) => entry.name);
     const graphSubgraph = names.indexOf('registry.get_graph_subgraph');
@@ -695,6 +734,7 @@ describe('time-aware tool registry metadata', () => {
       'registry.preview_gc_plan',
       'registry.list_gc_jobs',
       'registry.get_gc_job',
+      'registry.list_gc_job_executions',
     ] as const;
     expected.forEach((name, index) => {
       expect(names.indexOf(name)).toBe(graphSubgraph + 1 + index);
@@ -706,7 +746,7 @@ describe('time-aware tool registry metadata', () => {
       expect(description, name).toContain('read-only');
       expect(description, name).toContain('no writes');
     });
-    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 18);
+    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 19);
     expect(registry.get('registry.get_commit')?.description).toContain('COMMIT_NOT_FOUND');
     expect(registry.get('registry.get_ref')?.description).toContain('REF_NOT_FOUND');
     expect(registry.get('registry.list_ref_history')?.description).toContain('REF_NOT_FOUND');
@@ -727,6 +767,9 @@ describe('time-aware tool registry metadata', () => {
       'ARTIFACT_MANIFEST_NOT_FOUND',
     );
     expect(registry.get('registry.get_gc_job')?.description).toContain('GC_JOB_NOT_FOUND');
+    expect(registry.get('registry.list_gc_job_executions')?.description).toContain(
+      'GC_JOB_NOT_FOUND',
+    );
   });
 });
 
@@ -767,6 +810,7 @@ describe('RegistryServiceConnector time-aware reads', () => {
         gc_job: summary(JOB),
         retention_roots: [summary(ROOT_1)],
       })),
+      getGcJobExecutions: vi.fn(async () => gcJobExecutions),
     };
     const connector = makeServiceConnector(timeAware);
 
@@ -892,6 +936,10 @@ describe('RegistryServiceConnector time-aware reads', () => {
       retention_roots: [summary(ROOT_1)],
     });
     expect(timeAware.getGcJobDetails).toHaveBeenCalledWith({ gc_job_urn: JOB });
+    await expect(
+      connector.listGcJobExecutions({ job_id: 'job-1' }, ctx),
+    ).resolves.toEqual(gcJobExecutions);
+    expect(timeAware.getGcJobExecutions).toHaveBeenCalledWith({ gc_job_urn: JOB });
   });
 
   it('maps missing time-aware entities to explicit 404 errors', async () => {
@@ -906,6 +954,7 @@ describe('RegistryServiceConnector time-aware reads', () => {
       analyzeRetentionRoot: vi.fn(async () => null),
       previewGcPlan: vi.fn(async () => null),
       getGcJobDetails: vi.fn(async () => null),
+      getGcJobExecutions: vi.fn(async () => null),
     });
 
     for (const [call, code, message] of [
@@ -959,6 +1008,11 @@ describe('RegistryServiceConnector time-aware reads', () => {
         ErrorCode.GcJobNotFound,
         'GC job not found.',
       ],
+      [
+        () => connector.listGcJobExecutions({ job_id: 'missing' }, ctx),
+        ErrorCode.GcJobNotFound,
+        'GC job not found.',
+      ],
     ] as const) {
       await expect(call()).rejects.toMatchObject({ code, httpStatus: 404, safeMessage: message });
     }
@@ -973,6 +1027,24 @@ describe('RegistryServiceConnector time-aware reads', () => {
     await expect(connector.listCommits({}, ctx)).rejects.toMatchObject({
       code: ErrorCode.InternalError,
       httpStatus: 500,
+    });
+  });
+
+  it('maps GC execution history corruption to GC_JOB_EXECUTION_CONFLICT', async () => {
+    const connector = makeServiceConnector({
+      getGcJobExecutions: vi.fn(async () => {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_EXECUTION_CONFLICT',
+          'GC job execution state is inconsistent.',
+        );
+      }),
+    });
+    await expect(
+      connector.listGcJobExecutions({ job_id: 'job-1' }, ctx),
+    ).rejects.toMatchObject({
+      code: ErrorCode.GcJobExecutionConflict,
+      httpStatus: 409,
+      safeMessage: 'GC job execution state is inconsistent.',
     });
   });
 });
@@ -1088,6 +1160,13 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
     await expect(
       connector.getGcJob({ job_id: 'missing' }, ctx),
     ).rejects.toMatchObject({ code: ErrorCode.GcJobNotFound });
+    await expect(
+      connector.listGcJobExecutions({ job_id: 'job-1' }, ctx),
+    ).resolves.toMatchObject({
+      gc_job: { urn: JOB },
+      execution_version: 0,
+      executions: [],
+    });
 
     const analyzed = RegistryAnalyzeRetentionRootOutputSchema.parse(
       await connector.analyzeRetentionRoot({ root_id: 'root-1' }, ctx),
@@ -1146,6 +1225,10 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
         () => connector.previewGcPlan({ root_id: 'missing' }, ctx),
         ErrorCode.RetentionRootNotFound,
       ],
+      [
+        () => connector.listGcJobExecutions({ job_id: 'missing' }, ctx),
+        ErrorCode.GcJobNotFound,
+      ],
     ] as const) {
       await expect(call()).rejects.toMatchObject({ code, httpStatus: 404 });
     }
@@ -1186,6 +1269,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     previewGcPlan: vi.fn(),
     listGcJobs: vi.fn(),
     getGcJob: vi.fn(),
+    listGcJobExecutions: vi.fn(),
     listTasks: vi.fn(),
     getTask: vi.fn(),
     verifyPublication: vi.fn(),
@@ -1367,6 +1451,12 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       raw_input: { job_id: 'job-1' },
       result: { gc_job: summary(JOB), retention_roots: [summary(ROOT_1)] },
     },
+    {
+      tool_name: 'registry.list_gc_job_executions',
+      connector_key: 'listGcJobExecutions' as const,
+      raw_input: { job_id: 'job-1' },
+      result: gcJobExecutions,
+    },
   ];
 
   for (const testCase of cases) {
@@ -1419,6 +1509,9 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       ['registry.list_gc_jobs', null],
       ['registry.get_gc_job', {}],
       ['registry.get_gc_job', { job_id: '' }],
+      ['registry.list_gc_job_executions', {}],
+      ['registry.list_gc_job_executions', { job_id: '' }],
+      ['registry.list_gc_job_executions', { job_id: 'x'.repeat(501) }],
     ] as const) {
       const { useCase, policy, connector, audit } = makeExecuteUseCase();
       await expect(

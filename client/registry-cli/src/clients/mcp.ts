@@ -76,6 +76,8 @@ export class RegistryOperatorMcpClient {
         'registry.analyze_retention_root',
         'registry.preview_gc_plan',
         'registry.list_gc_jobs',
+        'registry.get_gc_job',
+        'registry.list_gc_job_executions',
         'registry.list_tasks',
         'registry.get_task',
         'registry.get_attestations',

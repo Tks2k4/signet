@@ -171,6 +171,65 @@ describe('api write auth and audit', () => {
       );
       expect(transitionedWorkspace.status).toBe(200);
 
+      const gcRoot = await deps.timeAwareCore.createRetentionRoot({
+        root_id: 'gc-audit-root',
+        root_kind: 'release',
+      });
+      await deps.timeAwareCore.createGcJob({
+        job_id: 'gc-audit-job',
+        author: 'jane',
+        retention_root_urns: [gcRoot.value.urn],
+      });
+      await deps.timeAwareCore.executeGcJob({ job_id: 'gc-audit-job', author: 'jane' });
+      const replannedGcJob = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'jane', expected_version: 1 }),
+        },
+      );
+      expect(replannedGcJob.status).toBe(200);
+      const replayedGcJob = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'jane', expected_version: 1 }),
+        },
+      );
+      expect(replayedGcJob.status).toBe(200);
+      const deniedGcReplan = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'mallory', expected_version: 1 }),
+        },
+      );
+      expect(deniedGcReplan.status).toBe(409);
+      const invalidGcReplan = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'jane', expected_version: 2, unexpected: true }),
+        },
+      );
+      expect(invalidGcReplan.status).toBe(400);
+
       const db = await deps.db.getDb();
       const rows = await db.all<
         Array<{
@@ -206,6 +265,30 @@ describe('api write auth and audit', () => {
             policy_effect: 'allow',
             policy_reason: 'transitioned',
             path: '/v1/time-aware/workspaces/ws-nested/transition',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'replanned',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'idempotent',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'deny',
+            policy_reason: 'GC_JOB_REPLAN_CONFLICT',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'deny',
+            policy_reason: 'validation_error',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
           }),
         ]),
       );

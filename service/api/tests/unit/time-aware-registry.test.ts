@@ -3,15 +3,53 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { readGraphSubgraph } from '../../../../service/registry/application/services/graph-subgraph.js';
 import { buildTimeAwareCore } from '../../../../service/registry/application/time-aware/build-time-aware-core.js';
 import { FsCasArtifactStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import { InMemoryGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/graph-store.js';
 import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
 import {
+  gcJobExecutionUrn,
+  gcJobUrn,
   pointerHistoryUrn,
   refUrn,
   workspaceUrn,
 } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/urn.js';
+
+function cloneProperties(properties: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(properties)) as Record<string, unknown>;
+}
+
+function gcExecutionSnapshot(input: {
+  jobId: string;
+  version: number;
+  operation: 'execute' | 'replan';
+  author: string;
+  rootUrn: string;
+  recordedAt?: string;
+}): Record<string, unknown> {
+  return {
+    job_id: input.jobId,
+    job_urn: gcJobUrn(input.jobId),
+    execution_version: input.version,
+    operation: input.operation,
+    execution_mode: 'plan_only',
+    author: input.author,
+    recorded_at: input.recordedAt ?? '2026-12-01T00:00:00.000Z',
+    analyzed_root_count: 1,
+    candidate_blob_count: 0,
+    protected_blob_count: 0,
+    blocker_count: 0,
+    root_summaries: [
+      {
+        retention_root_urn: input.rootUrn,
+        candidate_blob_count: 0,
+        protected_blob_count: 0,
+        blocker_count: 0,
+      },
+    ],
+  };
+}
 
 describe('time-aware registry core', () => {
   it('creates commit lineage and resolves navigation details', async () => {
@@ -1941,5 +1979,1579 @@ describe('time-aware registry core', () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('serializes GC execution replans, supports legacy jobs, and rejects corrupted execution chains', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-executions-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const commit = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const root = await core.createRetentionRoot({
+        root_id: 'root-1',
+        root_kind: 'release',
+        commit_urns: [commit.value.urn],
+      });
+
+      // Legacy completed job without execution_version defaults to version 0.
+      const legacyUrn = gcJobUrn('legacy-gc');
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: 'legacy-gc',
+          author: 'alice',
+          status: 'completed',
+          executed_by: 'alice',
+          executed_at: '2026-02-01T00:00:00Z',
+          execution_mode: 'plan_only',
+          analyzed_root_count: 0,
+          candidate_blob_count: 0,
+          protected_blob_count: 0,
+          blocker_count: 0,
+          created_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: root.value.urn,
+        predicate: 'sg:analyzesRetentionRoot',
+        properties: {},
+      });
+      await expect(core.getGcJobExecutions({ gc_job_urn: legacyUrn })).resolves.toMatchObject({
+        execution_version: 0,
+        executions: [],
+      });
+      const legacyPayload = {
+        job_id: 'legacy-gc',
+        author: 'bob',
+        expected_version: 0,
+      };
+      const legacyReplan = await core.replanGcJob(legacyPayload);
+      expect(legacyReplan.changed).toBe(true);
+      expect(legacyReplan.execution_version).toBe(1);
+      expect(legacyReplan.execution_entry.properties).toMatchObject({
+        operation: 'replan',
+        execution_version: 1,
+        analyzed_root_count: 1,
+      });
+      const legacyReplay = await core.replanGcJob(legacyPayload);
+      expect(legacyReplay.changed).toBe(false);
+      expect(legacyReplay.execution_entry.urn).toBe(gcJobExecutionUrn('legacy-gc', 1));
+
+      // Concurrent identical replans converge on a single execution version.
+      const job = await core.createGcJob({
+        job_id: 'race-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'race-gc', author: 'alice' });
+      const racePayload = { job_id: 'race-gc', author: 'bob', expected_version: 1 };
+      const raceResults = await Promise.all([
+        core.replanGcJob(racePayload),
+        core.replanGcJob(racePayload),
+      ]);
+      expect(raceResults.map((result) => result.changed).sort()).toEqual([false, true]);
+      const raceHistory = await core.getGcJobExecutions({ gc_job_urn: job.value.urn });
+      expect(raceHistory?.executions.map((entry) => entry.properties['execution_version'])).toEqual([
+        1, 2,
+      ]);
+
+      // Concurrent conflicting replans leave one winner and reject the other.
+      const conflictJob = await core.createGcJob({
+        job_id: 'conflict-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'conflict-gc', author: 'alice' });
+      const conflictSettled = await Promise.allSettled([
+        core.replanGcJob({ job_id: 'conflict-gc', author: 'bob', expected_version: 1 }),
+        core.replanGcJob({ job_id: 'conflict-gc', author: 'carol', expected_version: 1 }),
+      ]);
+      expect(conflictSettled.filter((entry) => entry.status === 'fulfilled')).toHaveLength(1);
+      const denied = conflictSettled.filter((entry) => entry.status === 'rejected');
+      expect(denied).toHaveLength(1);
+      expect((denied[0] as PromiseRejectedResult).reason).toMatchObject({
+        code: 'GC_JOB_REPLAN_CONFLICT',
+      });
+      const conflictHistory = await core.getGcJobExecutions({
+        gc_job_urn: conflictJob.value.urn,
+      });
+      expect(conflictHistory?.execution_version).toBe(2);
+      expect(conflictHistory?.executions).toHaveLength(2);
+
+      // Replay validates the full execution chain.
+      await graph.upsertNode({
+        urn: gcJobExecutionUrn('conflict-gc', 1),
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: {
+          job_id: 'conflict-gc',
+          job_urn: conflictJob.value.urn,
+          execution_version: 1,
+          operation: 'tampered',
+          execution_mode: 'plan_only',
+          author: 'mallory',
+        },
+      });
+      const winnerAuthor = conflictHistory?.executions[1]?.properties['author'];
+      await expect(
+        core.replanGcJob({
+          job_id: 'conflict-gc',
+          author: String(winnerAuthor),
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('hides uncommitted GC execution orphans and recovers them for another author', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-orphans-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-orphan',
+        root_kind: 'release',
+      });
+
+      // Simulate a crash after pre-CAS node/edge allocation on a planned job.
+      const plannedUrn = gcJobUrn('orphan-exec');
+      await graph.upsertNode({
+        urn: plannedUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: 'orphan-exec',
+          author: 'alice',
+          status: 'planned',
+          created_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: plannedUrn,
+        to_urn: root.value.urn,
+        predicate: 'sg:analyzesRetentionRoot',
+        properties: {},
+      });
+      const orphanV1Urn = gcJobExecutionUrn('orphan-exec', 1);
+      await graph.upsertNode({
+        urn: orphanV1Urn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: gcExecutionSnapshot({
+          jobId: 'orphan-exec',
+          version: 1,
+          operation: 'execute',
+          author: 'alice',
+          rootUrn: root.value.urn,
+        }),
+      });
+      await graph.upsertEdge({
+        from_urn: plannedUrn,
+        to_urn: orphanV1Urn,
+        predicate: 'sg:hasGcExecution',
+        properties: {},
+      });
+      await expect(core.getGcJobExecutions({ gc_job_urn: plannedUrn })).resolves.toMatchObject({
+        execution_version: 0,
+        executions: [],
+      });
+      const executed = await core.executeGcJob({ job_id: 'orphan-exec', author: 'bob' });
+      expect(executed.properties).toMatchObject({
+        status: 'completed',
+        executed_by: 'bob',
+        execution_version: 1,
+        execution_count: 1,
+      });
+      await expect(core.getGcJobExecutions({ gc_job_urn: plannedUrn })).resolves.toMatchObject({
+        execution_version: 1,
+        executions: [
+          {
+            urn: orphanV1Urn,
+            properties: {
+              job_id: 'orphan-exec',
+              execution_version: 1,
+              operation: 'execute',
+              author: 'bob',
+              recorded_at: executed.properties['executed_at'],
+            },
+          },
+        ],
+      });
+
+      // Simulate a crash after pre-CAS allocation on a replan (including a
+      // malformed orphan snapshot that must not be visible or block recovery).
+      await core.createGcJob({
+        job_id: 'orphan-replan',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'orphan-replan', author: 'alice' });
+      const orphanReplanUrn = gcJobUrn('orphan-replan');
+      const orphanV2Urn = gcJobExecutionUrn('orphan-replan', 2);
+      await graph.upsertNode({
+        urn: orphanV2Urn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: {
+          ...gcExecutionSnapshot({
+            jobId: 'orphan-replan',
+            version: 2,
+            operation: 'replan',
+            author: 'alice',
+            rootUrn: root.value.urn,
+          }),
+          root_summaries: 'nope',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: orphanReplanUrn,
+        to_urn: orphanV2Urn,
+        predicate: 'sg:hasGcExecution',
+        properties: {},
+      });
+      await expect(
+        core.getGcJobExecutions({ gc_job_urn: orphanReplanUrn }),
+      ).resolves.toMatchObject({
+        execution_version: 1,
+        executions: [{ urn: gcJobExecutionUrn('orphan-replan', 1) }],
+      });
+      const replanned = await core.replanGcJob({
+        job_id: 'orphan-replan',
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(replanned.changed).toBe(true);
+      expect(replanned.execution_version).toBe(2);
+      expect(replanned.execution_entry.properties).toMatchObject({
+        operation: 'replan',
+        author: 'bob',
+        execution_version: 2,
+      });
+      const recoveredHistory = await core.getGcJobExecutions({
+        gc_job_urn: orphanReplanUrn,
+      });
+      expect(recoveredHistory?.execution_version).toBe(2);
+      expect(
+        recoveredHistory?.executions.map((entry) => [
+          entry.properties['execution_version'],
+          entry.properties['author'],
+        ]),
+      ).toEqual([
+        [1, 'alice'],
+        [2, 'bob'],
+      ]);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed GC execution snapshots and inconsistent job latest state', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-corrupt-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-corrupt',
+        root_kind: 'release',
+      });
+      const jobId = 'corrupt-node-gc';
+      const uploadAndExecute = async (id: string) => {
+        await core.createGcJob({
+          job_id: id,
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+        });
+        await core.executeGcJob({ job_id: id, author: 'alice' });
+        const jobUrn = gcJobUrn(id);
+        const executionUrn = gcJobExecutionUrn(id, 1);
+        const job = await graph.getNode(jobUrn);
+        const execution = await graph.getNode(executionUrn);
+        if (!job || !execution) throw new Error('expected seeded GC execution');
+        return { jobUrn, executionUrn, job, execution };
+      };
+      const { jobUrn, executionUrn, job, execution } = await uploadAndExecute(jobId);
+
+      const nodeMutations: Array<[string, Record<string, unknown>]> = [
+        ['author non-string', { author: 123 }],
+        ['recorded_at null', { recorded_at: null }],
+        ['recorded_at invalid', { recorded_at: 'not-a-date' }],
+        ['analyzed count garbage', { analyzed_root_count: 'garbage' }],
+        ['candidate count mismatch', { candidate_blob_count: 3 }],
+        ['blocker count mismatch', { blocker_count: 1 }],
+        ['root summaries string', { root_summaries: 'nope' }],
+        [
+          'root summary counts mismatch',
+          {
+            root_summaries: [
+              {
+                retention_root_urn: root.value.urn,
+                candidate_blob_count: 1,
+                protected_blob_count: 0,
+                blocker_count: 0,
+              },
+            ],
+          },
+        ],
+        ['invalid operation', { operation: 'delete' }],
+        ['invalid execution mode', { execution_mode: 'purge' }],
+        ['unexpected property', { unexpected: true }],
+      ];
+      for (const [label, override] of nodeMutations) {
+        await graph.upsertNode({
+          urn: executionUrn,
+          entity_type: 'GC_JOB_EXECUTION',
+          properties: { ...cloneProperties(execution.properties), ...override },
+        });
+        await expect(
+          core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 1 }),
+          label,
+        ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+        await graph.upsertNode(execution);
+      }
+
+      const jobMutations: Array<[string, Record<string, unknown>]> = [
+        ['latest pointer wrong', { latest_execution_urn: gcJobExecutionUrn(jobId, 2) }],
+        ['execution count wrong', { execution_count: 2 }],
+        ['executed_by wrong', { executed_by: 'mallory' }],
+        ['executed_at wrong', { executed_at: '2000-01-01T00:00:00.000Z' }],
+        ['job analyzed count wrong', { analyzed_root_count: 2 }],
+        ['job candidate count wrong', { candidate_blob_count: 1 }],
+        ['job execution version string', { execution_version: '1' }],
+        ['job execution version zero', { execution_version: 0 }],
+      ];
+      for (const [label, override] of jobMutations) {
+        await graph.upsertNode({
+          urn: jobUrn,
+          entity_type: 'GC_JOB',
+          properties: { ...cloneProperties(job.properties), ...override },
+        });
+        await expect(
+          core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 1 }),
+          label,
+        ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+        await graph.upsertNode(job);
+      }
+
+      // Version 2+ executions must be replans; tampering the operation breaks
+      // both replay and new-replan chain validation.
+      const v2JobId = 'corrupt-v2-gc';
+      await uploadAndExecute(v2JobId);
+      await core.replanGcJob({ job_id: v2JobId, author: 'bob', expected_version: 1 });
+      const v2Urn = gcJobExecutionUrn(v2JobId, 2);
+      const originalV2 = await graph.getNode(v2Urn);
+      if (!originalV2) throw new Error('expected v2 execution');
+      await graph.upsertNode({
+        urn: v2Urn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: { ...cloneProperties(originalV2.properties), operation: 'execute' },
+      });
+      await expect(
+        core.replanGcJob({ job_id: v2JobId, author: 'carol', expected_version: 2 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+      await expect(
+        core.replanGcJob({ job_id: v2JobId, author: 'bob', expected_version: 1 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+      await graph.upsertNode(originalV2);
+
+      // Legacy version-0 jobs must not carry a latest execution pointer/count.
+      const corruptedLegacyUrn = gcJobUrn('corrupt-legacy-gc');
+      await graph.upsertNode({
+        urn: corruptedLegacyUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: 'corrupt-legacy-gc',
+          author: 'alice',
+          status: 'completed',
+          execution_mode: 'plan_only',
+          latest_execution_urn: gcJobExecutionUrn('corrupt-legacy-gc', 1),
+        },
+      });
+      await expect(
+        core.replanGcJob({ job_id: 'corrupt-legacy-gc', author: 'bob', expected_version: 0 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores cross-job GC execution edges and reconciles missing latest edges', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-edges-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-edges',
+        root_kind: 'release',
+      });
+      await core.createGcJob({ job_id: 'edges-a', author: 'alice', retention_root_urns: [root.value.urn] });
+      await core.createGcJob({ job_id: 'edges-b', author: 'alice', retention_root_urns: [root.value.urn] });
+      await core.executeGcJob({ job_id: 'edges-a', author: 'alice' });
+      await core.executeGcJob({ job_id: 'edges-b', author: 'alice' });
+
+      const jobAUrn = gcJobUrn('edges-a');
+      const execAUrn = gcJobExecutionUrn('edges-a', 1);
+      const execBUrn = gcJobExecutionUrn('edges-b', 1);
+      await graph.upsertEdge({
+        from_urn: jobAUrn,
+        to_urn: execBUrn,
+        predicate: 'sg:hasGcExecution',
+        properties: {},
+      });
+      const crossHistory = await core.getGcJobExecutions({ gc_job_urn: jobAUrn });
+      expect(crossHistory?.executions.map((entry) => entry.urn)).toEqual([execAUrn]);
+      expect(crossHistory?.executions[0]?.properties['job_id']).toBe('edges-a');
+
+      // Missing latest edges are reconciled from latest_execution_urn on read.
+      await core.createGcJob({ job_id: 'edges-c', author: 'alice', retention_root_urns: [root.value.urn] });
+      await core.executeGcJob({ job_id: 'edges-c', author: 'alice' });
+      const jobCUrn = gcJobUrn('edges-c');
+      const execCUrn = gcJobExecutionUrn('edges-c', 1);
+      await graph.deleteEdge(jobCUrn, 'sg:hasGcExecution', execCUrn);
+      await expect(core.getGcJobExecutions({ gc_job_urn: jobCUrn })).resolves.toMatchObject({
+        execution_version: 1,
+        executions: [{ urn: execCUrn }],
+      });
+      const replannedC = await core.replanGcJob({
+        job_id: 'edges-c',
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(replannedC.changed).toBe(true);
+      const reparsedEdges = (await graph.listEdgesFrom(jobCUrn, 'sg:hasGcExecution'))
+        .map((edge) => edge.to_urn)
+        .sort();
+      expect(reparsedEdges).toEqual(
+        [execCUrn, gcJobExecutionUrn('edges-c', 2)].sort(),
+      );
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('returns the committed CAS transition snapshot even if the job advances immediately', async () => {
+    class RacingGraphStore extends InMemoryGraphStore {
+      raceNextJobCas = false;
+
+      override async replaceNodeIfUnchanged(
+        node: Parameters<InMemoryGraphStore['replaceNodeIfUnchanged']>[0],
+        expected: Parameters<InMemoryGraphStore['replaceNodeIfUnchanged']>[1],
+      ) {
+        const result = await super.replaceNodeIfUnchanged(node, expected);
+        if (result.updated && this.raceNextJobCas && node.entity_type === 'GC_JOB') {
+          this.raceNextJobCas = false;
+          await this.upsertNode({
+            urn: node.urn,
+            entity_type: 'GC_JOB',
+            properties: {
+              ...node.properties,
+              execution_version: 99,
+              latest_execution_urn: `${node.urn}:advancing`,
+              executed_by: 'concurrent',
+            },
+          });
+        }
+        return result;
+      }
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-race-'));
+    try {
+      const graph = new RacingGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-race',
+        root_kind: 'release',
+      });
+      await core.createGcJob({ job_id: 'racing-gc', author: 'alice', retention_root_urns: [root.value.urn] });
+      await core.executeGcJob({ job_id: 'racing-gc', author: 'alice' });
+      graph.raceNextJobCas = true;
+      const replanned = await core.replanGcJob({
+        job_id: 'racing-gc',
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(replanned.changed).toBe(true);
+      expect(replanned.execution_version).toBe(2);
+      expect(replanned.value.properties).toMatchObject({
+        execution_version: 2,
+        executed_by: 'bob',
+        latest_execution_urn: gcJobExecutionUrn('racing-gc', 2),
+      });
+      expect(replanned.execution_entry.properties).toMatchObject({
+        execution_version: 2,
+        author: 'bob',
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('converges concurrent GC replans across JsonFileGraphStore', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-json-'));
+    try {
+      const stateFile = path.join(tmp, 'time-aware.json');
+      const graph = new JsonFileGraphStore({ state_file: stateFile });
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-json',
+        root_kind: 'release',
+      });
+      await core.createGcJob({ job_id: 'json-gc', author: 'alice', retention_root_urns: [root.value.urn] });
+      await core.executeGcJob({ job_id: 'json-gc', author: 'alice' });
+      const payload = { job_id: 'json-gc', author: 'bob', expected_version: 1 };
+      const results = await Promise.all([
+        core.replanGcJob(payload),
+        core.replanGcJob(payload),
+      ]);
+      expect(results.map((result) => result.changed).sort()).toEqual([false, true]);
+      const reopened = buildTimeAwareCore({
+        graph: new JsonFileGraphStore({ state_file: stateFile }),
+        cas,
+      }).service;
+      const history = await reopened.getGcJobExecutions({ gc_job_urn: gcJobUrn('json-gc') });
+      expect(history?.execution_version).toBe(2);
+      expect(history?.executions.map((entry) => entry.properties['execution_version'])).toEqual([
+        1, 2,
+      ]);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('recovers committed GC execution materialization failures without wedging history or replans', async () => {
+    class FailingExecutionGraphStore extends InMemoryGraphStore {
+      failNextExecutionUpsert = false;
+
+      override async upsertNode(
+        node: Parameters<InMemoryGraphStore['upsertNode']>[0],
+      ): Promise<void> {
+        if (this.failNextExecutionUpsert && node.entity_type === 'GC_JOB_EXECUTION') {
+          this.failNextExecutionUpsert = false;
+          throw new Error('simulated post-CAS crash');
+        }
+        await super.upsertNode(node);
+      }
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-materialize-'));
+    try {
+      const graph = new FailingExecutionGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-materialize',
+        root_kind: 'release',
+      });
+      const jobId = 'materialize-exec';
+      const materializeJobUrn = gcJobUrn(jobId);
+      const staleOrphanUrn = gcJobExecutionUrn(jobId, 1);
+      await core.createGcJob({
+        job_id: jobId,
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await graph.upsertNode({
+        urn: staleOrphanUrn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: gcExecutionSnapshot({
+          jobId,
+          version: 1,
+          operation: 'execute',
+          author: 'mallory',
+          rootUrn: root.value.urn,
+        }),
+      });
+      await graph.upsertEdge({
+        from_urn: materializeJobUrn,
+        to_urn: staleOrphanUrn,
+        predicate: 'sg:hasGcExecution',
+        properties: {},
+      });
+      graph.failNextExecutionUpsert = true;
+      await expect(core.executeGcJob({ job_id: jobId, author: 'alice' })).rejects.toThrow(
+        'simulated post-CAS crash',
+      );
+      const jobUrn = gcJobUrn(jobId);
+      const executionUrn = gcJobExecutionUrn(jobId, 1);
+      const pendingJob = await graph.getNode(jobUrn);
+      expect(pendingJob?.properties).toMatchObject({
+        status: 'completed',
+        execution_version: 1,
+        execution_count: 1,
+        executed_by: 'alice',
+      });
+      expect(typeof pendingJob?.properties['pending_execution_snapshot']).toBe('object');
+      expect((await graph.getNode(executionUrn))?.properties).toMatchObject({
+        author: 'mallory',
+      });
+
+      // History synthesizes the committed pending snapshot without leaking the
+      // internal pending marker and never needs the materialized node.
+      const pendingHistory = await core.getGcJobExecutions({ gc_job_urn: jobUrn });
+      expect(pendingHistory?.execution_version).toBe(1);
+      expect(pendingHistory?.executions).toHaveLength(1);
+      expect(pendingHistory?.executions[0]?.urn).toBe(executionUrn);
+      expect(pendingHistory?.executions[0]?.properties).toMatchObject({
+        author: 'alice',
+        operation: 'execute',
+        execution_version: 1,
+      });
+      expect(pendingHistory?.gc_job.properties['pending_execution_snapshot']).toBeUndefined();
+      const subgraphDuringPending = await readGraphSubgraph(graph, {
+        root_urn: jobUrn,
+        depth: 1,
+      });
+      expect(
+        subgraphDuringPending?.nodes.find((node) => node.urn === jobUrn)?.properties[
+          'pending_execution_snapshot'
+        ],
+      ).toBeUndefined();
+      expect(
+        subgraphDuringPending?.nodes.some((node) => node.urn === staleOrphanUrn),
+      ).toBe(false);
+      expect(
+        subgraphDuringPending?.edges.some((edge) => edge.predicate === 'sg:hasGcExecution'),
+      ).toBe(false);
+
+      // Re-execution settles the pending materialization and heals the node.
+      const resettled = await core.executeGcJob({ job_id: jobId, author: 'bob' });
+      expect(resettled.properties).toMatchObject({
+        status: 'completed',
+        execution_version: 1,
+        executed_by: 'alice',
+      });
+      expect(resettled.properties['pending_execution_snapshot']).toBeUndefined();
+      expect((await graph.getNode(jobUrn))?.properties['pending_execution_snapshot']).toBeUndefined();
+      expect((await graph.getNode(executionUrn))?.properties).toMatchObject({
+        author: 'alice',
+        operation: 'execute',
+        execution_version: 1,
+      });
+      const replannedAfterHeal = await core.replanGcJob({
+        job_id: jobId,
+        author: 'carol',
+        expected_version: 1,
+      });
+      expect(replannedAfterHeal.changed).toBe(true);
+
+      // A failed replan node write is likewise recoverable by replay.
+      await core.createGcJob({
+        job_id: 'materialize-replan',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'materialize-replan', author: 'alice' });
+      graph.failNextExecutionUpsert = true;
+      await expect(
+        core.replanGcJob({ job_id: 'materialize-replan', author: 'bob', expected_version: 1 }),
+      ).rejects.toThrow('simulated post-CAS crash');
+      const replanJobUrn = gcJobUrn('materialize-replan');
+      const replanV2Urn = gcJobExecutionUrn('materialize-replan', 2);
+      expect((await graph.getNode(replanJobUrn))?.properties).toMatchObject({
+        execution_version: 2,
+        execution_count: 2,
+        executed_by: 'bob',
+      });
+      expect(await graph.getNode(replanV2Urn)).toBeNull();
+      const pendingReplanHistory = await core.getGcJobExecutions({
+        gc_job_urn: replanJobUrn,
+      });
+      expect(pendingReplanHistory?.execution_version).toBe(2);
+      expect(
+        pendingReplanHistory?.executions.map((entry) => [
+          entry.properties['execution_version'],
+          entry.properties['author'],
+        ]),
+      ).toEqual([
+        [1, 'alice'],
+        [2, 'bob'],
+      ]);
+      expect(pendingReplanHistory?.gc_job.properties['pending_execution_snapshot']).toBeUndefined();
+      const replay = await core.replanGcJob({
+        job_id: 'materialize-replan',
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(replay.changed).toBe(false);
+      expect(replay.execution_version).toBe(2);
+      expect((await graph.getNode(replanV2Urn))?.properties).toMatchObject({
+        author: 'bob',
+        operation: 'replan',
+        execution_version: 2,
+      });
+      expect((await graph.getNode(replanJobUrn))?.properties['pending_execution_snapshot']).toBeUndefined();
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('never exposes stale pre-CAS orphans while execution materialization is pending', async () => {
+    class GatedGraphStore extends InMemoryGraphStore {
+      private gate: Promise<void> | null = null;
+      private releaseGate: (() => void) | null = null;
+      private started: Promise<void> | null = null;
+      private markStarted: (() => void) | null = null;
+
+      armExecutionUpsertGate(): void {
+        this.gate = new Promise((resolve) => {
+          this.releaseGate = resolve;
+        });
+        this.started = new Promise((resolve) => {
+          this.markStarted = resolve;
+        });
+      }
+
+      async waitForExecutionUpsertStart(): Promise<void> {
+        if (!this.started) throw new Error('gate not armed');
+        await this.started;
+      }
+
+      releaseExecutionUpsert(): void {
+        this.releaseGate?.();
+        this.gate = null;
+        this.releaseGate = null;
+      }
+
+      override async upsertNode(
+        node: Parameters<InMemoryGraphStore['upsertNode']>[0],
+      ): Promise<void> {
+        if (node.entity_type === 'GC_JOB_EXECUTION' && this.gate) {
+          const gate = this.gate;
+          this.gate = null;
+          this.markStarted?.();
+          await gate;
+        }
+        await super.upsertNode(node);
+      }
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-window-'));
+    try {
+      const graph = new GatedGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-window',
+        root_kind: 'release',
+      });
+      const jobId = 'window-exec';
+      const jobUrn = gcJobUrn(jobId);
+      await graph.upsertNode({
+        urn: jobUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: jobId,
+          author: 'alice',
+          status: 'planned',
+          created_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: jobUrn,
+        to_urn: root.value.urn,
+        predicate: 'sg:analyzesRetentionRoot',
+        properties: {},
+      });
+      const orphanV1Urn = gcJobExecutionUrn(jobId, 1);
+      await graph.upsertNode({
+        urn: orphanV1Urn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: gcExecutionSnapshot({
+          jobId,
+          version: 1,
+          operation: 'execute',
+          author: 'alice',
+          rootUrn: root.value.urn,
+        }),
+      });
+      await graph.upsertEdge({
+        from_urn: jobUrn,
+        to_urn: orphanV1Urn,
+        predicate: 'sg:hasGcExecution',
+        properties: {},
+      });
+
+      graph.armExecutionUpsertGate();
+      const executing = core.executeGcJob({ job_id: jobId, author: 'bob' });
+      await graph.waitForExecutionUpsertStart();
+      const duringExecute = await core.getGcJobExecutions({ gc_job_urn: jobUrn });
+      expect(duringExecute?.execution_version).toBe(1);
+      expect(duringExecute?.gc_job.properties).toMatchObject({ executed_by: 'bob' });
+      expect(duringExecute?.executions).toHaveLength(1);
+      expect(duringExecute?.executions[0]?.properties).toMatchObject({
+        author: 'bob',
+        recorded_at: duringExecute?.gc_job.properties['executed_at'],
+      });
+      graph.releaseExecutionUpsert();
+      const executed = await executing;
+      expect(executed.properties).toMatchObject({ executed_by: 'bob', execution_version: 1 });
+      expect((await graph.getNode(orphanV1Urn))?.properties).toMatchObject({ author: 'bob' });
+
+      // Replan window with a stale valid-shaped v2 orphan.
+      const replanJobId = 'window-replan';
+      const replanJobUrn = gcJobUrn(replanJobId);
+      await core.createGcJob({
+        job_id: replanJobId,
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: replanJobId, author: 'alice' });
+      const orphanV2Urn = gcJobExecutionUrn(replanJobId, 2);
+      await graph.upsertNode({
+        urn: orphanV2Urn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: gcExecutionSnapshot({
+          jobId: replanJobId,
+          version: 2,
+          operation: 'replan',
+          author: 'mallory',
+          rootUrn: root.value.urn,
+        }),
+      });
+      await graph.upsertEdge({
+        from_urn: replanJobUrn,
+        to_urn: orphanV2Urn,
+        predicate: 'sg:hasGcExecution',
+        properties: {},
+      });
+      graph.armExecutionUpsertGate();
+      const replanning = core.replanGcJob({
+        job_id: replanJobId,
+        author: 'bob',
+        expected_version: 1,
+      });
+      await graph.waitForExecutionUpsertStart();
+      const duringReplan = await core.getGcJobExecutions({ gc_job_urn: replanJobUrn });
+      expect(duringReplan?.execution_version).toBe(2);
+      expect(duringReplan?.executions).toHaveLength(2);
+      expect(duringReplan?.executions[1]?.properties).toMatchObject({
+        author: 'bob',
+        operation: 'replan',
+        execution_version: 2,
+      });
+      graph.releaseExecutionUpsert();
+      const replanned = await replanning;
+      expect(replanned.changed).toBe(true);
+      expect((await graph.getNode(orphanV2Urn))?.properties).toMatchObject({
+        author: 'bob',
+        operation: 'replan',
+        execution_version: 2,
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed on corrupted GC execution history state and ignores missing edges', async () => {
+    class HidingGraphStore extends InMemoryGraphStore {
+      hiddenUrns = new Set<string>();
+
+      override async getNode(urn: string) {
+        if (this.hiddenUrns.has(urn)) return null;
+        return await super.getNode(urn);
+      }
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-history-corrupt-'));
+    try {
+      const graph = new HidingGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-history-corrupt',
+        root_kind: 'release',
+      });
+      const jobId = 'history-corrupt-gc';
+      const jobUrn = gcJobUrn(jobId);
+      const v1Urn = gcJobExecutionUrn(jobId, 1);
+      const v2Urn = gcJobExecutionUrn(jobId, 2);
+      await core.createGcJob({
+        job_id: jobId,
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: jobId, author: 'alice' });
+      await core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 1 });
+
+      // Missing edges do not truncate canonical history.
+      await graph.deleteEdge(jobUrn, 'sg:hasGcExecution', v1Urn);
+      await graph.deleteEdge(jobUrn, 'sg:hasGcExecution', v2Urn);
+      const canonicalHistory = await core.getGcJobExecutions({ gc_job_urn: jobUrn });
+      expect(canonicalHistory?.execution_version).toBe(2);
+      expect(
+        canonicalHistory?.executions.map((entry) => entry.properties['execution_version']),
+      ).toEqual([1, 2]);
+
+      const job = await graph.getNode(jobUrn);
+      const v1 = await graph.getNode(v1Urn);
+      const v2 = await graph.getNode(v2Urn);
+      if (!job || !v1 || !v2) throw new Error('expected seeded GC execution state');
+
+      const jobMutations: Array<[string, Record<string, unknown>]> = [
+        ['execution version string', { execution_version: '2' }],
+        ['execution version null', { execution_version: null }],
+        ['execution version zero', { execution_version: 0 }],
+        ['execution version negative', { execution_version: -1 }],
+        ['execution version huge', { execution_version: 1_000_000_000 }],
+        ['execution version max safe', { execution_version: Number.MAX_SAFE_INTEGER }],
+        ['latest pointer wrong', { latest_execution_urn: gcJobExecutionUrn(jobId, 9) }],
+        ['execution count wrong', { execution_count: 7 }],
+        ['executed_by wrong', { executed_by: 'mallory' }],
+        ['executed_at wrong', { executed_at: '2000-01-01T00:00:00.000Z' }],
+        ['analyzed count wrong', { analyzed_root_count: 5 }],
+        ['candidate count wrong', { candidate_blob_count: 4 }],
+      ];
+      for (const [label, override] of jobMutations) {
+        await graph.upsertNode({
+          urn: jobUrn,
+          entity_type: 'GC_JOB',
+          properties: { ...cloneProperties(job.properties), ...override },
+        });
+        await expect(core.getGcJobExecutions({ gc_job_urn: jobUrn }), label).rejects.toMatchObject({
+          code: 'GC_JOB_EXECUTION_CONFLICT',
+        });
+        await expect(
+          core.executeGcJob({ job_id: jobId, author: 'alice' }),
+          label,
+        ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTE_CONFLICT' });
+        await expect(
+          core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 2 }),
+          label,
+        ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+        await graph.upsertNode(job);
+      }
+
+      const nodeMutations: Array<[string, Record<string, unknown>]> = [
+        ['author wrong type', { author: 123 }],
+        ['recorded_at non-ISO', { recorded_at: '1' }],
+        ['root summaries malformed', { root_summaries: 'nope' }],
+        [
+          'retention root urn garbage',
+          {
+            root_summaries: [
+              {
+                retention_root_urn: 'garbage',
+                candidate_blob_count: 0,
+                protected_blob_count: 0,
+                blocker_count: 0,
+              },
+            ],
+          },
+        ],
+        ['counts malformed', { candidate_blob_count: 9 }],
+      ];
+      for (const [label, override] of nodeMutations) {
+        await graph.upsertNode({
+          urn: v2Urn,
+          entity_type: 'GC_JOB_EXECUTION',
+          properties: { ...cloneProperties(v2.properties), ...override },
+        });
+        await expect(core.getGcJobExecutions({ gc_job_urn: jobUrn }), label).rejects.toMatchObject({
+          code: 'GC_JOB_EXECUTION_CONFLICT',
+        });
+        await expect(
+          core.executeGcJob({ job_id: jobId, author: 'alice' }),
+          label,
+        ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTE_CONFLICT' });
+        await expect(
+          core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 2 }),
+          label,
+        ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+        await graph.upsertNode(v2);
+      }
+
+      for (const badTimestamp of ['2026-02-31T00:00:00Z', '2026-01-01T24:00:00Z']) {
+        await graph.upsertNode({
+          urn: v2Urn,
+          entity_type: 'GC_JOB_EXECUTION',
+          properties: { ...cloneProperties(v2.properties), recorded_at: badTimestamp },
+        });
+        await graph.upsertNode({
+          urn: jobUrn,
+          entity_type: 'GC_JOB',
+          properties: { ...cloneProperties(job.properties), executed_at: badTimestamp },
+        });
+        await expect(
+          core.getGcJobExecutions({ gc_job_urn: jobUrn }),
+          badTimestamp,
+        ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTION_CONFLICT' });
+        await expect(
+          core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 2 }),
+          badTimestamp,
+        ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+        await graph.upsertNode(v2);
+        await graph.upsertNode(job);
+      }
+
+      // Missing latest or older nodes fail closed rather than returning
+      // partial history or accepting a replan.
+      graph.hiddenUrns.add(v2Urn);
+      await expect(core.getGcJobExecutions({ gc_job_urn: jobUrn })).rejects.toMatchObject({
+        code: 'GC_JOB_EXECUTION_CONFLICT',
+      });
+      await expect(
+        core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 2 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+      graph.hiddenUrns.delete(v2Urn);
+      graph.hiddenUrns.add(v1Urn);
+      await expect(core.getGcJobExecutions({ gc_job_urn: jobUrn })).rejects.toMatchObject({
+        code: 'GC_JOB_EXECUTION_CONFLICT',
+      });
+      graph.hiddenUrns.delete(v1Urn);
+
+      // Corrupted job_id/URN identity is rejected everywhere.
+      await graph.upsertNode({
+        urn: jobUrn,
+        entity_type: 'GC_JOB',
+        properties: { ...cloneProperties(job.properties), job_id: 'different-job-id' },
+      });
+      await expect(core.getGcJobExecutions({ gc_job_urn: jobUrn })).resolves.toBeNull();
+      await expect(
+        core.executeGcJob({ job_id: jobId, author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+      await expect(
+        core.replanGcJob({ job_id: jobId, author: 'bob', expected_version: 2 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects corrupt GC job identity and supports long retention-root URNs', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-identity-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const longRootId = 'r'.repeat(480);
+      const root = await core.createRetentionRoot({
+        root_id: longRootId,
+        root_kind: 'release',
+      });
+      expect(root.value.urn.length).toBeGreaterThan(500);
+      await core.createGcJob({
+        job_id: 'long-root-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'long-root-gc', author: 'alice' });
+      const longHistory = await core.getGcJobExecutions({
+        gc_job_urn: gcJobUrn('long-root-gc'),
+      });
+      expect(longHistory?.execution_version).toBe(1);
+      expect(longHistory?.executions[0]?.properties).toMatchObject({
+        root_summaries: [{ retention_root_urn: root.value.urn }],
+      });
+      const longReplan = await core.replanGcJob({
+        job_id: 'long-root-gc',
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(longReplan.changed).toBe(true);
+
+      const badExecUrn = gcJobUrn('bad-exec-id');
+      await graph.upsertNode({
+        urn: badExecUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: 'different-id',
+          author: 'alice',
+          status: 'planned',
+          created_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await expect(
+        core.executeGcJob({ job_id: 'bad-exec-id', author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+      expect(await graph.getNode(gcJobExecutionUrn('bad-exec-id', 1))).toBeNull();
+
+      const missingIdUrn = gcJobUrn('missing-id-job');
+      await graph.upsertNode({
+        urn: missingIdUrn,
+        entity_type: 'GC_JOB',
+        properties: { status: 'planned', author: 'alice' },
+      });
+      await expect(
+        core.executeGcJob({ job_id: 'missing-id-job', author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+      expect(await graph.getNode(gcJobExecutionUrn('missing-id-job', 1))).toBeNull();
+
+      const badReplanUrn = gcJobUrn('bad-replan-id');
+      await graph.upsertNode({
+        urn: badReplanUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: 'other-id',
+          status: 'completed',
+          execution_mode: 'plan_only',
+        },
+      });
+      await expect(
+        core.replanGcJob({ job_id: 'bad-replan-id', author: 'bob', expected_version: 0 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+      expect(await graph.getNode(gcJobExecutionUrn('bad-replan-id', 1))).toBeNull();
+      await expect(core.getGcJobExecutions({ gc_job_urn: badReplanUrn })).resolves.toBeNull();
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('converges slow concurrent replans and stale orphans without fixed timeout retries', async () => {
+    class DelayedExecutionUpsertGraphStore extends InMemoryGraphStore {
+      executionUpsertDelayMs = 0;
+
+      override async upsertNode(
+        node: Parameters<InMemoryGraphStore['upsertNode']>[0],
+      ): Promise<void> {
+        if (this.executionUpsertDelayMs > 0 && node.entity_type === 'GC_JOB_EXECUTION') {
+          await new Promise((resolve) => setTimeout(resolve, this.executionUpsertDelayMs));
+        }
+        await super.upsertNode(node);
+      }
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-slow-race-'));
+    try {
+      const graph = new DelayedExecutionUpsertGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-slow-race',
+        root_kind: 'release',
+      });
+      const jobId = 'slow-race-gc';
+      const jobUrn = gcJobUrn(jobId);
+      await core.createGcJob({
+        job_id: jobId,
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: jobId, author: 'alice' });
+      const staleV2Urn = gcJobExecutionUrn(jobId, 2);
+      await graph.upsertNode({
+        urn: staleV2Urn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: gcExecutionSnapshot({
+          jobId,
+          version: 2,
+          operation: 'replan',
+          author: 'mallory',
+          rootUrn: root.value.urn,
+        }),
+      });
+      await graph.upsertEdge({
+        from_urn: jobUrn,
+        to_urn: staleV2Urn,
+        predicate: 'sg:hasGcExecution',
+        properties: {},
+      });
+
+      graph.executionUpsertDelayMs = 40;
+      const payload = { job_id: jobId, author: 'bob', expected_version: 1 };
+      const results = await Promise.all([core.replanGcJob(payload), core.replanGcJob(payload)]);
+      expect(results.map((result) => result.changed).sort()).toEqual([false, true]);
+      expect(results.map((result) => result.execution_version)).toEqual([2, 2]);
+      graph.executionUpsertDelayMs = 0;
+      const history = await core.getGcJobExecutions({ gc_job_urn: jobUrn });
+      expect(
+        history?.executions.map((entry) => [
+          entry.properties['execution_version'],
+          entry.properties['author'],
+        ]),
+      ).toEqual([
+        [1, 'alice'],
+        [2, 'bob'],
+      ]);
+      expect((await graph.getNode(jobUrn))?.properties['pending_execution_snapshot']).toBeUndefined();
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('rejects malformed planned/legacy GC execution evidence', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-legacy-evidence-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+
+      const plannedId = 'planned-evidence-gc';
+      const plannedUrn = gcJobUrn(plannedId);
+      await graph.upsertNode({
+        urn: plannedUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: plannedId,
+          author: 'alice',
+          status: 'planned',
+          executed_by: 'x',
+          analyzed_root_count: 7,
+        },
+      });
+      await expect(core.getGcJobExecutions({ gc_job_urn: plannedUrn })).rejects.toMatchObject({
+        code: 'GC_JOB_EXECUTION_CONFLICT',
+      });
+      await expect(
+        core.executeGcJob({ job_id: plannedId, author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTE_CONFLICT' });
+      expect(await graph.getNode(gcJobExecutionUrn(plannedId, 1))).toBeNull();
+
+      const versionedPlannedId = 'planned-version-gc';
+      const versionedPlannedUrn = gcJobUrn(versionedPlannedId);
+      await graph.upsertNode({
+        urn: versionedPlannedUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: versionedPlannedId,
+          author: 'alice',
+          status: 'planned',
+          execution_version: 5,
+        },
+      });
+      await expect(
+        core.getGcJobExecutions({ gc_job_urn: versionedPlannedUrn }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTION_CONFLICT' });
+      await expect(
+        core.executeGcJob({ job_id: versionedPlannedId, author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTE_CONFLICT' });
+      expect(await graph.getNode(gcJobExecutionUrn(versionedPlannedId, 1))).toBeNull();
+
+      const badLegacyId = 'bad-legacy-evidence-gc';
+      const badLegacyUrn = gcJobUrn(badLegacyId);
+      await graph.upsertNode({
+        urn: badLegacyUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: badLegacyId,
+          status: 'completed',
+          executed_by: 123,
+        },
+      });
+      await expect(core.getGcJobExecutions({ gc_job_urn: badLegacyUrn })).rejects.toMatchObject({
+        code: 'GC_JOB_EXECUTION_CONFLICT',
+      });
+      await expect(
+        core.executeGcJob({ job_id: badLegacyId, author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTE_CONFLICT' });
+      await expect(
+        core.replanGcJob({ job_id: badLegacyId, author: 'alice', expected_version: 0 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+
+      const badLegacyDateId = 'bad-legacy-date-gc';
+      const badLegacyDateUrn = gcJobUrn(badLegacyDateId);
+      await graph.upsertNode({
+        urn: badLegacyDateUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: badLegacyDateId,
+          status: 'completed',
+          executed_by: 'alice',
+          executed_at: '2026-02-31T00:00:00Z',
+        },
+      });
+      await expect(
+        core.getGcJobExecutions({ gc_job_urn: badLegacyDateUrn }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_EXECUTION_CONFLICT' });
+      await expect(
+        core.replanGcJob({ job_id: badLegacyDateId, author: 'alice', expected_version: 0 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_REPLAN_CONFLICT' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('supports legacy raw GC job URNs for pre-existing special-character job ids', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-legacy-urn-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-legacy-urn',
+        root_kind: 'release',
+      });
+      const jobId = 'job/1';
+      const legacyUrn = `urn:sg:gc-job:${jobId}`;
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: jobId,
+          author: 'alice',
+          status: 'planned',
+          created_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: root.value.urn,
+        predicate: 'sg:analyzesRetentionRoot',
+        properties: {},
+      });
+      await expect(
+        core.getGcJobDetails({ gc_job_urn: gcJobUrn(jobId) }),
+      ).resolves.toMatchObject({
+        gc_job: { urn: legacyUrn, properties: { job_id: jobId } },
+      });
+      const recreated = await core.createGcJob({
+        job_id: jobId,
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      expect(recreated.created).toBe(false);
+      expect(recreated.value.urn).toBe(legacyUrn);
+      expect(await graph.getNode(gcJobUrn(jobId))).toBeNull();
+
+      const executed = await core.executeGcJob({ job_id: jobId, author: 'alice' });
+      expect(executed.urn).toBe(legacyUrn);
+      const history = await core.getGcJobExecutions({ gc_job_urn: gcJobUrn(jobId) });
+      expect(history?.execution_version).toBe(1);
+      expect(history?.gc_job.urn).toBe(legacyUrn);
+      expect(history?.executions[0]?.urn).toBe(gcJobExecutionUrn(jobId, 1));
+      expect(history?.executions[0]?.properties['job_urn']).toBe(legacyUrn);
+      const replanned = await core.replanGcJob({
+        job_id: jobId,
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(replanned.changed).toBe(true);
+      expect(replanned.value.urn).toBe(legacyUrn);
+      const history2 = await core.getGcJobExecutions({ gc_job_urn: gcJobUrn(jobId) });
+      expect(
+        history2?.executions.map((entry) => entry.properties['execution_version']),
+      ).toEqual([1, 2]);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('sorts GC execution root summaries deterministically for collation-equal root ids', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-sort-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const rootA = await core.createRetentionRoot({
+        root_id: 'caf\u00e9',
+        root_kind: 'release',
+      });
+      const rootB = await core.createRetentionRoot({
+        root_id: 'cafe\u0301',
+        root_kind: 'release',
+      });
+      expect(rootA.value.urn).not.toBe(rootB.value.urn);
+      await core.createGcJob({
+        job_id: 'unicode-root-gc',
+        author: 'alice',
+        retention_root_urns: [rootA.value.urn, rootB.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'unicode-root-gc', author: 'alice' });
+      const history = await core.getGcJobExecutions({
+        gc_job_urn: gcJobUrn('unicode-root-gc'),
+      });
+      expect(history?.execution_version).toBe(1);
+      expect(history?.executions[0]?.properties['root_summaries']).toHaveLength(2);
+      const replanned = await core.replanGcJob({
+        job_id: 'unicode-root-gc',
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(replanned.changed).toBe(true);
+      expect(replanned.execution_version).toBe(2);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('does not confuse percent-looking GC job ids with legacy raw URNs', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-percent-id-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-percent',
+        root_kind: 'release',
+      });
+      const legacyId = 'a%20b';
+      const legacyUrn = `urn:sg:gc-job:${legacyId}`;
+      await graph.upsertNode({
+        urn: legacyUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: legacyId,
+          author: 'alice',
+          status: 'planned',
+          created_at: '2026-02-01T00:00:00Z',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: legacyUrn,
+        to_urn: root.value.urn,
+        predicate: 'sg:analyzesRetentionRoot',
+        properties: {},
+      });
+
+      // The canonical URN for "a b" collides textually with the legacy raw
+      // URN for "a%20b"; identity checks must not resolve the wrong job.
+      await expect(
+        core.getGcJobDetails({ gc_job_urn: gcJobUrn('a b') }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getGcJobExecutions({ gc_job_urn: gcJobUrn('a b') }),
+      ).resolves.toBeNull();
+      await expect(
+        core.executeGcJob({ job_id: 'a b', author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+      const created = await core.createGcJob({
+        job_id: 'a b',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      expect(created.created).toBe(true);
+      expect(created.value.urn).toBe('urn:sg:gc-job:a b');
+      await expect(
+        core.getGcJobDetails({ gc_job_urn: gcJobUrn('a b') }),
+      ).resolves.toMatchObject({ gc_job: { properties: { job_id: 'a b' } } });
+      await expect(
+        core.getGcJobDetails({ gc_job_urn: gcJobUrn(legacyId) }),
+      ).resolves.toMatchObject({
+        gc_job: { urn: legacyUrn, properties: { job_id: legacyId } },
+      });
+      const executed = await core.executeGcJob({ job_id: 'a b', author: 'alice' });
+      expect(executed.urn).toBe('urn:sg:gc-job:a b');
+      const history = await core.getGcJobExecutions({ gc_job_urn: gcJobUrn('a b') });
+      expect(history?.execution_version).toBe(1);
+      expect(history?.gc_job.urn).toBe('urn:sg:gc-job:a b');
+      await expect(
+        core.executeGcJob({ job_id: legacyId, author: 'alice' }),
+      ).resolves.toMatchObject({
+        urn: legacyUrn,
+        properties: { job_id: legacyId, executed_by: 'alice' },
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects lone-surrogate GC job ids cleanly instead of throwing URIError', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-surrogate-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-surrogate',
+        root_kind: 'release',
+      });
+      await expect(
+        core.createGcJob({
+          job_id: 'bad\ud800id',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+      await expect(
+        core.executeGcJob({ job_id: 'bad\ud800id', author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+      await expect(
+        core.replanGcJob({ job_id: 'bad\ud800id', author: 'alice', expected_version: 0 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_NOT_FOUND' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts legacy localeCompare-sorted execution root summaries', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-legacy-order-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const rootA = await core.createRetentionRoot({
+        root_id: 'root-a',
+        root_kind: 'release',
+      });
+      const rootB = await core.createRetentionRoot({
+        root_id: 'root-B',
+        root_kind: 'release',
+      });
+      const jobId = 'legacy-order-gc';
+      const jobUrn = gcJobUrn(jobId);
+      const executionUrn = gcJobExecutionUrn(jobId, 1);
+      const recordedAt = '2026-12-01T00:00:00.000Z';
+      const legacySummaries = [
+        {
+          retention_root_urn: rootA.value.urn,
+          candidate_blob_count: 0,
+          protected_blob_count: 0,
+          blocker_count: 0,
+        },
+        {
+          retention_root_urn: rootB.value.urn,
+          candidate_blob_count: 0,
+          protected_blob_count: 0,
+          blocker_count: 0,
+        },
+      ];
+      // a0ad169 sorted with localeCompare (root-a before root-B), which is
+      // not UTF-16 code-unit order.
+      expect(legacySummaries[0]!.retention_root_urn.localeCompare(legacySummaries[1]!.retention_root_urn)).toBeLessThan(0);
+      expect(legacySummaries[0]!.retention_root_urn < legacySummaries[1]!.retention_root_urn).toBe(false);
+      await graph.upsertNode({
+        urn: jobUrn,
+        entity_type: 'GC_JOB',
+        properties: {
+          job_id: jobId,
+          author: 'alice',
+          status: 'completed',
+          executed_by: 'alice',
+          executed_at: recordedAt,
+          execution_mode: 'plan_only',
+          analyzed_root_count: 2,
+          candidate_blob_count: 0,
+          protected_blob_count: 0,
+          blocker_count: 0,
+          execution_version: 1,
+          execution_count: 1,
+          latest_execution_urn: executionUrn,
+        },
+      });
+      await graph.upsertNode({
+        urn: executionUrn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: {
+          job_id: jobId,
+          job_urn: jobUrn,
+          execution_version: 1,
+          operation: 'execute',
+          execution_mode: 'plan_only',
+          author: 'alice',
+          recorded_at: recordedAt,
+          analyzed_root_count: 2,
+          candidate_blob_count: 0,
+          protected_blob_count: 0,
+          blocker_count: 0,
+          root_summaries: legacySummaries,
+        },
+      });
+      const history = await core.getGcJobExecutions({ gc_job_urn: jobUrn });
+      expect(history?.execution_version).toBe(1);
+      expect(history?.executions).toHaveLength(1);
+      const replanned = await core.replanGcJob({
+        job_id: jobId,
+        author: 'bob',
+        expected_version: 1,
+      });
+      expect(replanned.changed).toBe(true);
+      expect(replanned.execution_version).toBe(2);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
 
 });

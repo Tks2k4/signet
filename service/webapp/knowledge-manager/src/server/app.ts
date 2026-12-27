@@ -64,6 +64,7 @@ import {
   type TimeAwareArtifactManifestDetails,
   type TimeAwareCommitDetails,
   type TimeAwareGcJobDetails,
+  type TimeAwareGcJobExecutions,
   type TimeAwareGcPlanPreview,
   type TimeAwareRefDetails,
   type TimeAwareRefHistory,
@@ -1022,6 +1023,7 @@ codeVerifier,
         gcPlanPreview?: TimeAwareGcPlanPreview;
         manifestDetails?: TimeAwareArtifactManifestDetails;
         gcJobDetails?: TimeAwareGcJobDetails;
+        gcJobExecutions?: TimeAwareGcJobExecutions;
         error?: string;
       },
       status: 200 | 400 | 401 | 403 | 404 | 409 | 500 | 502 | 503 | 504 = 200,
@@ -1038,6 +1040,9 @@ codeVerifier,
           ...(extra.gcPlanPreview !== undefined ? { gcPlanPreview: extra.gcPlanPreview } : {}),
           ...(extra.manifestDetails !== undefined ? { manifestDetails: extra.manifestDetails } : {}),
           ...(extra.gcJobDetails !== undefined ? { gcJobDetails: extra.gcJobDetails } : {}),
+          ...(extra.gcJobExecutions !== undefined
+            ? { gcJobExecutions: extra.gcJobExecutions }
+            : {}),
           ...(extra.error !== undefined ? { error: extra.error } : {}),
           page,
         }),
@@ -1103,6 +1108,9 @@ codeVerifier,
     const gcJobDetails = values.gcJobId
       ? await attempt(() => deps.registryApi.getGcJob(values.gcJobId))
       : undefined;
+    const gcJobExecutions = values.gcJobId
+      ? await attempt(() => deps.registryApi.listGcJobExecutions(values.gcJobId))
+      : undefined;
 
     const uniqueErrors = [...new Set(readErrors)];
     return render(
@@ -1114,6 +1122,7 @@ codeVerifier,
         ...(gcPlanPreview !== undefined ? { gcPlanPreview } : {}),
         ...(manifestDetails !== undefined ? { manifestDetails } : {}),
         ...(gcJobDetails !== undefined ? { gcJobDetails } : {}),
+        ...(gcJobExecutions !== undefined ? { gcJobExecutions } : {}),
         ...(uniqueErrors.length > 0 ? { error: uniqueErrors.join(' ') } : {}),
       },
       readStatus,

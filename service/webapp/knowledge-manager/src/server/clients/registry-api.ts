@@ -976,6 +976,12 @@ export type TimeAwareGcJobDetails = {
   retention_roots: TimeAwareSummary[];
 };
 
+export type TimeAwareGcJobExecutions = {
+  gc_job: TimeAwareSummary;
+  execution_version: number;
+  executions: TimeAwareSummary[];
+};
+
 export type TimeAwareGcPlanReason = {
   code: string;
   detail: string;
@@ -1649,6 +1655,7 @@ export interface RegistryApiClient {
   ): Promise<TimeAwareGcPlanPreview>;
   listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }>;
   getGcJob(jobId: string): Promise<TimeAwareGcJobDetails>;
+  listGcJobExecutions(jobId: string): Promise<TimeAwareGcJobExecutions>;
   getArtifactRetention(sha256: string): Promise<RegistryArtifactRetention>;
   fetchArtifactBytes(sha256: string): Promise<ArtifactBytesFetch>;
   listSkillAttestations(
@@ -2226,6 +2233,12 @@ export class HttpRegistryApiClient implements RegistryApiClient {
 
   async getGcJob(jobId: string): Promise<TimeAwareGcJobDetails> {
     return await this.fetchJson(`/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}`);
+  }
+
+  async listGcJobExecutions(jobId: string): Promise<TimeAwareGcJobExecutions> {
+    return await this.fetchJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/executions`,
+    );
   }
 
   async getArtifactRetention(sha256: string): Promise<RegistryArtifactRetention> {

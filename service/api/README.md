@@ -216,6 +216,7 @@ graph/subgraph are all implemented and documented in the reference.
 - `GET /v1/governance-log/replay`
 - `POST /v1/time-aware/gc-jobs`
 - `POST /v1/time-aware/gc-jobs/:jobId/execute`
+- `POST /v1/time-aware/gc-jobs/:jobId/replan`
 - `GET /v1/time-aware/commits`
 - `GET /v1/time-aware/commits/:commitId`
 - `GET /v1/time-aware/refs`
@@ -235,6 +236,7 @@ graph/subgraph are all implemented and documented in the reference.
 - `GET /v1/time-aware/retention-roots/:rootId/gc-plan`
 - `GET /v1/time-aware/gc-jobs`
 - `GET /v1/time-aware/gc-jobs/:jobId`
+- `GET /v1/time-aware/gc-jobs/:jobId/executions`
 - `POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft`
 
 ### Current write trust boundary
@@ -273,6 +275,7 @@ Protected write routes today:
 - `POST /v1/de-facto-terms/:term/review`
 - `POST /v1/time-aware/gc-jobs`
 - `POST /v1/time-aware/gc-jobs/:jobId/execute`
+- `POST /v1/time-aware/gc-jobs/:jobId/replan`
 - `POST /v1/time-aware/refs/:refName/move`
 - `POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft`
 
@@ -396,6 +399,8 @@ Current scope:
 - analyze a retention root across direct and inherited commit retention plus commit-linked manifests/blobs
 - preview a read-only GC plan from a retention root
 - list GC jobs and get GC job details (linked retention roots and plan-only execution state)
+- execute GC jobs with immutable versioned plan-only execution snapshots and replan completed jobs with optimistic execution versions (no physical deletion)
+- read version-sorted GC job execution history with per-root summaries
 - create a draft workspace from a ref
 
 Temporal query operators now supported on commit- and pointer-backed time-aware reads:
@@ -416,7 +421,9 @@ Current behavior:
 - `POST /v1/time-aware/refs/:refName/move` requires `time-aware:write`, guards ref advancement with a conditional exact-properties compare-and-swap and optimistic `expected_version`, appends immutable `POINTER_HISTORY` snapshots (`urn:sg:pointer-history:ref:<encoded-ref-name>:v<n>`, `sg:hasPointerHistory`), reconciles target/history edges to the current pointer version, validates/re-links a legacy baseline snapshot, and replays the exact same move idempotently with the previous `expected_version` (`moved:false`); stale replays after a newer move or conflicting transitions fail 409. `GET /v1/time-aware/refs/:refName/history` returns version-sorted snapshots with optional temporal filtering of snapshot metadata and target commit visibility
 - `GET /v1/time-aware/retention-roots/:rootId/analysis` applies temporal filtering before ancestry/manifests/blob reachability are expanded and honors pointer temporal metadata in pointer sets
 - `POST /v1/time-aware/workspaces/:workspaceId/transition` requires `time-aware:write`, validates `active`→`promoted`/`abandoned` transitions with optimistic `expected_version`, appends immutable `POINTER_HISTORY` snapshots (`urn:sg:pointer-history:workspace:<encoded-workspace-id>:v<n>`, `sg:hasPointerHistory`) including previous/resulting status, promotion path, base commit, author, temporal window, and idempotent replay (`changed:false`); legacy workspaces capture a `baseline` v1 snapshot on first transition; terminal/stale/conflicting transitions fail 409 `WORKSPACE_LIFECYCLE_CONFLICT`; `GET /v1/time-aware/workspaces/:workspaceId/history` returns version-sorted snapshots with optional temporal filtering
-- `GET /v1/time-aware/retention-roots/:rootId/analysis` applies temporal filtering before ancestry/manifests/blob reachability are expanded and honors pointer temporal metadata in pointer sets
+- `POST /v1/time-aware/gc-jobs/:jobId/execute` advances a planned job with CAS semantics using a frozen pending snapshot, materializes the immutable `GC_JOB_EXECUTION` v1 snapshot (`urn:sg:gc-job-execution:<encoded-job-id>:v1`, `sg:hasGcExecution`) with plan-only counts and per-root summaries, heals pending materialization on retry, validates completed state, and stays idempotent on re-execution (corrupt completed state fails 409 `GC_JOB_EXECUTE_CONFLICT`)
+- `POST /v1/time-aware/gc-jobs/:jobId/replan` requires `time-aware:write`, a completed job, and optimistic `expected_version` (legacy completed jobs default to 0; unknown body fields are rejected), recomputes the plan-only snapshot, appends immutable execution versions, validates the existing execution chain and job latest execution state, replays exactly idempotently (`changed:false`), and fails stale/terminal/conflicting/planned/corrupted-chain requests with 409 `GC_JOB_REPLAN_CONFLICT`; failed node materialization is recovered from the frozen pending snapshot; no bytes are deleted or reclaimed
+- `GET /v1/time-aware/gc-jobs/:jobId/executions` returns `{ gc_job, execution_version, executions }` sorted by execution version ascending by validating the canonical chain `1..execution_version` (missing jobs 404 `GC_JOB_NOT_FOUND`; corrupted job identity/latest state or missing/invalid snapshots 409 `GC_JOB_EXECUTION_CONFLICT`)
 - `GET /v1/time-aware/retention-roots/:rootId/gc-plan` derives protected sets, global candidate manifests/blobs, and blockers from the current retention graph under the same temporal query, including pointer temporal metadata; workspace blockers exclude explicit terminal `promoted`/`abandoned` workspaces while legacy/unknown statuses block fail-safe
 
 Current time-aware backing concepts:
@@ -429,6 +436,7 @@ Current time-aware backing concepts:
 - `ARTIFACT_MANIFEST`
 - `RETENTION_ROOT`
 - `GC_JOB`
+- `GC_JOB_EXECUTION`
 
 Ref move example:
 

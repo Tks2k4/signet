@@ -202,6 +202,7 @@ describe('MCP transport blackbox e2e', () => {
           'registry.analyze_retention_root',
           'registry.preview_gc_plan',
           'registry.list_gc_jobs',
+          'registry.list_gc_job_executions',
           'registry.list_advisories',
           'registry.get_advisory',
           'registry.list_policy_packages',

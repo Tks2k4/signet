@@ -526,6 +526,8 @@ export function buildApp(deps: AppDependencies) {
         'GET /v1/time-aware/retention-roots/:rootId/gc-plan',
         'GET /v1/time-aware/gc-jobs',
         'GET /v1/time-aware/gc-jobs/:jobId',
+        'GET /v1/time-aware/gc-jobs/:jobId/executions',
+        'POST /v1/time-aware/gc-jobs/:jobId/replan',
         'GET /v1/graph/subgraph',
         'POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft',
       ],

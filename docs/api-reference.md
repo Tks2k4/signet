@@ -961,10 +961,11 @@ before that recheck creates none), and execution always evaluates the
 operator-current ontology at execution time and records that execution
 snapshot separately from the declaration origin/source provenance. Job
 creation itself is a planned, non-destructive `revalidate` write only:
-execution remains an explicit `POST /v1/revalidation-jobs/{jobId}/execute`
-call under the normal `revalidation:write`, namespace-authority, actor, and
-claim semantics (opt-in `mode: "recertify"` remains an explicit job request),
-and no job executes automatically from this trigger.
+execution happens through an explicit `POST /v1/revalidation-jobs/{jobId}/execute`
+call or the opt-in bounded scheduled drain below under the normal
+`revalidation:write`, namespace-authority, actor, and claim semantics (opt-in
+`mode: "recertify"` remains an explicit job request), and no job executes
+automatically from this trigger alone.
 
 The head and its immutable CAS history are operator evidence only. Creating a
 newer package, changing lineage, or promoting a de-facto term never advances the
@@ -1027,9 +1028,9 @@ The read-only MCP tool `registry.get_ontology_drift` and the typed SDK clients
 comparison (explicit target or operator-current; non-comparison postures never
 fall back to latest). Accepted current-head declarations now automatically
 create a deterministic planned, non-destructive `ontology_impact` revalidation
-job (see the current-declaration section above); automatic job execution and
-opt-in `mode: "recertify"` execution remain explicit (scheduled recertification
-jobs are available separately).
+job (see the current-declaration section above); execution is explicit or via
+the opt-in bounded scheduled drain, and opt-in `mode: "recertify"` execution
+remains explicit (scheduled recertification jobs are available separately).
 
 Policy packages come in two authoring formats, selected with
 `shapes_format`:
@@ -1425,6 +1426,7 @@ CAS + graph data and is excluded from canonical publication/RDF signatures.
 | GET | `/v1/revalidation-jobs` | List scheduled revalidation/recertification jobs |
 | POST | `/v1/revalidation-jobs` | Create a bounded job (`revalidation:write`; `scope=due|approaching|all|ontology_impact`, `mode=revalidate|recertify`) |
 | GET | `/v1/revalidation-jobs/{jobId}` | Get a revalidation/recertification job |
+| POST | `/v1/revalidation-jobs/drain-planned-ontology-impact` | Drain up to `limit` (1–100, default 25) eligible planned automatic ontology-impact `revalidate` jobs (`revalidation:write`; full namespace span required under namespace enforcement) |
 | POST | `/v1/revalidation-jobs/{jobId}/execute` | Execute a job (`revalidation:write`; idempotent on replay) |
 
 The read-only recertification/revalidation reads (`GET /v1/recertification/queue`,
@@ -1538,8 +1540,62 @@ current declaration/ontology snapshot, and per-candidate outcomes. Accepted
 current-head ontology declarations automatically create a deterministic planned
 revalidation job for the declared kind (`origin: "ontology_current_declaration"`,
 `source_declaration_*` provenance properties, `mode: "revalidate"`, limit 25;
-see the current-declaration section above); execution remains explicit and
-`mode: "recertify"` jobs are still explicit API writes.
+see the current-declaration section above); execution is explicit or via the
+opt-in scheduled drain for current-head auto jobs, and `mode: "recertify"` jobs
+are still explicit API writes.
+
+Automatic jobs are global governance triggers: when namespace enforcement is
+enabled, executing one directly or draining automatic jobs requires authority
+spanning every configured namespace (`all_namespaces`, e.g. a platform admin or
+the internal scheduled runner). A namespace-restricted principal receives
+`403 REVALIDATION_JOB_NAMESPACE_FORBIDDEN` before any claim, so it can never
+complete an automatic job with partial or zero candidate coverage. Direct
+execution of an automatic job also fails closed with
+`409 ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE` when its source declaration is
+no longer the current head (or its source-declaration metadata is missing or
+invalid), `409 REVALIDATION_JOB_EXECUTE_CONFLICT` when an automatic-origin
+record is not a revalidate ontology-impact job, and
+`400 ONTOLOGY_CURRENT_INVALID` on invalid current-declaration posture.
+
+`POST /v1/revalidation-jobs/drain-planned-ontology-impact` accepts
+`{ author, limit? }` (`limit` 1–100, default 25; the body `limit` must be a
+JSON integer) and requires `revalidation:write`; the authenticated principal
+supplies namespace/actor authority exactly as job execution does. Under
+namespace enforcement, a principal without full configured namespace span
+receives `403 REVALIDATION_JOB_NAMESPACE_FORBIDDEN` and no jobs are executed.
+Any invalid current-declaration posture fails the drain closed with
+`400 ONTOLOGY_CURRENT_INVALID` before executing any job (it is never silently
+counted as stale). Job selection pages through `REVALIDATION_JOB` records in
+bounded pages of 200 and fails closed with `413
+REVALIDATION_JOB_DRAIN_SCAN_LIMIT` if more than 5,000 records exist; only the
+affected ontology kind is re-verified before each attempted job. The endpoint
+selects only planned jobs with
+`origin: "ontology_current_declaration"`, `scope: "ontology_impact"`, and
+`mode: "revalidate"` (explicit recertify jobs are never drained), then keeps
+only jobs whose `ontology_kind` current declaration is still `declared` with
+`declaration_sha256` matching the job's `source_declaration_sha256`
+(stale/superseded/cleared-declaration jobs are counted in
+`stale_skipped_count` and left planned). It attempts up to `limit` eligible
+jobs (oldest `created_at` first, then URN), rechecks the current declaration
+before each job, executes them through the same normal job execution path, and
+returns `{ max_jobs, planned_auto_count, eligible_count, stale_skipped_count,
+attempted_count, completed_count, failed_count, skipped_count, deferred_count,
+results }`; `results` records per-job
+`job_id`/`ontology_kind`/`source_declaration_sha256`/`outcome` plus completion
+counts or structured `error_code`/`error`. `outcome` is `completed`, `failed`,
+or `skipped` (a declaration that changed mid-drain yields
+`ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE`; a concurrent executor/status
+conflict yields `REVALIDATION_JOB_EXECUTE_CONFLICT` and is never counted as a
+scheduled failure). `completed_count + failed_count + skipped_count =
+attempted_count`, and `deferred_count = eligible_count - attempted_count`.
+Revisioned jobs released after a post-claim failure return to `planned` so they
+can be retried; per-job failures are reported in `failed_count` with HTTP 200
+so the caller/scheduler can decide how to surface them, while a hard process
+abort during execution can still leave a job `running` (no stale-lease
+recovery is implemented) and legacy non-revisioned jobs have no revision to
+release and remain `running` with their one-way claim node after a post-claim
+failure. The endpoint performs no other job execution, and automatic
+recertification remains explicit.
 
 Job idempotency/conflict checks include `mode`, the ontology-impact target
 fields, internal origin/source-declaration provenance when present, and the
@@ -1554,8 +1610,19 @@ routes require the `revalidation:write` API-key scope (legacy `write`/`lifecycle
 keys retain full access). The Helm CronJob (`revalidation.mode: recertify`) and
 the Cloudflare scheduled runner (`REVALIDATION_MODE=recertify`) expose the same
 opt-in (default `revalidate`) queue-scoped modes; they do not create
-ontology-impact-targeted jobs automatically. Read job records remain read-only
-and never execute or renew anything.
+ontology-impact-targeted jobs automatically. Both scheduled runners accept an
+opt-in `revalidation.executePlannedOntologyImpact: true` /
+`REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT=true` flag (default false;
+invalid values fail closed before creating/executing the normal queue job) that
+calls this drain endpoint (Helm) or the same in-process core drain (Cloudflare,
+which has full configured namespace span) and rejects the scheduled invocation
+if the drain reports failed jobs or encounters an error (stale/claim-conflict
+`skipped` outcomes do not fail it). Under namespace enforcement, the Helm
+CronJob's API key has one immutable namespace and must therefore cover the
+configured namespace set (e.g. a `global`-only deployment); otherwise its drain
+call fails closed with `403 REVALIDATION_JOB_NAMESPACE_FORBIDDEN` and the
+scheduled job exits non-zero. Read job records remain read-only and never
+execute or renew anything.
 
 #### Advisory ontology recertification impact
 
@@ -1627,8 +1694,9 @@ read-only advisory surfaces; explicit ontology-impact-targeted
 revalidation/recertification jobs (`POST /v1/revalidation-jobs` with
 `scope: "ontology_impact"`) select certified drift rows separately without
 rebinding ontology; accepted current-head declarations automatically create a
-deterministic planned revalidation job for their kind (execution remains
-explicit), while automatic job execution/recertification and corpus-wide
+deterministic planned revalidation job for their kind (executed explicitly or
+by the opt-in bounded scheduled current-head drain; scheduled recertification
+stays explicit), while automatic recertification and corpus-wide
 latest-report inference remain deferred (queue- and impact-scoped scheduled
 recertification jobs are delivered separately); the
 attention inbox surfaces

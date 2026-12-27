@@ -7413,6 +7413,23 @@ export class DefaultRegistryService implements RegistryService {
       ontology_kind: node.properties['ontology_kind'],
       base_ontology_version: node.properties['base_ontology_version'],
     });
+    const automaticOrigin =
+      stringOrUndefined(node.properties['origin']) === 'ontology_current_declaration';
+    if (automaticOrigin) {
+      if (input.authority?.namespace_enforcement && !input.authority.all_namespaces) {
+        throw new RegistryCoreError(
+          'REVALIDATION_JOB_NAMESPACE_FORBIDDEN',
+          'Automatic ontology-impact jobs require global namespace authority.',
+        );
+      }
+      if (scope !== 'ontology_impact' || mode !== 'revalidate') {
+        throw new RegistryCoreError(
+          'REVALIDATION_JOB_EXECUTE_CONFLICT',
+          'Automatic ontology-impact jobs must be revalidate ontology-impact jobs.',
+        );
+      }
+      await this.assertAutomaticJobSourceCurrent(node);
+    }
     const actor = input.authority?.actor ?? input.author;
     const claimedAt = nowIso();
     // Durable claim BEFORE any per-version side effects so concurrent execute
@@ -7487,6 +7504,41 @@ export class DefaultRegistryService implements RegistryService {
       };
       await this.deps.graph.upsertNode(node);
     }
+    try {
+      return await this.runClaimedRevalidationJob({
+        urn,
+        node,
+        job_id: input.job_id,
+        author: input.author,
+        ...(input.authority ? { authority: input.authority } : {}),
+        mode,
+        scope,
+        ontologyTarget,
+        actor,
+        automaticOrigin,
+      });
+    } catch (err) {
+      await this.releaseRevalidationJobClaimAfterFailure(node);
+      throw err;
+    }
+  }
+
+  private async runClaimedRevalidationJob(input: {
+    urn: string;
+    node: GraphNode;
+    job_id: string;
+    author: string;
+    authority?: import('../ports/registry-service.js').RegistryRevalidationJobAuthority;
+    mode: import('../ports/registry-service.js').RegistryRevalidationJobMode;
+    scope: import('../ports/registry-service.js').RegistryRevalidationJobScope;
+    ontologyTarget: {
+      ontology_kind?: import('../ports/registry-service.js').OntologyCurrentKind;
+      base_ontology_version?: string;
+    };
+    actor: string;
+    automaticOrigin: boolean;
+  }): Promise<import('../ports/registry-service.js').RegistryRevalidationJobSummary> {
+    const { urn, node, mode, scope, ontologyTarget, actor, automaticOrigin } = input;
     const entityType =
       (stringOrUndefined(node.properties['entity_type']) as 'skill' | 'agent' | 'all' | undefined) ?? 'all';
     const limit = clampRevalidationLimit(
@@ -7505,23 +7557,30 @@ export class DefaultRegistryService implements RegistryService {
     } | null = null;
     let candidates: RevalidationJobCandidate[];
     if (scope === 'ontology_impact') {
-      try {
-        ontologySelection = await this.selectOntologyImpactJobCandidates({
-          ontology_kind: ontologyTarget.ontology_kind!,
-          ...(ontologyTarget.base_ontology_version !== undefined
-            ? { base_ontology_version: ontologyTarget.base_ontology_version }
-            : {}),
-          entity_type: entityType,
-          limit,
-          mode,
-          allowedNamespaces,
-        });
-        candidates = ontologySelection.candidates;
-      } catch (err) {
-        // Candidate selection is read-only and precedes all per-version side
-        // effects; release the revisioned claim so the job can be retried.
-        await this.releaseRevalidationJobClaim(node);
-        throw err;
+      ontologySelection = await this.selectOntologyImpactJobCandidates({
+        ontology_kind: ontologyTarget.ontology_kind!,
+        ...(ontologyTarget.base_ontology_version !== undefined
+          ? { base_ontology_version: ontologyTarget.base_ontology_version }
+          : {}),
+        entity_type: entityType,
+        limit,
+        mode,
+        allowedNamespaces,
+      });
+      candidates = ontologySelection.candidates;
+      if (automaticOrigin) {
+        const expectedDeclarationSha256 = stringOrUndefined(
+          node.properties['source_declaration_sha256'],
+        );
+        if (
+          !expectedDeclarationSha256 ||
+          ontologySelection.snapshot.declaration_sha256 !== expectedDeclarationSha256
+        ) {
+          throw new RegistryCoreError(
+            'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE',
+            'Automatic ontology-impact job source declaration changed during execution.',
+          );
+        }
       }
     } else {
       const queue = await this.getRecertificationQueue({
@@ -7828,9 +7887,54 @@ export class DefaultRegistryService implements RegistryService {
     };
   }
 
-  private async releaseRevalidationJobClaim(
-    node: import('../../domain/signet/db/graph/freeform/registry/graph-store.js').GraphNode,
-  ): Promise<void> {
+  private async assertAutomaticJobSourceCurrent(node: GraphNode): Promise<void> {
+    const ontologyKind = node.properties['ontology_kind'];
+    const sourceDeclarationSha256 = stringOrUndefined(
+      node.properties['source_declaration_sha256'],
+    );
+    if (
+      (ontologyKind !== 'skill_area' && ontologyKind !== 'registry_shape') ||
+      !sourceDeclarationSha256
+    ) {
+      throw new RegistryCoreError(
+        'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE',
+        'Automatic ontology-impact job has no verifiable source declaration.',
+      );
+    }
+    const current = await this.ontologyCurrent.get(ontologyKind);
+    if (current.status === 'invalid') {
+      throw new RegistryCoreError(
+        'ONTOLOGY_CURRENT_INVALID',
+        current.reason ?? 'Current ontology declaration posture is invalid.',
+      );
+    }
+    if (
+      current.status !== 'declared' ||
+      current.current_declaration?.declaration_sha256 !== sourceDeclarationSha256
+    ) {
+      throw new RegistryCoreError(
+        'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE',
+        'Automatic ontology-impact job source declaration is no longer the current head.',
+      );
+    }
+  }
+
+  private async releaseRevalidationJobClaimAfterFailure(node: GraphNode): Promise<void> {
+    const revision = node.properties['revision'];
+    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+      // Legacy non-revisioned jobs use a one-way claim node; there is no
+      // revision to release.
+      return;
+    }
+    try {
+      await this.releaseRevalidationJobClaim(node);
+    } catch {
+      // Preserve the original execution failure; a concurrent state change
+      // may already have moved the job on.
+    }
+  }
+
+  private async releaseRevalidationJobClaim(node: GraphNode): Promise<void> {
     const revision = node.properties['revision'];
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
       throw new RegistryCoreError(
@@ -7850,9 +7954,272 @@ export class DefaultRegistryService implements RegistryService {
     if (!released.updated) {
       throw new RegistryCoreError(
         'REVALIDATION_JOB_EXECUTE_CONFLICT',
-        'Revalidation job state changed while releasing failed candidate selection.',
+        'Revalidation job state changed while releasing failed execution.',
       );
     }
+  }
+
+  private async currentOntologyStatusByKind(): Promise<
+    Map<
+      import('../ports/registry-service.js').OntologyCurrentKind,
+      import('../ports/registry-service.js').RegistryOntologyCurrentStatus
+    >
+  > {
+    const current = await this.ontologyCurrent.list();
+    for (const status of current.ontology_current) {
+      if (status.status === 'invalid') {
+        throw new RegistryCoreError(
+          'ONTOLOGY_CURRENT_INVALID',
+          status.reason ?? `Current ontology declaration posture for ${status.ontology_kind} is invalid.`,
+        );
+      }
+    }
+    return new Map(current.ontology_current.map((status) => [status.ontology_kind, status]));
+  }
+
+  private async currentOntologyStatusForKind(
+    kind: import('../ports/registry-service.js').OntologyCurrentKind,
+  ): Promise<import('../ports/registry-service.js').RegistryOntologyCurrentStatus> {
+    const status = await this.ontologyCurrent.get(kind);
+    if (status.status === 'invalid') {
+      throw new RegistryCoreError(
+        'ONTOLOGY_CURRENT_INVALID',
+        status.reason ?? `Current ontology declaration posture for ${kind} is invalid.`,
+      );
+    }
+    return status;
+  }
+
+  async drainPlannedOntologyImpactJobs(input: {
+    author: string;
+    authority?: import('../ports/registry-service.js').RegistryRevalidationJobAuthority;
+    limit?: number;
+  }): Promise<import('../ports/registry-service.js').RegistryOntologyImpactJobDrainResult> {
+    if (input.authority?.namespace_enforcement && !input.authority.all_namespaces) {
+      throw new RegistryCoreError(
+        'REVALIDATION_JOB_NAMESPACE_FORBIDDEN',
+        'Ontology-impact drain requires global namespace authority.',
+      );
+    }
+    const requestedLimit = input.limit;
+    const maxJobs =
+      typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
+        ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 100)
+        : 25;
+    const jobs: Array<{
+      urn: string;
+      properties: Record<string, unknown>;
+    }> = [];
+    let scannedJobs = 0;
+    for (let offset = 0; ; ) {
+      const page = await this.listRevalidationJobs({
+        limit: REVALIDATION_DRAIN_SCAN_PAGE_SIZE,
+        offset,
+      });
+      if (page.jobs.length === 0) break;
+      scannedJobs += page.jobs.length;
+      if (scannedJobs > MAX_REVALIDATION_DRAIN_SCAN_JOBS) {
+        throw new RegistryCoreError(
+          'REVALIDATION_JOB_DRAIN_SCAN_LIMIT',
+          `Revalidation job scan exceeded the bounded drain limit of ${MAX_REVALIDATION_DRAIN_SCAN_JOBS} records.`,
+        );
+      }
+      for (const job of page.jobs) {
+        const properties = job.properties;
+        if (
+          properties['status'] === 'planned' &&
+          properties['scope'] === 'ontology_impact' &&
+          properties['mode'] === 'revalidate' &&
+          properties['origin'] === 'ontology_current_declaration'
+        ) {
+          jobs.push(job);
+        }
+      }
+      if (page.jobs.length < REVALIDATION_DRAIN_SCAN_PAGE_SIZE) break;
+      offset += page.jobs.length;
+    }
+    jobs.sort((left, right) =>
+      String(left.properties['created_at'] ?? '').localeCompare(
+        String(right.properties['created_at'] ?? ''),
+      ) || left.urn.localeCompare(right.urn),
+    );
+    type CurrentStatusByKind = Map<
+      import('../ports/registry-service.js').OntologyCurrentKind,
+      import('../ports/registry-service.js').RegistryOntologyCurrentStatus
+    >;
+    const isEligible = (
+      job: { properties: Record<string, unknown> },
+      currentByKind: CurrentStatusByKind,
+    ): boolean => {
+      const ontologyKind = job.properties['ontology_kind'];
+      if (ontologyKind !== 'skill_area' && ontologyKind !== 'registry_shape') return false;
+      const status = currentByKind.get(ontologyKind);
+      return (
+        status?.status === 'declared' &&
+        status.current_declaration?.declaration_sha256 ===
+          job.properties['source_declaration_sha256']
+      );
+    };
+    const currentByKind = await this.currentOntologyStatusByKind();
+    const eligible = jobs.filter((job) => isEligible(job, currentByKind));
+    const attempted = eligible.slice(0, maxJobs);
+    const results: import('../ports/registry-service.js').RegistryOntologyImpactJobDrainResultEntry[] =
+      [];
+    for (const job of attempted) {
+      const jobId = String(job.properties['job_id'] ?? '');
+      const ontologyKind =
+        typeof job.properties['ontology_kind'] === 'string'
+          ? (job.properties['ontology_kind'] as string)
+          : null;
+      const sourceDeclarationSha256 =
+        typeof job.properties['source_declaration_sha256'] === 'string'
+          ? (job.properties['source_declaration_sha256'] as string)
+          : null;
+      // Recheck immediately before each execution (only the job's own ontology
+      // kind) so a declaration that advances, clears, or becomes invalid
+      // mid-drain never executes a stale automatic job against a newer head.
+      let currentStatusNow: import('../ports/registry-service.js').RegistryOntologyCurrentStatus;
+      try {
+        currentStatusNow = await this.currentOntologyStatusForKind(
+          job.properties['ontology_kind'] as import('../ports/registry-service.js').OntologyCurrentKind,
+        );
+      } catch (err) {
+        results.push({
+          job_id: jobId,
+          ontology_kind: ontologyKind,
+          source_declaration_sha256: sourceDeclarationSha256,
+          outcome: 'failed',
+          error_code:
+            err instanceof RegistryCoreError ? err.code : 'ONTOLOGY_CURRENT_INVALID',
+          error: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
+      if (
+        currentStatusNow.status !== 'declared' ||
+        currentStatusNow.current_declaration?.declaration_sha256 !==
+          job.properties['source_declaration_sha256']
+      ) {
+        results.push({
+          job_id: jobId,
+          ontology_kind: ontologyKind,
+          source_declaration_sha256: sourceDeclarationSha256,
+          outcome: 'skipped',
+          error_code: 'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE',
+          error: 'Source declaration is no longer the current head.',
+        });
+        continue;
+      }
+      try {
+        const summary = await this.executeRevalidationJob({
+          job_id: jobId,
+          author: input.author,
+          ...(input.authority ? { authority: input.authority } : {}),
+        });
+        results.push({
+          job_id: jobId,
+          ontology_kind: ontologyKind,
+          source_declaration_sha256: sourceDeclarationSha256,
+          outcome: 'completed',
+          candidate_count:
+            typeof summary.properties['candidate_count'] === 'number'
+              ? (summary.properties['candidate_count'] as number)
+              : 0,
+          passed_count:
+            typeof summary.properties['passed_count'] === 'number'
+              ? (summary.properties['passed_count'] as number)
+              : 0,
+          failed_count:
+            typeof summary.properties['failed_count'] === 'number'
+              ? (summary.properties['failed_count'] as number)
+              : 0,
+          skipped_count:
+            typeof summary.properties['skipped_count'] === 'number'
+              ? (summary.properties['skipped_count'] as number)
+              : 0,
+        });
+      } catch (err) {
+        const errorCode = err instanceof RegistryCoreError ? err.code : undefined;
+        if (errorCode === 'ONTOLOGY_IMPACT_NOT_EVALUATED') {
+          // A declaration can clear/become invalid in the narrow window
+          // between the per-job check and candidate selection. Recheck the
+          // source declaration so that race is a benign skip, not a scheduled
+          // failure.
+          try {
+            const statusAfter = await this.currentOntologyStatusForKind(
+              job.properties['ontology_kind'] as import('../ports/registry-service.js').OntologyCurrentKind,
+            );
+            if (
+              statusAfter.status !== 'declared' ||
+              statusAfter.current_declaration?.declaration_sha256 !==
+                job.properties['source_declaration_sha256']
+            ) {
+              results.push({
+                job_id: jobId,
+                ontology_kind: ontologyKind,
+                source_declaration_sha256: sourceDeclarationSha256,
+                outcome: 'skipped',
+                error_code: 'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE',
+                error: err instanceof Error ? err.message : String(err),
+              });
+              continue;
+            }
+          } catch (recheckErr) {
+            results.push({
+              job_id: jobId,
+              ontology_kind: ontologyKind,
+              source_declaration_sha256: sourceDeclarationSha256,
+              outcome: 'failed',
+              error_code:
+                recheckErr instanceof RegistryCoreError
+                  ? recheckErr.code
+                  : 'ONTOLOGY_CURRENT_INVALID',
+              error: recheckErr instanceof Error ? recheckErr.message : String(recheckErr),
+            });
+            continue;
+          }
+        }
+        if (
+          errorCode === 'REVALIDATION_JOB_EXECUTE_CONFLICT' ||
+          errorCode === 'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE'
+        ) {
+          // Concurrent executor / status change or a declaration that moved
+          // after the per-job check: deferred, never a scheduled failure.
+          results.push({
+            job_id: jobId,
+            ontology_kind: ontologyKind,
+            source_declaration_sha256: sourceDeclarationSha256,
+            outcome: 'skipped',
+            ...(errorCode ? { error_code: errorCode } : {}),
+            error: err instanceof Error ? err.message : String(err),
+          });
+        } else {
+          results.push({
+            job_id: jobId,
+            ontology_kind: ontologyKind,
+            source_declaration_sha256: sourceDeclarationSha256,
+            outcome: 'failed',
+            error: err instanceof Error ? err.message : String(err),
+            ...(errorCode ? { error_code: errorCode } : {}),
+          });
+        }
+      }
+    }
+    const completedCount = results.filter((entry) => entry.outcome === 'completed').length;
+    const skippedCount = results.filter((entry) => entry.outcome === 'skipped').length;
+    const failedCount = results.filter((entry) => entry.outcome === 'failed').length;
+    return {
+      max_jobs: maxJobs,
+      planned_auto_count: jobs.length,
+      eligible_count: eligible.length,
+      stale_skipped_count: jobs.length - eligible.length,
+      attempted_count: attempted.length,
+      completed_count: completedCount,
+      failed_count: failedCount,
+      skipped_count: skippedCount,
+      deferred_count: eligible.length - attempted.length,
+      results,
+    };
   }
 
   async getRevalidationJob(input: {
@@ -14606,6 +14973,8 @@ function parseSimulationTarget(
 
 const DEFAULT_REVALIDATION_LIMIT = 25;
 const MAX_REVALIDATION_LIMIT = 200;
+const REVALIDATION_DRAIN_SCAN_PAGE_SIZE = 200;
+const MAX_REVALIDATION_DRAIN_SCAN_JOBS = 5000;
 
 function ontologyImpactJobIdForDeclaration(
   declaration: import('../ports/registry-service.js').OntologyCurrentDeclaration,

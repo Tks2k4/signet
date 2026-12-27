@@ -401,8 +401,14 @@ for their kind (`origin: "ontology_current_declaration"`, `source_declaration_*`
 properties, response `auto_revalidation_job`; idempotent replay repairs a
 missing job, while clears and non-current replays create none); `ontology-impact-`
 job IDs are reserved for these automatic jobs and conflicts fail explicitly
-without overwrite; execution remains explicit and opt-in `mode: "recertify"`
-jobs remain explicit API writes.
+without overwrite; execution is explicit or via the bounded
+`POST /v1/revalidation-jobs/drain-planned-ontology-impact` drain (opt-in
+`revalidation.executePlannedOntologyImpact` / Cloudflare
+`REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT` scheduled runner flag, default
+false), which executes only current-head planned automatic `revalidate` jobs,
+skips stale/recertify/concurrent-conflict jobs, fails closed on invalid current
+posture, and requires full configured namespace span under namespace
+enforcement; opt-in `mode: "recertify"` jobs remain explicit API writes.
 
 ## Exact ontology-version certification gate (delivered)
 
@@ -413,8 +419,9 @@ different certification-time ontology rebind, and records package URN plus
 package and semantic digests in certification evidence. Existing policies and
 ontology rebinding behavior remain unchanged when the field is absent.
 Automatic creation of a planned non-destructive ontology-impact job on an
-accepted current-head ontology declaration is delivered above (execution and
-opt-in recertification remain explicit); immutable supersession lineage,
+accepted current-head ontology declaration and the opt-in bounded scheduled
+drain of those current-head revalidate jobs are delivered above (explicit
+recertify remains opt-in); immutable supersession lineage,
 operator-approved currency declarations, and advisory drift analysis are
 delivered separately below.
 
@@ -457,7 +464,8 @@ certification, trust, or publication behavior. The read-only MCP tool
 TypeScript, `get_ontology_drift` in Python) expose the same advisory
 comparison. Accepted current-head declarations automatically create a
 deterministic planned non-destructive ontology-impact revalidation job
-(execution and opt-in recertification remain explicit; opt-in scheduled
+(executed explicitly or by the opt-in bounded scheduled current-head drain;
+opt-in recertification jobs remain explicit and opt-in scheduled
 recertification jobs are delivered separately).
 
 ## Advisory ontology recertification impact (delivered)
@@ -525,9 +533,9 @@ same read-only fail-soft inbox and filters through the shared registry-core
 aggregation (no writes, gates, or automatic recertification/certification/
 validation). Accepted current-head ontology declarations automatically create a
 deterministic planned non-destructive ontology-impact revalidation job
-(execution remains explicit), while automatic job execution/recertification
-and corpus-wide latest-report inference remain deferred (opt-in scheduled
-recertification jobs are delivered separately).
+(executed explicitly or by the opt-in bounded scheduled current-head drain),
+while automatic recertification and corpus-wide latest-report inference remain
+deferred (opt-in scheduled recertification jobs are delivered separately).
 
 ## Advisory published validation-report impact (delivered)
 

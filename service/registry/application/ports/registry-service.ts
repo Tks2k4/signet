@@ -562,11 +562,44 @@ export type RegistryRevalidationJobAuthority = {
   actor: string;
   namespace_enforcement: boolean;
   allowed_namespaces: string[];
+  /**
+   * True only when the caller spans every configured namespace (platform
+   * admin, enforcement disabled, or an internal scheduled runner). Automatic
+   * global ontology-impact jobs require this; scoped callers cannot mark them
+   * completed with partial or zero candidate coverage.
+   */
+  all_namespaces: boolean;
 };
 
 export type RegistryRevalidationJobSummary = {
   urn: string;
   properties: Record<string, unknown>;
+};
+
+export type RegistryOntologyImpactJobDrainResultEntry = {
+  job_id: string;
+  ontology_kind: string | null;
+  source_declaration_sha256: string | null;
+  outcome: 'completed' | 'failed' | 'skipped';
+  candidate_count?: number;
+  passed_count?: number;
+  failed_count?: number;
+  skipped_count?: number;
+  error_code?: string;
+  error?: string;
+};
+
+export type RegistryOntologyImpactJobDrainResult = {
+  max_jobs: number;
+  planned_auto_count: number;
+  eligible_count: number;
+  stale_skipped_count: number;
+  attempted_count: number;
+  completed_count: number;
+  failed_count: number;
+  skipped_count: number;
+  deferred_count: number;
+  results: RegistryOntologyImpactJobDrainResultEntry[];
 };
 
 // MCP trust summary (build plan 2.2c): the questions a consumer asks about
@@ -2573,6 +2606,11 @@ export interface RegistryService {
     author: string;
     authority?: RegistryRevalidationJobAuthority;
   }): Promise<RegistryRevalidationJobSummary>;
+  drainPlannedOntologyImpactJobs(input: {
+    author: string;
+    authority?: RegistryRevalidationJobAuthority;
+    limit?: number;
+  }): Promise<RegistryOntologyImpactJobDrainResult>;
   getRevalidationJob(input: { job_id: string }): Promise<RegistryRevalidationJobSummary | null>;
   listRevalidationJobs(input?: { limit?: number; offset?: number }): Promise<{ jobs: RegistryRevalidationJobSummary[] }>;
 

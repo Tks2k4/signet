@@ -13,6 +13,7 @@ import type { RegistryOntologyPackageDetails } from '../../../registry/applicati
 import {
   agentVersionUrn,
   artifactUrn,
+  ontologyCurrentUrn,
   revalidationJobUrn,
   skillVersionUrn,
 } from '../../../registry/domain/signet/db/graph/freeform/registry/urn.js';
@@ -1418,6 +1419,655 @@ describe('ontology-impact-targeted revalidation jobs', () => {
       limit: 5,
     });
     expect(await deps.graph.listNodesByType('REVALIDATION_JOB')).toHaveLength(1);
+  });
+
+  it('drains only eligible planned automatic ontology-impact revalidate jobs with bounded failures', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const v1 = await createOntology(app, token, 'drain/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'drain/v2', ['beta'], v1.ontology_version);
+    const v3 = await createOntology(app, token, 'drain/v3', ['gamma'], v2.ontology_version);
+    const v4 = await createOntology(app, token, 'drain/v4', ['delta'], v3.ontology_version);
+    await createPolicy(app, token, CERTIFICATION_POLICY_V1, v1.ontology_version);
+    await certifySkill(
+      app,
+      token,
+      'skill:drain-drift',
+      v1.ontology_version,
+      CERTIFICATION_POLICY_V1,
+    );
+
+    const declare = async (
+      declarationId: string,
+      ontologyVersion: string,
+      expected: string | null,
+    ) => {
+      const response = await postJson(app, token, '/v1/ontology-current', {
+        declaration_id: declarationId,
+        ontology_kind: 'skill_area',
+        expected_current_declaration_sha256: expected,
+        rationale: 'Advance current ontology for the drain test.',
+        action: 'declare',
+        ontology_version: ontologyVersion,
+      });
+      expect(response.status).toBe(201);
+      return (await response.json()) as {
+        declaration: { declaration_sha256: string };
+        auto_revalidation_job: { revalidation_job: { urn: string } };
+      };
+    };
+    const v2Declared = await declare('drain-v2', v2.ontology_version, null);
+    const v3Declared = await declare(
+      'drain-v3',
+      v3.ontology_version,
+      v2Declared.declaration.declaration_sha256,
+    );
+    const v2JobId = `ontology-impact-skill_area-${v2Declared.declaration.declaration_sha256}`;
+    const v3JobId = `ontology-impact-skill_area-${v3Declared.declaration.declaration_sha256}`;
+
+    const denied = await postJson(
+      app,
+      (
+        await deps.apiKeys.create({ owner_label: 'skills-only', scopes: ['skills:write'] })
+      ).token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(denied.status).toBe(403);
+    for (const badBody of [{}, { author: '' }, { author: 'ops', limit: 0 }, { author: 'ops', limit: 101 }, { author: 'ops', limit: '5' }]) {
+      const bad = await postJson(
+        app,
+        token,
+        '/v1/revalidation-jobs/drain-planned-ontology-impact',
+        badBody,
+      );
+      expect(bad.status).toBe(400);
+    }
+
+    const drain = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'spoofed-drain-author' },
+    );
+    expect(drain.status, await drain.clone().text()).toBe(200);
+    const drainBody = (await drain.json()) as {
+      max_jobs: number;
+      planned_auto_count: number;
+      eligible_count: number;
+      stale_skipped_count: number;
+      attempted_count: number;
+      completed_count: number;
+      failed_count: number;
+      deferred_count: number;
+      results: Array<{
+        job_id: string;
+        ontology_kind: string | null;
+        source_declaration_sha256: string | null;
+        outcome: string;
+        candidate_count?: number;
+        passed_count?: number;
+      }>;
+    };
+    expect(drainBody).toMatchObject({
+      max_jobs: 25,
+      planned_auto_count: 2,
+      eligible_count: 1,
+      stale_skipped_count: 1,
+      attempted_count: 1,
+      completed_count: 1,
+      failed_count: 0,
+      deferred_count: 0,
+      results: [
+        {
+          job_id: v3JobId,
+          ontology_kind: 'skill_area',
+          source_declaration_sha256: v3Declared.declaration.declaration_sha256,
+          outcome: 'completed',
+          candidate_count: 1,
+          passed_count: 1,
+          failed_count: 0,
+          skipped_count: 0,
+        },
+      ],
+    });
+    const v2Job = (await deps.graph.getNode(revalidationJobUrn(v2JobId)))?.properties;
+    const v3Job = (await deps.graph.getNode(revalidationJobUrn(v3JobId)))?.properties;
+    expect(v2Job).toMatchObject({ status: 'planned' });
+    expect(v3Job).toMatchObject({
+      status: 'completed',
+      executed_by: expect.stringMatching(/^api_key:/),
+      candidate_count: 1,
+      passed_count: 1,
+    });
+    expect(v3Job?.['executed_by']).not.toBe('spoofed-drain-author');
+
+    const v4Declared = await declare(
+      'drain-v4',
+      v4.ontology_version,
+      v3Declared.declaration.declaration_sha256,
+    );
+    const v4JobId = `ontology-impact-skill_area-${v4Declared.declaration.declaration_sha256}`;
+    const originalImpact = deps.registryCore.getOntologyRecertificationImpact.bind(
+      deps.registryCore,
+    );
+    const spy = vi
+      .spyOn(deps.registryCore, 'getOntologyRecertificationImpact')
+      .mockRejectedValue(
+        new RegistryCoreError(
+          'ONTOLOGY_RECERTIFICATION_IMPACT_TOO_LARGE',
+          'Ontology recertification impact scope is too large.',
+        ),
+      );
+    let failedDrain: Response;
+    try {
+      failedDrain = await postJson(
+        app,
+        token,
+        '/v1/revalidation-jobs/drain-planned-ontology-impact',
+        { author: 'ops', limit: 1 },
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(failedDrain.status).toBe(200);
+    await expect(failedDrain.json()).resolves.toMatchObject({
+      max_jobs: 1,
+      planned_auto_count: 2,
+      eligible_count: 1,
+      stale_skipped_count: 1,
+      attempted_count: 1,
+      completed_count: 0,
+      failed_count: 1,
+      deferred_count: 0,
+      results: [
+        {
+          job_id: v4JobId,
+          ontology_kind: 'skill_area',
+          source_declaration_sha256: v4Declared.declaration.declaration_sha256,
+          outcome: 'failed',
+          error_code: 'ONTOLOGY_RECERTIFICATION_IMPACT_TOO_LARGE',
+        },
+      ],
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(v4JobId)))?.properties,
+    ).toMatchObject({ status: 'planned', revision: 3 });
+    expect(await originalImpact).toBeTypeOf('function');
+  });
+
+  it('rejects scoped drain and automatic-job execution authority until full namespace span is present', async () => {
+    const { app, deps, token } = await buildTestApp({
+      REGISTRY_NAMESPACE_ENFORCEMENT: 'true',
+      REGISTRY_NAMESPACES: 'global,team-red,team-blue',
+    });
+    const v1 = await createOntology(app, token, 'drain-ns/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'drain-ns/v2', ['beta'], v1.ontology_version);
+    const declared = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'drain-ns-current',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: null,
+      rationale: 'Declare current ontology for scoped drain authority test.',
+      action: 'declare',
+      ontology_version: v2.ontology_version,
+    });
+    expect(declared.status, await declared.clone().text()).toBe(201);
+    const declaration = (await declared.json()) as {
+      declaration: { declaration_sha256: string };
+    };
+    const autoJobId = `ontology-impact-skill_area-${declaration.declaration.declaration_sha256}`;
+    const { token: redKey } = await deps.apiKeys.create({
+      owner_label: 'red-drain',
+      namespace_id: 'team-red',
+      scopes: ['revalidation:write'],
+    });
+
+    const redDrain = await postJson(
+      app,
+      redKey,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(redDrain.status).toBe(403);
+    await expect(redDrain.json()).resolves.toMatchObject({
+      error: { code: 'REVALIDATION_JOB_NAMESPACE_FORBIDDEN' },
+    });
+
+    const redExecute = await executeJob(app, redKey, autoJobId);
+    expect(redExecute.status).toBe(403);
+    await expect(redExecute.json()).resolves.toMatchObject({
+      error: { code: 'REVALIDATION_JOB_NAMESPACE_FORBIDDEN' },
+    });
+
+    // A global-only API key still cannot cover team-red/team-blue candidates.
+    const globalDrain = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(globalDrain.status).toBe(403);
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(autoJobId)))?.properties,
+    ).toMatchObject({ status: 'planned', revision: 1 });
+
+    // A full-span authority (platform admin / internal scheduled runner) succeeds.
+    const drained = await deps.registryCore.drainPlannedOntologyImpactJobs({
+      author: 'platform-admin',
+      authority: {
+        actor: 'okta:platform-admin',
+        namespace_enforcement: true,
+        allowed_namespaces: ['global', 'team-blue', 'team-red'],
+        all_namespaces: true,
+      },
+    });
+    expect(drained).toMatchObject({
+      planned_auto_count: 1,
+      eligible_count: 1,
+      attempted_count: 1,
+      completed_count: 1,
+      failed_count: 0,
+      skipped_count: 0,
+      deferred_count: 0,
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(autoJobId)))?.properties,
+    ).toMatchObject({ status: 'completed', executed_by: 'okta:platform-admin' });
+  });
+
+  it('allows a global-only API key to drain via HTTP when it spans the configured namespace set', async () => {
+    const { app, token } = await buildTestApp({
+      REGISTRY_NAMESPACE_ENFORCEMENT: 'true',
+      REGISTRY_NAMESPACES: 'global',
+    });
+    const v1 = await createOntology(app, token, 'drain-global-only/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'drain-global-only/v2', ['beta'], v1.ontology_version);
+    const declared = await declareCurrent(app, token, v2.ontology_version, 'drain-global-only-current');
+    const drain = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(drain.status, await drain.clone().text()).toBe(200);
+    await expect(drain.json()).resolves.toMatchObject({
+      planned_auto_count: 1,
+      eligible_count: 1,
+      attempted_count: 1,
+      completed_count: 1,
+      failed_count: 0,
+      skipped_count: 0,
+      deferred_count: 0,
+      results: [
+        {
+          job_id: `ontology-impact-skill_area-${declared.declaration_sha256}`,
+          outcome: 'completed',
+        },
+      ],
+    });
+  });
+
+  it('excludes manual and recertify jobs, counts deferred work beyond the limit, and drains both kinds', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const v1 = await createOntology(app, token, 'drain-scope/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'drain-scope/v2', ['beta'], v1.ontology_version);
+    const v3 = await createOntology(app, token, 'drain-scope/v3', ['gamma'], v2.ontology_version);
+    const declare = async (
+      declarationId: string,
+      ontologyKind: 'skill_area' | 'registry_shape',
+      ontologyVersion: string,
+      expected: string | null,
+    ) => {
+      const response = await postJson(app, token, '/v1/ontology-current', {
+        declaration_id: declarationId,
+        ontology_kind: ontologyKind,
+        expected_current_declaration_sha256: expected,
+        rationale: 'Advance current ontology for drain selection test.',
+        action: 'declare',
+        ontology_version: ontologyVersion,
+      });
+      expect(response.status, await response.clone().text()).toBe(201);
+      return (await response.json()) as {
+        declaration: { declaration_sha256: string };
+        auto_revalidation_job: { revalidation_job: { urn: string } };
+      };
+    };
+    const v2Declared = await declare('drain-scope-v2', 'skill_area', v2.ontology_version, null);
+    const v3Declared = await declare(
+      'drain-scope-v3',
+      'skill_area',
+      v3.ontology_version,
+      v2Declared.declaration.declaration_sha256,
+    );
+    const shapeResponse = await postJson(app, token, '/v1/ontology-packages', {
+      ontology_version: 'drain-scope/registry-shape-v1',
+      author: AUTHOR,
+      ontology: { kind: 'registry_shape', concepts: [{ id: 'lifecycle' }], disjoint: [] },
+    });
+    expect(shapeResponse.status, await shapeResponse.clone().text()).toBe(201);
+    const shapePkg = (await shapeResponse.json()) as {
+      ontology_package: RegistryOntologyPackageDetails;
+    };
+    const shapeDeclared = await declare(
+      'drain-scope-shape-v1',
+      'registry_shape',
+      shapePkg.ontology_package.ontology_version,
+      null,
+    );
+
+    const manual = await postJson(app, token, '/v1/revalidation-jobs', {
+      job_id: 'job-manual-revalidate',
+      author: 'ops',
+      scope: 'ontology_impact',
+      ontology_kind: 'skill_area',
+      mode: 'revalidate',
+    });
+    expect(manual.status).toBe(201);
+    await deps.graph.upsertNode({
+      urn: revalidationJobUrn('ontology-impact-skill_area-forged-recertify'),
+      entity_type: 'REVALIDATION_JOB',
+      properties: {
+        job_id: 'ontology-impact-skill_area-forged-recertify',
+        author: AUTHOR,
+        created_by: AUTHOR,
+        status: 'planned',
+        mode: 'recertify',
+        scope: 'ontology_impact',
+        ontology_kind: 'skill_area',
+        entity_type: 'all',
+        limit: 25,
+        origin: 'ontology_current_declaration',
+        source_declaration_id: 'drain-scope-v3',
+        source_declaration_urn: 'urn:sg:ontology-current-declaration:skill_area:drain-scope-v3',
+        source_declaration_sha256: v3Declared.declaration.declaration_sha256,
+        revision: 1,
+        created_at: new Date().toISOString(),
+      },
+    });
+
+    const first = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops', limit: 1 },
+    );
+    expect(first.status, await first.clone().text()).toBe(200);
+    await expect(first.json()).resolves.toMatchObject({
+      max_jobs: 1,
+      planned_auto_count: 3,
+      eligible_count: 2,
+      stale_skipped_count: 1,
+      attempted_count: 1,
+      completed_count: 1,
+      failed_count: 0,
+      skipped_count: 0,
+      deferred_count: 1,
+    });
+
+    const second = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops', limit: 1 },
+    );
+    expect(second.status, await second.clone().text()).toBe(200);
+    await expect(second.json()).resolves.toMatchObject({
+      max_jobs: 1,
+      planned_auto_count: 2,
+      eligible_count: 1,
+      stale_skipped_count: 1,
+      attempted_count: 1,
+      completed_count: 1,
+      failed_count: 0,
+      skipped_count: 0,
+      deferred_count: 0,
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn('job-manual-revalidate')))?.properties,
+    ).toMatchObject({ status: 'planned' });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn('ontology-impact-skill_area-forged-recertify')))
+        ?.properties,
+    ).toMatchObject({ status: 'planned' });
+    expect(
+      (await deps.graph.getNode(
+        revalidationJobUrn(
+          `ontology-impact-skill_area-${v3Declared.declaration.declaration_sha256}`,
+        ),
+      ))?.properties,
+    ).toMatchObject({ status: 'completed' });
+    expect(
+      (await deps.graph.getNode(
+        revalidationJobUrn(`ontology-impact-registry_shape-${shapeDeclared.declaration.declaration_sha256}`),
+      ))?.properties,
+    ).toMatchObject({ status: 'completed' });
+  });
+
+  it('skips cleared declarations, rejects stale automatic execution, and fails closed on invalid current posture', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const v1 = await createOntology(app, token, 'drain-cleared/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'drain-cleared/v2', ['beta'], v1.ontology_version);
+    const v3 = await createOntology(app, token, 'drain-cleared/v3', ['gamma'], v2.ontology_version);
+    const declareNext = async (
+      declarationId: string,
+      ontologyVersion: string,
+      expectedSha: string | null,
+    ) => {
+      const response = await postJson(app, token, '/v1/ontology-current', {
+        declaration_id: declarationId,
+        ontology_kind: 'skill_area',
+        expected_current_declaration_sha256: expectedSha,
+        rationale: 'Advance current ontology for drain stale/invalid test.',
+        action: 'declare',
+        ontology_version: ontologyVersion,
+      });
+      expect(response.status, await response.clone().text()).toBe(201);
+      return ((await response.json()) as { declaration: { declaration_sha256: string } })
+        .declaration;
+    };
+    const v2Declared = await declareNext('drain-cleared-v2', v2.ontology_version, null);
+    const v2JobId = `ontology-impact-skill_area-${v2Declared.declaration_sha256}`;
+    const v3Declared = await declareNext(
+      'drain-cleared-v3',
+      v3.ontology_version,
+      v2Declared.declaration_sha256,
+    );
+    const v3JobId = `ontology-impact-skill_area-${v3Declared.declaration_sha256}`;
+
+    // Direct execution of a superseded automatic job fails closed and stays planned.
+    const staleExecute = await executeJob(app, token, v2JobId);
+    expect(staleExecute.status).toBe(409);
+    await expect(staleExecute.json()).resolves.toMatchObject({
+      error: { code: 'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE' },
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(v2JobId)))?.properties,
+    ).toMatchObject({ status: 'planned', revision: 1 });
+
+    const clear = await postJson(app, token, '/v1/ontology-current', {
+      declaration_id: 'drain-cleared-clear',
+      ontology_kind: 'skill_area',
+      expected_current_declaration_sha256: v3Declared.declaration_sha256,
+      rationale: 'Clear current skill-area ontology.',
+      action: 'clear',
+    });
+    expect(clear.status).toBe(201);
+    const cleared = ((await clear.json()) as { declaration: { declaration_sha256: string } })
+      .declaration;
+    const clearedDrain = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(clearedDrain.status).toBe(200);
+    await expect(clearedDrain.json()).resolves.toMatchObject({
+      planned_auto_count: 2,
+      eligible_count: 0,
+      stale_skipped_count: 2,
+      attempted_count: 0,
+      completed_count: 0,
+      failed_count: 0,
+      skipped_count: 0,
+      deferred_count: 0,
+      results: [],
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(v3JobId)))?.properties,
+    ).toMatchObject({ status: 'planned', revision: 1 });
+
+    // Re-declare a current ontology, create its automatic job, then corrupt the
+    // persisted current head: drain fails closed instead of counting stale.
+    const v4 = await createOntology(app, token, 'drain-cleared/v4', ['delta'], v3.ontology_version);
+    const v4Declared = await declareNext(
+      'drain-cleared-v4',
+      v4.ontology_version,
+      cleared.declaration_sha256,
+    );
+    const v4JobId = `ontology-impact-skill_area-${v4Declared.declaration_sha256}`;
+    const headUrn = ontologyCurrentUrn('skill_area');
+    const head = await deps.graph.getNode(headUrn);
+    expect(head).toBeTruthy();
+    await deps.graph.upsertNode({
+      urn: headUrn,
+      entity_type: 'ONTOLOGY_CURRENT',
+      properties: { ...head!.properties, updated_by: 'tampered-actor' },
+    });
+    const invalidDrain = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(invalidDrain.status).toBe(400);
+    await expect(invalidDrain.json()).resolves.toMatchObject({
+      error: { code: 'ONTOLOGY_CURRENT_INVALID' },
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(v4JobId)))?.properties,
+    ).toMatchObject({ status: 'planned', revision: 1 });
+  });
+
+  it('fails closed when the bounded revalidation job scan cap is exceeded', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const v1 = await createOntology(app, token, 'drain-scan-cap/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'drain-scan-cap/v2', ['beta'], v1.ontology_version);
+    await declareCurrent(app, token, v2.ontology_version, 'drain-scan-cap-current');
+    const fakeJob = {
+      urn: 'urn:sg:revalidation-job:fake',
+      properties: { status: 'completed' },
+    };
+    vi.spyOn(deps.registryCore, 'listRevalidationJobs').mockImplementation(async (input) => {
+      const offset = input?.offset ?? 0;
+      const limit = input?.limit ?? 200;
+      return {
+        jobs: offset >= 5200 ? [] : Array.from({ length: limit }, () => fakeJob),
+      };
+    });
+    const response = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'REVALIDATION_JOB_DRAIN_SCAN_LIMIT' },
+    });
+  });
+
+  it('rolls post-claim failures back to planned and treats concurrent claim conflicts as skipped', async () => {
+    const { app, token, deps } = await buildTestApp();
+    const v1 = await createOntology(app, token, 'drain-rollback/v1', ['alpha']);
+    const v2 = await createOntology(app, token, 'drain-rollback/v2', ['beta'], v1.ontology_version);
+    const declared = await declareCurrent(app, token, v2.ontology_version, 'drain-rollback-v2');
+    const jobId = `ontology-impact-skill_area-${declared.declaration_sha256}`;
+
+    const putSpy = vi
+      .spyOn(deps.registryCas, 'put')
+      .mockRejectedValueOnce(new Error('result CAS unavailable'));
+    const failed = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    putSpy.mockRestore();
+    expect(failed.status, await failed.clone().text()).toBe(200);
+    await expect(failed.json()).resolves.toMatchObject({
+      planned_auto_count: 1,
+      eligible_count: 1,
+      attempted_count: 1,
+      completed_count: 0,
+      failed_count: 1,
+      skipped_count: 0,
+      deferred_count: 0,
+      results: [
+        {
+          job_id: jobId,
+          outcome: 'failed',
+          error: 'result CAS unavailable',
+        },
+      ],
+    });
+    const rolledBack = (
+      await deps.graph.getNode(revalidationJobUrn(jobId))
+    )?.properties;
+    expect(rolledBack).toMatchObject({ status: 'planned', revision: 3 });
+    expect(rolledBack).not.toHaveProperty('execution_started_at');
+
+    const current = (await deps.graph.getNode(revalidationJobUrn(jobId)))!;
+    const claimSpy = vi
+      .spyOn(deps.graph, 'updateNodeIfRevision')
+      .mockResolvedValueOnce({
+        updated: false,
+        node: {
+          urn: current.urn,
+          entity_type: 'REVALIDATION_JOB',
+          properties: { ...current.properties, status: 'running', revision: 4 },
+        },
+      });
+    const conflicted = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    claimSpy.mockRestore();
+    expect(conflicted.status, await conflicted.clone().text()).toBe(200);
+    await expect(conflicted.json()).resolves.toMatchObject({
+      planned_auto_count: 1,
+      eligible_count: 1,
+      attempted_count: 1,
+      completed_count: 0,
+      failed_count: 0,
+      skipped_count: 1,
+      results: [
+        {
+          job_id: jobId,
+          outcome: 'skipped',
+          error_code: 'REVALIDATION_JOB_EXECUTE_CONFLICT',
+        },
+      ],
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(jobId)))?.properties,
+    ).toMatchObject({ status: 'planned', revision: 3 });
+
+    const recovered = await postJson(
+      app,
+      token,
+      '/v1/revalidation-jobs/drain-planned-ontology-impact',
+      { author: 'ops' },
+    );
+    expect(recovered.status).toBe(200);
+    await expect(recovered.json()).resolves.toMatchObject({
+      completed_count: 1,
+      failed_count: 0,
+      skipped_count: 0,
+    });
+    expect(
+      (await deps.graph.getNode(revalidationJobUrn(jobId)))?.properties,
+    ).toMatchObject({ status: 'completed' });
   });
 
   it('fails closed and returns the job to planned when impact is unevaluable, too large, or changes across pages', async () => {

@@ -61,6 +61,13 @@ spec:
                     process.exit(1);
                   }
                   const mode = process.env.REVALIDATION_MODE || 'revalidate';
+                  const executePlannedOntologyImpactRaw =
+                    process.env.REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT || 'false';
+                  if (executePlannedOntologyImpactRaw !== 'true' && executePlannedOntologyImpactRaw !== 'false') {
+                    console.error('invalid REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT', executePlannedOntologyImpactRaw);
+                    process.exit(1);
+                  }
+                  const executePlannedOntologyImpact = executePlannedOntologyImpactRaw === 'true';
                   const jobId = (mode === 'recertify' ? 'recertify-cron-' : 'revalidate-cron-') +
                     new Date().toISOString().replace(/[:.]/g, '-');
                   const headers = {
@@ -93,6 +100,23 @@ spec:
                     process.exit(1);
                   }
                   console.log(await execute.text());
+                  if (executePlannedOntologyImpact) {
+                    const drain = await fetch(base + '/v1/revalidation-jobs/drain-planned-ontology-impact', {
+                      method: 'POST',
+                      headers,
+                      body: JSON.stringify({ author: 'revalidation-cron', limit: 25 }),
+                    });
+                    if (!drain.ok) {
+                      console.error('ontology-impact drain failed', drain.status, await drain.text());
+                      process.exit(1);
+                    }
+                    const drainBody = await drain.json();
+                    console.log(JSON.stringify(drainBody));
+                    if (Number(drainBody.failed_count || 0) > 0) {
+                      console.error('ontology-impact drain had failed jobs');
+                      process.exit(1);
+                    }
+                  }
               env:
                 - name: NODE_ENV
                   value: production
@@ -109,6 +133,8 @@ spec:
                   value: {{ .Values.revalidation.scope | quote }}
                 - name: REVALIDATION_LIMIT
                   value: {{ .Values.revalidation.limit | quote }}
+                - name: REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT
+                  value: {{ .Values.revalidation.executePlannedOntologyImpact | quote }}
               resources:
                 requests:
                   cpu: 50m

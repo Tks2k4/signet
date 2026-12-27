@@ -2,6 +2,11 @@
 
 This is the human-facing demo guide for **Signet** — the seal of approval for agents and skills.
 
+> **Prefer to watch?** A recorded 92-second walkthrough lives at
+> [`docs/demo/signet-demo.mp4`](docs/demo/signet-demo.mp4) (preview GIF at
+> [`docs/demo/signet-demo.gif`](docs/demo/signet-demo.gif)), with the chapter
+> list and regeneration steps in [`docs/demo/README.md`](docs/demo/README.md).
+>
 > **No AWS or Docker?** See `docs/local-demo.md` — `scripts/demo-local.sh demo`
 > runs the same demo entirely on the host (Node only).
 

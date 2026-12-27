@@ -77,10 +77,15 @@ For the full Docker Compose demo story, use
 [`docs/recommended-demo-path.md`](docs/recommended-demo-path.md) and
 [`DEMO.md`](DEMO.md).
 
-A recorded 65-second walkthrough (policy registration, rejected draft,
-verified publication, web console) is available at
-[`docs/demo/signet-demo.mp4`](docs/demo/signet-demo.mp4) with a preview GIF
-at [`docs/demo/signet-demo.gif`](docs/demo/signet-demo.gif).
+A recorded 92-second walkthrough (terminal: SHACL policy registration,
+rejected draft, validation report, ontology-current declaration with
+auto-created revalidation job, drain, verified publication; browser:
+dashboard, skills, graph, agents, ontology governance, revalidation job,
+packages, transparency, governance log, verified artifact bytes, API docs) is
+available at [`docs/demo/signet-demo.mp4`](docs/demo/signet-demo.mp4) with a
+preview GIF at [`docs/demo/signet-demo.gif`](docs/demo/signet-demo.gif). See
+[`docs/demo/README.md`](docs/demo/README.md) for the chapter list and
+regeneration commands.
 
 ### Proof runs
 

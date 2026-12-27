@@ -480,26 +480,39 @@ running demo:
 1. **Terminal segment** — an operator shell runs the real commands against
    the demo: service status, registering an authored W3C SHACL Turtle
    policy, a draft rejected by it, the machine-readable validation report
-   (`validator: shacl-v1`), and `registry-operator verify publication`.
-   Commands execute before recording; their captured output is typed onto
-   a styled terminal surface.
-2. **Browser segment** — login → dashboard → skills → skill detail → graph
-   → agents → ontology → Swagger.
+   (`validator: shacl-v1`), registering/declaring an operator-current ontology
+   (which auto-creates a planned ontology-impact job), draining that automatic
+   revalidation job, and `registry-operator verify publication`. Commands
+   execute before recording; their captured output is typed onto a styled
+   terminal surface. A hidden baseline fixture registers a baseline ontology,
+   a policy bound to it, and one certified skill so the automatic job has a
+   real drifted candidate (`candidate_count: 1`).
+2. **Browser segment** — login → dashboard → skills → skill detail → graph →
+   agents → ontology governance (current + drift + impact) → automatic
+   revalidation job detail → packages → transparency → governance log →
+   verified artifact bytes → Swagger.
 
 ```bash
 npx playwright install chromium
-# start from a fresh demo so the policy registration shows created: true:
+# start from a fresh demo so policy/ontology creation shows created: true:
 scripts/demo-local.sh demo
-# in API-key mode mint a token and pass it (required for the terminal act):
+# in API-key mode pass the seed's api_token (required for the terminal act):
 DEMO_API_TOKEN=<agk_…> npm run demo:video
-# raw WebM lands in data/demo-video/; convert with:
-ffmpeg -y -i data/demo-video/signet-demo-raw.webm -c:v libx264 \
-  -pix_fmt yuv420p -crf 23 -movflags +faststart ~/Downloads/signet-demo.mp4
+# raw WebM lands in data/demo-video/; encode the committed MP4 + preview GIF:
+RAW=$(ls data/demo-video/page@*.webm | head -1)
+ffmpeg -y -i "$RAW" -c:v libx264 -pix_fmt yuv420p -crf 23 -preset medium \
+  -movflags +faststart ../../../docs/demo/signet-demo.mp4
+ffmpeg -y -i ../../../docs/demo/signet-demo.mp4 \
+  -vf "fps=8,scale=960:-1:flags=lanczos,palettegen=stats_mode=diff" /tmp/palette.png
+ffmpeg -y -i ../../../docs/demo/signet-demo.mp4 -i /tmp/palette.png \
+  -lavfi "fps=8,scale=960:-1:flags=lanczos [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=5" \
+  ../../../docs/demo/signet-demo.gif
 ```
 
-`VIDEO_DIR` overrides the raw-video output directory. The committed copy
-lives at `docs/demo/signet-demo.mp4` with an inline GIF preview next to it —
-refresh both when the demo surfaces change.
+`VIDEO_DIR` overrides the raw-video output directory; `DEBUG_VIDEO=1` writes
+per-page screenshots. The committed copy lives at `docs/demo/signet-demo.mp4`
+with an inline GIF preview next to it — refresh both when the demo surfaces
+change, and see `docs/demo/README.md` for the chapter list and sync steps.
 
 ### Test
 

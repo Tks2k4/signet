@@ -645,7 +645,7 @@ export class ToolRegistry {
         name: ToolName.RegistryListGcJobExecutions,
         version: '1.0.0',
         description:
-          'Read-only time-aware GC job execution history for job_id: current GC job summary plus execution_version and version-ascending immutable plan-only execution snapshots (author, counts, per-root summaries). Missing jobs return GC_JOB_NOT_FOUND; no writes, job creation, execution, replanning, or physical deletion.',
+          'Read-only time-aware GC job execution history for job_id: current GC job summary plus execution_version and version-ascending immutable plan-only execution snapshots (author, counts, per-root summaries). Missing jobs return GC_JOB_NOT_FOUND; corrupted job or execution state fails closed with GC_JOB_EXECUTION_CONFLICT; no writes, job creation, execution, replanning, or physical deletion.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListGcJobExecutionsInputSchema,
         outputSchema: RegistryListGcJobExecutionsOutputSchema,

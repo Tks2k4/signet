@@ -9,6 +9,7 @@ import { loadEnv } from '../../src/infrastructure/config/env.js';
 import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
 import { TimeAwareGcJobExecutionsSchema } from '../../src/contracts/time-aware/common.js';
 import {
+  CreateGcJobInputSchema,
   ReplanGcJobInputSchema,
   ReplanGcJobOutputSchema,
 } from '../../src/contracts/time-aware/gc-jobs.js';
@@ -432,6 +433,19 @@ describe('durable GC job seam', () => {
       ReplanGcJobInputSchema.safeParse({ author: 'pablo', expected_version: 1.5 }).success,
     ).toBe(false);
     expect(
+      ReplanGcJobInputSchema.safeParse({ author: 'pablo', expected_version: 9_999 }).success,
+    ).toBe(true);
+    expect(
+      ReplanGcJobInputSchema.safeParse({ author: 'pablo', expected_version: 10_000 }).success,
+    ).toBe(false);
+    expect(
+      CreateGcJobInputSchema.safeParse({
+        job_id: 'bad\ud800id',
+        author: 'pablo',
+        retention_root_ids: ['root-1'],
+      }).success,
+    ).toBe(false);
+    expect(
       ReplanGcJobOutputSchema.safeParse({
         gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
         execution_version: 2,
@@ -522,6 +536,28 @@ describe('durable GC job seam', () => {
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
+  });
+
+
+  it('rejects lone-surrogate GC job ids with 400 validation errors', async () => {
+    const { app, deps, token } = await buildTestApp();
+    await deps.timeAwareCore.createRetentionRoot({
+      root_id: 'root-surrogate-api',
+      root_kind: 'release',
+    });
+    const res = await app.request('/v1/time-aware/gc-jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        job_id: 'bad\ud800id',
+        author: 'pablo',
+        retention_root_ids: ['root-surrogate-api'],
+      }),
+    });
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
   });
 
 

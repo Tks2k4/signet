@@ -61,35 +61,74 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   ) {}
 
   private async findGcJobNodeByUrn(urn: string): Promise<GraphNode | null> {
-    const direct = await this.deps.graph.getNode(urn);
-    if (direct) return direct;
     const prefix = 'urn:sg:gc-job:';
-    if (!urn.startsWith(prefix)) return null;
-    const encoded = urn.slice(prefix.length);
-    let decoded: string;
+    if (!urn.startsWith(prefix)) return await this.deps.graph.getNode(urn);
+    const segment = urn.slice(prefix.length);
+    if (hasLoneSurrogate(segment)) return null;
+    let decoded: string | null = null;
     try {
-      decoded = decodeURIComponent(encoded);
+      decoded = decodeURIComponent(segment);
     } catch {
-      return null;
+      decoded = null;
     }
-    if (decoded === encoded) return null;
+    let expectedId = segment;
+    if (decoded !== null && !hasLoneSurrogate(decoded)) {
+      try {
+        if (gcJobUrn(decoded) === urn) expectedId = decoded;
+      } catch {
+        // Keep the raw segment as the expected id on encoding failure.
+      }
+    }
+    if (hasLoneSurrogate(expectedId)) return null;
+    const direct = await this.deps.graph.getNode(urn);
+    if (
+      direct &&
+      direct.entity_type === 'GC_JOB' &&
+      direct.properties['job_id'] === expectedId
+    ) {
+      return direct;
+    }
+    const legacyUrn = `${prefix}${expectedId}`;
+    if (legacyUrn === urn) return null;
     try {
-      const legacy = await this.deps.graph.getNode(`${prefix}${decoded}`);
-      return legacy && legacy.entity_type === 'GC_JOB' ? legacy : null;
+      const legacy = await this.deps.graph.getNode(legacyUrn);
+      return legacy &&
+        legacy.entity_type === 'GC_JOB' &&
+        legacy.properties['job_id'] === expectedId
+        ? legacy
+        : null;
     } catch {
       return null;
     }
   }
 
   private async findGcJobNodeById(jobId: string): Promise<GraphNode | null> {
-    const canonicalUrn = gcJobUrn(jobId);
-    const direct = await this.deps.graph.getNode(canonicalUrn);
-    if (direct) return direct;
+    if (hasLoneSurrogate(jobId)) return null;
+    let canonicalUrn: string | null = null;
+    try {
+      canonicalUrn = gcJobUrn(jobId);
+    } catch {
+      canonicalUrn = null;
+    }
+    if (canonicalUrn !== null) {
+      const direct = await this.deps.graph.getNode(canonicalUrn);
+      if (
+        direct &&
+        direct.entity_type === 'GC_JOB' &&
+        direct.properties['job_id'] === jobId
+      ) {
+        return direct;
+      }
+    }
     const legacyUrn = `urn:sg:gc-job:${jobId}`;
     if (legacyUrn === canonicalUrn) return null;
     try {
       const legacy = await this.deps.graph.getNode(legacyUrn);
-      return legacy && legacy.entity_type === 'GC_JOB' ? legacy : null;
+      return legacy &&
+        legacy.entity_type === 'GC_JOB' &&
+        legacy.properties['job_id'] === jobId
+        ? legacy
+        : null;
     } catch {
       return null;
     }
@@ -1199,7 +1238,13 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   }
 
   async createGcJob(input: TimeAwareGcJobInput): Promise<CreateResult<TimeAwareSummary>> {
-    const urn = gcJobUrn(input.job_id);
+    if (hasLoneSurrogate(input.job_id)) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_CREATE_CONFLICT',
+        'GC job id must be well-formed Unicode.',
+      );
+    }
+    const canonicalUrn = gcJobUrn(input.job_id);
     const existing = await this.findGcJobNodeById(input.job_id);
     const props = {
       job_id: input.job_id,
@@ -1219,6 +1264,18 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       throw new TimeAwareRegistryError('GC_JOB_CREATE_CONFLICT', 'GC job already exists with different state.');
     }
 
+    let urn: string = canonicalUrn;
+    const occupied = await this.deps.graph.getNode(urn);
+    if (occupied) {
+      const legacyUrn = `urn:sg:gc-job:${input.job_id}`;
+      if (legacyUrn === urn || (await this.deps.graph.getNode(legacyUrn))) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          'GC job URN collides with an existing node.',
+        );
+      }
+      urn = legacyUrn;
+    }
     await this.deps.graph.upsertNode({
       urn,
       entity_type: 'GC_JOB',
@@ -1350,6 +1407,16 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       throw new TimeAwareRegistryError('GC_JOB_NOT_FOUND', `GC job not found: ${input.job_id}`);
     }
     const conflictCode = 'GC_JOB_EXECUTE_CONFLICT';
+    if (
+      typeof input.author !== 'string' ||
+      input.author.length === 0 ||
+      input.author.length > 200
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'author must be between 1 and 200 characters.',
+      );
+    }
     requireGcJobIdentity(existing, input.job_id, conflictCode);
     const urn = existing.urn;
     const status = existing.properties['status'];
@@ -1434,6 +1501,16 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async replanGcJob(input: TimeAwareGcJobReplanInput): Promise<TimeAwareGcJobReplanResult> {
     const conflictCode = 'GC_JOB_REPLAN_CONFLICT';
+    if (
+      typeof input.author !== 'string' ||
+      input.author.length === 0 ||
+      input.author.length > 200
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'author must be between 1 and 200 characters.',
+      );
+    }
     if (
       !Number.isSafeInteger(input.expected_version) ||
       input.expected_version < 0 ||
@@ -2841,8 +2918,28 @@ function stripGcJobInternalSummary(summary: TimeAwareSummary): TimeAwareSummary 
   };
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
 function isGcJobUrnForId(urn: string, jobId: string): boolean {
-  return urn === gcJobUrn(jobId) || urn === `urn:sg:gc-job:${jobId}`;
+  if (hasLoneSurrogate(jobId)) return false;
+  try {
+    if (urn === gcJobUrn(jobId)) return true;
+  } catch {
+    // Fall through to the legacy raw URN form.
+  }
+  return urn === `urn:sg:gc-job:${jobId}`;
 }
 
 function requireGcJobIdentity(
@@ -2892,6 +2989,7 @@ function assertPlannedGcJobHasNoExecutionEvidence(
     'blocker_count',
   ];
   if (
+    properties['execution_version'] !== undefined ||
     properties['latest_execution_urn'] !== undefined ||
     properties['execution_count'] !== undefined ||
     hasGcPendingExecutionSnapshot(properties) ||
@@ -3010,13 +3108,23 @@ function parseGcJobExecutionSnapshotProperties(
     if (!parsed) return null;
     rootSummaries.push(parsed);
   }
-  for (let index = 1; index < rootSummaries.length; index += 1) {
-    const previous = rootSummaries[index - 1]!;
+  const seenRootUrns = new Set<string>();
+  let sortedByCodeUnit = true;
+  let sortedByLocale = true;
+  for (let index = 0; index < rootSummaries.length; index += 1) {
     const current = rootSummaries[index]!;
+    if (seenRootUrns.has(current.retention_root_urn)) return null;
+    seenRootUrns.add(current.retention_root_urn);
+    if (index === 0) continue;
+    const previous = rootSummaries[index - 1]!;
     if (previous.retention_root_urn >= current.retention_root_urn) {
-      return null;
+      sortedByCodeUnit = false;
+    }
+    if (previous.retention_root_urn.localeCompare(current.retention_root_urn) > 0) {
+      sortedByLocale = false;
     }
   }
+  if (!sortedByCodeUnit && !sortedByLocale) return null;
   if (analyzedRootCount !== rootSummaries.length) return null;
   let candidateSum = 0;
   let protectedSum = 0;

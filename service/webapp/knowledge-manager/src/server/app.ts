@@ -967,10 +967,9 @@ codeVerifier,
     const selectedRef = values.refName
       ? await attempt(() => deps.registryApi.getRef(values.refName, temporal))
       : undefined;
-    const selectedRefHistory =
-      selectedRef !== undefined
-        ? await attempt(() => deps.registryApi.getRefHistory(values.refName, temporal))
-        : undefined;
+    const selectedRefHistory = values.refName
+      ? await attempt(() => deps.registryApi.getRefHistory(values.refName, temporal))
+      : undefined;
     const selectedTag = values.tagName
       ? await attempt(() => deps.registryApi.getTag(values.tagName, temporal))
       : undefined;

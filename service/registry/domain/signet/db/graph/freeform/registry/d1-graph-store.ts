@@ -86,6 +86,30 @@ export class D1GraphStore implements GraphStore {
     return { updated: rows.length > 0, node: existing };
   }
 
+  async replaceNodeIfUnchanged(
+    node: GraphNode,
+    expected: { entity_type: EntityType; properties: Record<string, unknown> },
+  ): Promise<UpdateNodeIfRevisionResult> {
+    await this.ensureSchema();
+    const rows = await this.client.query(
+      `UPDATE graph_nodes
+       SET entity_type = ?, properties = ?
+       WHERE urn = ?
+         AND entity_type = ?
+         AND properties = ?
+       RETURNING urn`,
+      [
+        node.entity_type,
+        serializeProperties(node.properties),
+        node.urn,
+        expected.entity_type,
+        serializeProperties(expected.properties),
+      ],
+    );
+    const existing = await this.getNode(node.urn);
+    return { updated: rows.length > 0, node: existing };
+  }
+
   async getNode(urn: string): Promise<GraphNode | null> {
     await this.ensureSchema();
     const rows = await this.client.query(

@@ -90,10 +90,12 @@ The shared time-aware core now supports:
   (`transaction_time`, `valid_from`, `valid_to`; validated ISO-like windows;
   pointer-aware list/detail/retention filtering)
 - mutable ref pointer moves with optimistic `expected_version`, optimistic
-  `POINTER_HISTORY` version allocation via `insertNodeIfAbsent`, idempotent
-  target-edge replacement/history linking (replay repairs partial
-  materialization; multi-step writes are not transactional), and version-sorted
-  append-only history reads (including legacy baseline capture)
+  `POINTER_HISTORY` version allocation via `insertNodeIfAbsent`, exact-snapshot
+  `replaceNodeIfUnchanged` CAS for ref node advancement, bounded convergence
+  reconciliation of target/history edges (stale replays cannot roll back newer
+  moves; multi-step graph updates are idempotent-convergent, not a single
+  transaction), validated legacy baseline capture/relinking, and version-sorted
+  append-only history reads
 - commit-backed temporal query operators:
   - `valid_at`
   - `transaction_as_of`

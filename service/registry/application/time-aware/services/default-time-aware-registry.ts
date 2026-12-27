@@ -214,7 +214,6 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
     const currentVersion = pointerVersionOf(ref.properties);
-    const currentTarget = await this.currentRefTarget(urn, input.commit_urn);
     const desiredVersion = input.expected_version + 1;
     const historyUrn = pointerHistoryUrn('ref', input.ref_name, desiredVersion);
     const existingHistory = await this.deps.graph.getNode(historyUrn);
@@ -237,16 +236,17 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
           'REF already advanced with different state.',
         );
       }
-      await this.materializeRefMove({
-        ref,
-        refUrn: urn,
-        refName: input.ref_name,
-        commitUrn: input.commit_urn,
-        pointerVersion: desiredVersion,
-        historyEntry: existingHistory,
-      });
+      // Never rewrite ref node properties here: a concurrent newer move may
+      // already have advanced the pointer past desiredVersion.
+      const settled = await this.reconcileRefPointers(urn, input.ref_name);
+      if (!settled || pointerVersionOf(settled.properties) !== desiredVersion) {
+        throw new TimeAwareRegistryError(
+          'REF_MOVE_CONFLICT',
+          'REF advanced concurrently with different state.',
+        );
+      }
       return {
-        value: requiredSummary(await this.deps.graph.getNode(urn), 'REF_MOVE_FAILED'),
+        value: toSummary(settled),
         moved: false,
         pointer_version: desiredVersion,
         history_entry: toSummary(existingHistory),
@@ -260,6 +260,46 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
 
+    const currentHistory = await this.pointerHistoryForVersion(
+      urn,
+      input.ref_name,
+      currentVersion,
+    );
+    if (currentHistory) {
+      // Re-link the current immutable snapshot if an earlier crash landed
+      // between snapshot allocation and edge linking.
+      await this.deps.graph.upsertEdge({
+        from_urn: urn,
+        to_urn: currentHistory.urn,
+        predicate: 'sg:hasPointerHistory',
+        properties: {},
+      });
+    }
+    const edgeTarget = await this.currentRefTarget(urn);
+    // Version-1 edge state is authoritative for legacy refs so a corrupted
+    // pre-existing baseline snapshot is rejected by ensureRefHistoryNode.
+    const currentTarget =
+      currentVersion === 1
+        ? edgeTarget ?? currentHistory?.targetUrn ?? null
+        : currentHistory?.targetUrn ?? edgeTarget;
+
+    if (currentVersion === 1 && currentTarget !== null) {
+      const recordedAt =
+        typeof ref.properties['updated_at'] === 'string' ? ref.properties['updated_at'] : nowIso();
+      await this.ensureRefHistoryNode({
+        refUrn: urn,
+        refName: input.ref_name,
+        pointerVersion: 1,
+        operation: 'baseline',
+        previousTargetUrn: null,
+        targetCommitUrn: currentTarget,
+        author: typeof ref.properties['author'] === 'string' ? ref.properties['author'] : 'unknown',
+        recordedAt,
+        temporal: existingTemporalProperties(ref.properties),
+        conflictCode: 'REF_MOVE_CONFLICT',
+      });
+    }
+
     let historyEntry: GraphNode | null = existingHistory;
     if (historyEntry !== null) {
       if (
@@ -271,7 +311,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
           author: input.author,
           temporal,
           requireMoveOperation: true,
-          ...(currentTarget !== null ? { previousTargetUrn: currentTarget } : {}),
+          previousTargetUrn: currentTarget,
         })
       ) {
         throw new TimeAwareRegistryError(
@@ -279,33 +319,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
           'REF move history conflicts with an existing transition.',
         );
       }
-    }
-
-    if (currentVersion === 1 && currentTarget !== null) {
-      const baselineUrn = pointerHistoryUrn('ref', input.ref_name, 1);
-      const baseline = await this.deps.graph.getNode(baselineUrn);
-      if (!baseline) {
-        const recordedAt =
-          typeof ref.properties['updated_at'] === 'string'
-            ? ref.properties['updated_at']
-            : nowIso();
-        await this.ensureRefHistoryNode({
-          refUrn: urn,
-          refName: input.ref_name,
-          pointerVersion: 1,
-          operation: 'baseline',
-          previousTargetUrn: null,
-          targetCommitUrn: currentTarget,
-          author:
-            typeof ref.properties['author'] === 'string' ? ref.properties['author'] : 'unknown',
-          recordedAt,
-          temporal: existingTemporalProperties(ref.properties),
-          conflictCode: 'REF_MOVE_CONFLICT',
-        });
-      }
-    }
-
-    if (historyEntry === null) {
+    } else {
       const recordedAt = nowIso();
       const properties = {
         pointer_kind: 'REF',
@@ -334,7 +348,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
             author: input.author,
             temporal,
             requireMoveOperation: true,
-            ...(currentTarget !== null ? { previousTargetUrn: currentTarget } : {}),
+            previousTargetUrn: currentTarget,
           })
         ) {
           throw new TimeAwareRegistryError(
@@ -349,16 +363,52 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       throw new TimeAwareRegistryError('REF_MOVE_FAILED', 'REF move history could not be materialized.');
     }
 
-    await this.materializeRefMove({
-      ref,
-      refUrn: urn,
-      refName: input.ref_name,
-      commitUrn: input.commit_urn,
-      pointerVersion: desiredVersion,
-      historyEntry,
-    });
+    const nextProperties = refMoveProperties(ref, input.ref_name, historyEntry, desiredVersion);
+    const cas = await this.deps.graph.replaceNodeIfUnchanged(
+      { urn, entity_type: 'REF', properties: nextProperties },
+      { entity_type: 'REF', properties: ref.properties },
+    );
+    if (!cas.updated) {
+      const current = cas.node ?? (await this.deps.graph.getNode(urn));
+      if (
+        current &&
+        current.entity_type === 'REF' &&
+        pointerVersionOf(current.properties) === desiredVersion &&
+        isMatchingRefHistory(historyEntry, {
+          refUrn: urn,
+          refName: input.ref_name,
+          pointerVersion: desiredVersion,
+          targetCommitUrn: input.commit_urn,
+          author: input.author,
+          temporal,
+          requireMoveOperation: true,
+        })
+      ) {
+        const settled = await this.reconcileRefPointers(urn, input.ref_name);
+        if (settled && pointerVersionOf(settled.properties) === desiredVersion) {
+          return {
+            value: toSummary(settled),
+            moved: false,
+            pointer_version: desiredVersion,
+            history_entry: toSummary(historyEntry),
+          };
+        }
+      }
+      throw new TimeAwareRegistryError(
+        'REF_MOVE_CONFLICT',
+        'REF changed concurrently while applying the move.',
+      );
+    }
+
+    const settled = await this.reconcileRefPointers(urn, input.ref_name);
+    if (!settled || pointerVersionOf(settled.properties) !== desiredVersion) {
+      throw new TimeAwareRegistryError(
+        'REF_MOVE_CONFLICT',
+        'REF advanced concurrently with different state.',
+      );
+    }
     return {
-      value: requiredSummary(await this.deps.graph.getNode(urn), 'REF_MOVE_FAILED'),
+      value: toSummary(settled),
       moved: true,
       pointer_version: desiredVersion,
       history_entry: toSummary(historyEntry),
@@ -838,12 +888,67 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return { gc_jobs: await listType(this.deps.graph, 'GC_JOB') };
   }
 
-  private async currentRefTarget(refUrn: string, movingToUrn: string): Promise<string | null> {
+  private async currentRefTarget(refUrn: string): Promise<string | null> {
     const edges = await this.deps.graph.listEdgesFrom(refUrn, 'sg:pointsToCommit');
-    return (
-      edges.find((edge) => edge.to_urn !== movingToUrn)?.to_urn ??
-      edges[0]?.to_urn ??
-      null
+    const targets = [...new Set(edges.map((edge) => edge.to_urn))].sort();
+    return targets[0] ?? null;
+  }
+
+  private async pointerHistoryForVersion(
+    refUrn: string,
+    refName: string,
+    version: number,
+  ): Promise<{ urn: string; targetUrn: string } | null> {
+    const urn = pointerHistoryUrn('ref', refName, version);
+    const node = await this.deps.graph.getNode(urn);
+    if (!node || node.entity_type !== 'POINTER_HISTORY') return null;
+    const properties = node.properties;
+    if (
+      properties['pointer_kind'] !== 'REF' ||
+      properties['pointer_urn'] !== refUrn ||
+      properties['pointer_name'] !== refName ||
+      properties['pointer_version'] !== version ||
+      typeof properties['target_commit_urn'] !== 'string'
+    ) {
+      return null;
+    }
+    return { urn, targetUrn: properties['target_commit_urn'] };
+  }
+
+  private async reconcileRefPointers(refUrn: string, refName: string): Promise<GraphNode | null> {
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const current = await this.deps.graph.getNode(refUrn);
+      if (!current || current.entity_type !== 'REF') return null;
+      const version = pointerVersionOf(current.properties);
+      const history = await this.pointerHistoryForVersion(refUrn, refName, version);
+      if (history) {
+        await this.deps.graph.upsertEdge({
+          from_urn: refUrn,
+          to_urn: history.targetUrn,
+          predicate: 'sg:pointsToCommit',
+          properties: {},
+        });
+        const edges = await this.deps.graph.listEdgesFrom(refUrn, 'sg:pointsToCommit');
+        for (const edge of edges) {
+          if (edge.to_urn !== history.targetUrn) {
+            await this.deps.graph.deleteEdge(refUrn, 'sg:pointsToCommit', edge.to_urn);
+          }
+        }
+        await this.deps.graph.upsertEdge({
+          from_urn: refUrn,
+          to_urn: history.urn,
+          predicate: 'sg:hasPointerHistory',
+          properties: {},
+        });
+      }
+      const after = await this.deps.graph.getNode(refUrn);
+      if (!after || after.entity_type !== 'REF') return null;
+      if (pointerVersionOf(after.properties) !== version) continue;
+      return after;
+    }
+    throw new TimeAwareRegistryError(
+      'REF_MOVE_CONFLICT',
+      'REF changed concurrently while materializing pointer state.',
     );
   }
 
@@ -872,6 +977,8 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       recorded_at: input.recordedAt,
       ...input.temporal,
     };
+    const recordedAtExpectation =
+      input.operation === 'baseline' ? { recordedAt: input.recordedAt } : {};
     const existing = await this.deps.graph.getNode(urn);
     if (existing) {
       if (
@@ -883,6 +990,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
           author: input.author,
           temporal: input.temporal,
           requireMoveOperation: false,
+          ...recordedAtExpectation,
         })
       ) {
         throw new TimeAwareRegistryError(
@@ -913,6 +1021,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
           author: input.author,
           temporal: input.temporal,
           requireMoveOperation: false,
+          ...recordedAtExpectation,
         })
       ) {
         throw new TimeAwareRegistryError(
@@ -931,62 +1040,6 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       throw new TimeAwareRegistryError(input.conflictCode, 'REF history allocation did not produce a node.');
     }
     return toSummary(allocation.node);
-  }
-
-  private async materializeRefMove(input: {
-    ref: GraphNode;
-    refUrn: string;
-    refName: string;
-    commitUrn: string;
-    pointerVersion: number;
-    historyEntry: GraphNode;
-  }): Promise<void> {
-    const recordedAt =
-      typeof input.historyEntry.properties['recorded_at'] === 'string'
-        ? input.historyEntry.properties['recorded_at']
-        : nowIso();
-    const nextProperties: Record<string, unknown> = {
-      ...input.ref.properties,
-      ref_name: input.refName,
-      author: input.historyEntry.properties['author'],
-      updated_at: recordedAt,
-      pointer_version: input.pointerVersion,
-    };
-    for (const key of ['transaction_time', 'valid_from', 'valid_to'] as const) {
-      const value = input.historyEntry.properties[key];
-      if (typeof value === 'string') nextProperties[key] = value;
-      else delete nextProperties[key];
-    }
-    await this.deps.graph.upsertNode({
-      urn: input.refUrn,
-      entity_type: 'REF',
-      properties: nextProperties,
-    });
-    await this.deps.graph.upsertEdge({
-      from_urn: input.refUrn,
-      to_urn: input.commitUrn,
-      predicate: 'sg:pointsToCommit',
-      properties: {},
-    });
-    const existingTargets = await this.deps.graph.listEdgesFrom(
-      input.refUrn,
-      'sg:pointsToCommit',
-    );
-    for (const edge of existingTargets) {
-      if (edge.to_urn !== input.commitUrn) {
-        await this.deps.graph.deleteEdge(
-          input.refUrn,
-          'sg:pointsToCommit',
-          edge.to_urn,
-        );
-      }
-    }
-    await this.deps.graph.upsertEdge({
-      from_urn: input.refUrn,
-      to_urn: input.historyEntry.urn,
-      predicate: 'sg:hasPointerHistory',
-      properties: {},
-    });
   }
 
   private async upsertPointingNode(input: {
@@ -1418,7 +1471,8 @@ function isMatchingRefHistory(
     author: string;
     temporal: Record<string, string>;
     requireMoveOperation: boolean;
-    previousTargetUrn?: string;
+    previousTargetUrn?: string | null;
+    recordedAt?: string;
   },
 ): boolean {
   if (node.entity_type !== 'POINTER_HISTORY') return false;
@@ -1431,6 +1485,12 @@ function isMatchingRefHistory(
     properties['target_commit_urn'] !== expected.targetCommitUrn ||
     properties['author'] !== expected.author ||
     !temporalPropertiesMatch(properties, expected.temporal)
+  ) {
+    return false;
+  }
+  if (
+    expected.recordedAt !== undefined &&
+    properties['recorded_at'] !== expected.recordedAt
   ) {
     return false;
   }
@@ -1447,6 +1507,34 @@ function isMatchingRefHistory(
     return false;
   }
   return true;
+}
+
+function refMoveProperties(
+  ref: GraphNode,
+  refName: string,
+  historyEntry: GraphNode,
+  pointerVersion: number,
+): Record<string, unknown> {
+  const recordedAt =
+    typeof historyEntry.properties['recorded_at'] === 'string'
+      ? historyEntry.properties['recorded_at']
+      : nowIso();
+  const nextProperties: Record<string, unknown> = {
+    ...ref.properties,
+    ref_name: refName,
+    author:
+      typeof historyEntry.properties['author'] === 'string'
+        ? historyEntry.properties['author']
+        : ref.properties['author'],
+    updated_at: recordedAt,
+    pointer_version: pointerVersion,
+  };
+  for (const key of ['transaction_time', 'valid_from', 'valid_to'] as const) {
+    const value = historyEntry.properties[key];
+    if (typeof value === 'string') nextProperties[key] = value;
+    else delete nextProperties[key];
+  }
+  return nextProperties;
 }
 
 function decodeArtifactInput(content: string, encoding: 'utf8' | 'base64'): Uint8Array {

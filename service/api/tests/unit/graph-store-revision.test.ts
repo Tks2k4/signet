@@ -174,6 +174,57 @@ describe.each(storeFactories)('$name updateNodeIfRevision', ({ create }) => {
   });
 });
 
+describe.each(storeFactories)('$name replaceNodeIfUnchanged', ({ create }) => {
+  let store: GraphStore;
+
+  beforeEach(async () => {
+    store = await create();
+  });
+
+  it('replaces only when the durable properties snapshot matches', async () => {
+    const original: GraphNode = {
+      urn: NODE_URN,
+      entity_type: 'REF',
+      properties: { pointer_version: 1, nested: { b: 2, a: 1 } },
+    };
+    const replacement: GraphNode = {
+      urn: NODE_URN,
+      entity_type: 'REF',
+      properties: { pointer_version: 2, author: 'bob' },
+    };
+    await store.upsertNode(original);
+
+    await expect(
+      store.replaceNodeIfUnchanged(replacement, {
+        entity_type: 'REF',
+        properties: { nested: { a: 1, b: 2 }, pointer_version: 1 },
+      }),
+    ).resolves.toEqual({ updated: true, node: replacement });
+    await expect(
+      store.replaceNodeIfUnchanged(
+        { urn: NODE_URN, entity_type: 'REF', properties: { pointer_version: 3 } },
+        { entity_type: 'REF', properties: original.properties },
+      ),
+    ).resolves.toEqual({ updated: false, node: replacement });
+    await expect(
+      store.replaceNodeIfUnchanged(
+        { urn: NODE_URN, entity_type: 'REF', properties: { pointer_version: 3 } },
+        { entity_type: 'TASK', properties: replacement.properties },
+      ),
+    ).resolves.toEqual({ updated: false, node: replacement });
+    await expect(store.getNode(NODE_URN)).resolves.toEqual(replacement);
+  });
+
+  it('returns null for a missing node on replaceNodeIfUnchanged', async () => {
+    await expect(
+      store.replaceNodeIfUnchanged(
+        { urn: NODE_URN, entity_type: 'REF', properties: { pointer_version: 2 } },
+        { entity_type: 'REF', properties: { pointer_version: 1 } },
+      ),
+    ).resolves.toEqual({ updated: false, node: null });
+  });
+});
+
 describe('JsonFileGraphStore revision durability', () => {
   it('reloads a successful CAS result from disk', async () => {
     const { store, stateFile } = await createJsonStoreWithPath();

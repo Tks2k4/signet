@@ -2001,13 +2001,19 @@ with the new commit, and appends an immutable `POINTER_HISTORY` snapshot node
 via `sg:hasPointerHistory`) recording `pointer_kind`, `pointer_urn`,
 `pointer_name`, `pointer_version`, `operation` (`create`/`move`/`baseline`),
 `previous_target_urn`, `target_commit_urn`, `author`, `recorded_at`, and the
-snapshot temporal fields. Replaying the same move with the previous
+snapshot temporal fields. Ref node advancement is a conditional compare-and-swap on the exact prior
+node properties, and target/history edge linking reconciles to the current
+`pointer_version` in a bounded loop, so a stale or concurrent request cannot
+roll back a newer move. Replaying the same move with the previous
 `expected_version` after the pointer advanced is idempotent (`200`, `moved:
-false`) and repairs any partial materialization; a stale `expected_version` or
-conflicting transition fails 409 `REF_MOVE_CONFLICT` (multi-step graph writes
-are idempotent-continuable rather than transactional). Legacy refs without
-history return an empty `history` until their first move, which records a
-`baseline` v1 snapshot.
+false`) and repairs partial edge linking; replaying it after a newer move has
+advanced the pointer fails 409 `REF_MOVE_CONFLICT`, as does a stale
+`expected_version` or conflicting transition. Edge replacement/reconciliation
+is idempotent-convergent rather than a single graph transaction. Legacy refs
+without history return an empty `history` until their first move; moving a
+legacy ref that has a current target commit records (or validates and
+re-links) a `baseline` v1 snapshot, rejecting a conflicting existing baseline
+with 409 `REF_MOVE_CONFLICT`.
 Response: `{ ref, pointer_version, moved, history_entry }`. Tags remain
 immutable; richer workspace lifecycle time models remain future work.
 
@@ -2102,7 +2108,7 @@ Common codes:
 - `REVALIDATION_JOB_ID_RESERVED` — manual revalidation job uses the reserved automatic `ontology-impact-` prefix (400; direct core calls; API schema returns `VALIDATION_ERROR`)
 - `ONTOLOGY_IMPACT_NOT_EVALUATED` — ontology-impact job execution could not evaluate or pin a stable current impact snapshot (409; claim released back to planned)
 - `TIME_AWARE_TEMPORAL_INVALID` — invalid time-aware pointer temporal metadata content/size or window (400; wrong JSON types remain `VALIDATION_ERROR`)
-- `REF_MOVE_CONFLICT` — ref move `expected_version` mismatch or conflicting history transition (409)
+- `REF_MOVE_CONFLICT` — ref move `expected_version` mismatch, concurrent advance, conflicting history transition, or conflicting legacy baseline (409)
 - `REF_TARGET_COMMIT_NOT_FOUND` — ref move target commit does not exist (404)
 - `AUTH_UNAUTHENTICATED` — missing/invalid bearer token (401)
 - `AUTH_FORBIDDEN` — authenticated but not allowed (403)

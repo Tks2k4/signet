@@ -80,6 +80,16 @@ export interface GraphStore {
    * durable current value after the operation, whether or not this writer won.
    */
   updateNodeIfRevision(node: GraphNode, expected_revision: number): Promise<UpdateNodeIfRevisionResult>;
+  /**
+   * Atomically replace a node only when its durable entity_type and
+   * properties still equal the expected snapshot. Used by optimistic
+   * multi-step writers that are not based on the numeric `revision` field.
+   * The returned node is always the durable current value after the attempt.
+   */
+  replaceNodeIfUnchanged(
+    node: GraphNode,
+    expected: { entity_type: EntityType; properties: Record<string, unknown> },
+  ): Promise<UpdateNodeIfRevisionResult>;
   getNode(urn: string): Promise<GraphNode | null>;
   listNodesByType(entity_type: EntityType, opts?: ListOptions): Promise<GraphNode[]>;
 
@@ -112,6 +122,23 @@ export class InMemoryGraphStore implements GraphStore {
     const existing = this.nodes.get(node.urn);
     if (!existing) return { updated: false, node: null };
     if (existing.properties['revision'] !== expected_revision) {
+      return { updated: false, node: cloneNode(existing) };
+    }
+    const updated = cloneNode(node);
+    this.nodes.set(node.urn, updated);
+    return { updated: true, node: cloneNode(updated) };
+  }
+
+  async replaceNodeIfUnchanged(
+    node: GraphNode,
+    expected: { entity_type: EntityType; properties: Record<string, unknown> },
+  ): Promise<UpdateNodeIfRevisionResult> {
+    const existing = this.nodes.get(node.urn);
+    if (!existing) return { updated: false, node: null };
+    if (
+      existing.entity_type !== expected.entity_type ||
+      !graphPropertiesEqual(existing.properties, expected.properties)
+    ) {
       return { updated: false, node: cloneNode(existing) };
     }
     const updated = cloneNode(node);
@@ -185,6 +212,26 @@ export function assertRevisionTransition(node: GraphNode, expected_revision: num
 
 function cloneNode(node: GraphNode): GraphNode {
   return { urn: node.urn, entity_type: node.entity_type, properties: { ...node.properties } };
+}
+
+export function graphPropertiesEqual(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+): boolean {
+  return JSON.stringify(canonicalizeProperties(left)) === JSON.stringify(canonicalizeProperties(right));
+}
+
+function canonicalizeProperties(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeProperties);
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      out[key] = canonicalizeProperties(record[key]);
+    }
+    return out;
+  }
+  return value;
 }
 
 function edgeKey(e: GraphEdge): string {

@@ -1392,7 +1392,7 @@ describe('RegistryClient', () => {
     await client.getCommit('c/1', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listRefs({ commit_urn: 'urn:sg:commit:c1' });
     await client.getRef('main', { valid_at: '2026-03-03T00:00:00Z' });
-    await client.getRefHistory('main', { transaction_as_of: '2026-03-10T00:00:00Z' });
+    await client.getRefHistory('refs/main', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listTags({ valid_at: '2026-03-03T00:00:00Z' });
     await client.getTag('release-1', { transaction_as_of: '2026-03-10T00:00:00Z' });
     await client.listWorkspaces({ base_commit_urn: 'urn:sg:commit:c1' });
@@ -1411,7 +1411,7 @@ describe('RegistryClient', () => {
       '/v1/time-aware/commits/c%2F1',
       '/v1/time-aware/refs',
       '/v1/time-aware/refs/main',
-      '/v1/time-aware/refs/main/history',
+      '/v1/time-aware/refs/refs%2Fmain/history',
       '/v1/time-aware/tags',
       '/v1/time-aware/tags/release-1',
       '/v1/time-aware/workspaces',

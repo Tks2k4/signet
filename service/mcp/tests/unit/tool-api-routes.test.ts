@@ -1484,6 +1484,110 @@ describe('Tool API routes', () => {
     }
   });
 
+  it('POST /v1/tools/registry.list_ref_history:execute serves ref pointer history and maps missing refs', async () => {
+    const env = loadEnv({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_URL: ':memory:',
+      TIME_AWARE_GRAPH_BACKEND: 'memory',
+    });
+    const deps = buildAppDependencies(env);
+    await deps.ready();
+    const { token } = await deps.apiKeys.create({ owner_label: 'Test User' });
+    const parent = await deps.timeAwareCore.createCommit({
+      commit_id: 'c0',
+      author: 'alice',
+      message: 'parent commit',
+      transaction_time: '2026-03-01T00:00:00Z',
+      valid_from: '2026-03-01T00:00:00Z',
+    });
+    const child = await deps.timeAwareCore.createCommit({
+      commit_id: 'c1',
+      author: 'alice',
+      message: 'child commit',
+      parent_commit_urns: [parent.value.urn],
+      transaction_time: '2026-03-05T00:00:00Z',
+      valid_from: '2026-03-05T00:00:00Z',
+    });
+    await deps.timeAwareCore.createRef({
+      ref_name: 'main',
+      commit_urn: parent.value.urn,
+      author: 'alice',
+      transaction_time: '2026-03-02T00:00:00Z',
+      valid_from: '2026-03-02T00:00:00Z',
+    });
+    await deps.timeAwareCore.moveRef({
+      ref_name: 'main',
+      commit_urn: child.value.urn,
+      author: 'bob',
+      expected_version: 1,
+      transaction_time: '2026-03-06T00:00:00Z',
+      valid_from: '2026-03-06T00:00:00Z',
+    });
+    const app = buildApp(deps);
+    const execute = (raw_input: unknown) =>
+      app.request('/v1/tools/registry.list_ref_history:execute', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-agent-client': 'test',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(raw_input),
+      });
+
+    const history = await execute({ ref_name: 'main' });
+    expect(history.status).toBe(200);
+    await expect(history.json()).resolves.toMatchObject({
+      error: null,
+      result: {
+        ref: { urn: 'urn:sg:ref:main', properties: { pointer_version: 2 } },
+        pointer_version: 2,
+        history: [
+          {
+            urn: 'urn:sg:pointer-history:ref:main:v1',
+            properties: { pointer_version: 1, target_commit_urn: parent.value.urn },
+          },
+          {
+            urn: 'urn:sg:pointer-history:ref:main:v2',
+            properties: {
+              pointer_version: 2,
+              previous_target_urn: parent.value.urn,
+              target_commit_urn: child.value.urn,
+            },
+          },
+        ],
+      },
+    });
+    const filtered = await execute({
+      ref_name: 'main',
+      valid_at: '2026-03-03T00:00:00Z',
+      transaction_as_of: '2026-03-10T00:00:00Z',
+    });
+    await expect(filtered.json()).resolves.toMatchObject({
+      error: null,
+      result: {
+        pointer_version: 2,
+        history: [
+          {
+            properties: {
+              pointer_version: 1,
+              target_commit_urn: parent.value.urn,
+              transaction_time: '2026-03-02T00:00:00Z',
+            },
+          },
+        ],
+      },
+    });
+    const missing = await execute({ ref_name: 'missing' });
+    await expect(missing.json()).resolves.toMatchObject({
+      error: { code: 'REF_NOT_FOUND', message: 'Ref not found.' },
+      result: null,
+    });
+    const invalid = await execute({ ref_name: '' });
+    expect(invalid.status).toBe(400);
+  });
+
   it('POST /v1/tools/time-aware tools:execute serves temporal reads and maps missing entities', async () => {
     const env = loadEnv({
       NODE_ENV: 'test',

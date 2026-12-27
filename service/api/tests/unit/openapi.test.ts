@@ -54,6 +54,8 @@ describe('OpenAPI contract', () => {
       '/v1/tuf-client-state/{repositoryId}',
       '/v1/transparency-logs',
       '/v1/time-aware/commits',
+      '/v1/time-aware/refs/{refName}/history',
+      '/v1/time-aware/refs/{refName}/move',
       '/v1/graph/subgraph',
       '/v1/attention',
       '/v1/webhook-subscriptions',

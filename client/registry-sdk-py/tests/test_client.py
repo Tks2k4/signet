@@ -283,7 +283,7 @@ def test_read_surface_parity_and_auth_headers():
         f"{base}/v1/time-aware/commits/c%2F1?transaction_as_of=2026-03-10": {"commit": {}},
         f"{base}/v1/time-aware/refs?commit_urn=urn%3Asg%3Acommit%3Ac1": {"refs": []},
         f"{base}/v1/time-aware/refs/main?valid_at=2026-03-03": {"ref": {}},
-        f"{base}/v1/time-aware/refs/main/history?transaction_as_of=2026-03-10": {
+        f"{base}/v1/time-aware/refs/refs%2Fmain/history?transaction_as_of=2026-03-10": {
             "ref": {},
             "pointer_version": 2,
             "history": [],
@@ -371,7 +371,7 @@ def test_read_surface_parity_and_auth_headers():
         ("get_commit", ("c/1",), {"transaction_as_of": "2026-03-10"}),
         ("list_refs", (), {"commit_urn": "urn:sg:commit:c1"}),
         ("get_ref", ("main",), {"valid_at": "2026-03-03"}),
-        ("get_ref_history", ("main",), {"transaction_as_of": "2026-03-10"}),
+        ("get_ref_history", ("refs/main",), {"transaction_as_of": "2026-03-10"}),
         ("list_tags", (), {"valid_at": "2026-03-03"}),
         ("get_tag", ("release-1",), {"transaction_as_of": "2026-03-10"}),
         ("list_workspaces", (), {"base_commit_urn": "urn:sg:commit:c1"}),

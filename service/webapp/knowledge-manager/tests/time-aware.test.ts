@@ -463,6 +463,12 @@ describe('GET /time-aware', () => {
         opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
       },
     ]);
+    expect(calls.getRefHistories).toEqual([
+      {
+        refName: 'main',
+        opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
     expect(calls.getTags).toEqual([
       {
         tagName: 'v1',
@@ -739,7 +745,23 @@ describe('GET /time-aware', () => {
     expect(missingRefHtml).toContain('id="time-aware-workspaces-table"');
     expect(missingRefHtml).not.toContain('Selected ref');
     expect(missingRefHtml).toContain('value="missing"');
+    expect(missingRefHtml).toContain('id="time-aware-ref-history-panel"');
+    expect(missingRefHtml).toContain('urn:sg:pointer-history:ref:main:v2');
     expect(missingRef.calls.getRefs).toEqual([{ refName: 'missing', opts: {} }]);
+    expect(missingRef.calls.getRefHistories).toEqual([{ refName: 'missing', opts: {} }]);
+
+    const historyFailure = makeTimeAwareApp({
+      getRefHistory: async () => {
+        throw new RegistryApiError('Ref history unavailable.', 503, 'REF_HISTORY_UNAVAILABLE');
+      },
+    });
+    const historyFailureRes = await historyFailure.app.request('/time-aware?ref_name=main');
+    expect(historyFailureRes.status).toBe(503);
+    const historyFailureHtml = await historyFailureRes.text();
+    expect(historyFailureHtml).toContain('Ref history unavailable.');
+    expect(historyFailureHtml).toContain('Selected ref <code>main</code>');
+    expect(historyFailureHtml).toContain('id="time-aware-commits-table"');
+    expect(historyFailureHtml).not.toContain('id="time-aware-ref-history-panel"');
 
     const mixed = makeTimeAwareApp({
       getCommit: async () => {

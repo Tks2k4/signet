@@ -71,6 +71,7 @@ import {
   type TimeAwareSummary,
   type TimeAwareTagDetails,
   type TimeAwareWorkspaceDetails,
+  type TimeAwareWorkspaceHistory,
   type TufMetadataFetch,
   type TufRepositoryStatus,
   type TufRole,
@@ -875,6 +876,7 @@ codeVerifier,
         selectedRefHistory?: TimeAwareRefHistory;
         selectedTag?: TimeAwareTagDetails;
         selectedWorkspace?: TimeAwareWorkspaceDetails;
+        selectedWorkspaceHistory?: TimeAwareWorkspaceHistory;
         error?: string;
       },
       status: 200 | 400 | 401 | 403 | 404 | 409 | 500 | 502 | 503 | 504 = 200,
@@ -894,6 +896,9 @@ codeVerifier,
           ...(extra.selectedTag !== undefined ? { selectedTag: extra.selectedTag } : {}),
           ...(extra.selectedWorkspace !== undefined
             ? { selectedWorkspace: extra.selectedWorkspace }
+            : {}),
+          ...(extra.selectedWorkspaceHistory !== undefined
+            ? { selectedWorkspaceHistory: extra.selectedWorkspaceHistory }
             : {}),
           ...(extra.error !== undefined ? { error: extra.error } : {}),
           page,
@@ -976,6 +981,9 @@ codeVerifier,
     const selectedWorkspace = values.workspaceId
       ? await attempt(() => deps.registryApi.getWorkspace(values.workspaceId, temporal))
       : undefined;
+    const selectedWorkspaceHistory = values.workspaceId
+      ? await attempt(() => deps.registryApi.getWorkspaceHistory(values.workspaceId, temporal))
+      : undefined;
 
     return render(
       {
@@ -988,6 +996,7 @@ codeVerifier,
         ...(selectedRefHistory !== undefined ? { selectedRefHistory } : {}),
         ...(selectedTag !== undefined ? { selectedTag } : {}),
         ...(selectedWorkspace !== undefined ? { selectedWorkspace } : {}),
+        ...(selectedWorkspaceHistory !== undefined ? { selectedWorkspaceHistory } : {}),
         ...(readErrors.length > 0 ? { error: readErrors.join(' ') } : {}),
       },
       readStatus,

@@ -56,6 +56,7 @@ describe('Tool API routes', () => {
       'registry.get_tag',
       'registry.list_workspaces',
       'registry.get_workspace',
+      'registry.list_workspace_history',
       'registry.list_artifact_manifests',
       'registry.get_artifact_manifest',
       'registry.list_retention_roots',
@@ -1807,6 +1808,37 @@ describe('Tool API routes', () => {
       result: null,
     });
     await expect(
+      (await execute('registry.list_workspace_history', { workspace_id: 'team-alpha' })).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: {
+        workspace: { urn: 'urn:sg:workspace:team-alpha' },
+        pointer_version: 1,
+        history: [
+          {
+            urn: 'urn:sg:pointer-history:workspace:team-alpha:v1',
+            properties: {
+              pointer_kind: 'WORKSPACE',
+              pointer_version: 1,
+              operation: 'create',
+              status: 'active',
+            },
+          },
+        ],
+      },
+    });
+    await expect(
+      (
+        await execute('registry.list_workspace_history', {
+          workspace_id: 'team-alpha',
+          transaction_as_of: '2026-03-01T00:00:00Z',
+        })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: { pointer_version: 1, history: [] },
+    });
+    await expect(
       (await execute('registry.list_artifact_manifests', {})).json(),
     ).resolves.toMatchObject({
       error: null,
@@ -1900,6 +1932,12 @@ describe('Tool API routes', () => {
         'Workspace not found.',
       ],
       [
+        'registry.list_workspace_history',
+        { workspace_id: 'missing' },
+        'WORKSPACE_NOT_FOUND',
+        'Workspace not found.',
+      ],
+      [
         'registry.analyze_retention_root',
         { root_id: 'missing' },
         'RETENTION_ROOT_NOT_FOUND',
@@ -1943,6 +1981,11 @@ describe('Tool API routes', () => {
       ['registry.list_workspaces', { base_commit_urn: '' }],
       ['registry.get_workspace', {}],
       ['registry.get_workspace', { workspace_id: 'team-alpha', transaction_as_of: 'not-a-date' }],
+      ['registry.list_workspace_history', {}],
+      [
+        'registry.list_workspace_history',
+        { workspace_id: 'team-alpha', transaction_as_of: 'not-a-date' },
+      ],
       ['registry.list_artifact_manifests', null],
       ['registry.get_artifact_manifest', {}],
       ['registry.get_artifact_manifest', { manifest_id: '' }],

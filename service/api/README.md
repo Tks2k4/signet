@@ -226,6 +226,8 @@ graph/subgraph are all implemented and documented in the reference.
 - `GET /v1/time-aware/tags/:tagName`
 - `GET /v1/time-aware/workspaces`
 - `GET /v1/time-aware/workspaces/:workspaceId`
+- `GET /v1/time-aware/workspaces/:workspaceId/history`
+- `POST /v1/time-aware/workspaces/:workspaceId/transition`
 - `GET /v1/time-aware/manifests`
 - `GET /v1/time-aware/manifests/:manifestId`
 - `GET /v1/time-aware/retention-roots`
@@ -387,6 +389,8 @@ Current scope:
 - get tag details and filter tags by target commit and optional pointer temporal metadata
 - list workspaces
 - get workspace details and filter workspaces by base commit and optional pointer temporal metadata
+- transition workspace lifecycle status (`active`/`promoted`/`abandoned`) with optimistic `expected_version`, CAS node advancement, and append-only `POINTER_HISTORY` snapshots (idempotent replay; legacy baseline capture; API-only `time-aware:write`)
+- read version-sorted workspace lifecycle history with optional temporal filters
 - list artifact manifests and get manifest details (contained blobs and including commits)
 - list retention roots
 - analyze a retention root across direct and inherited commit retention plus commit-linked manifests/blobs
@@ -411,7 +415,9 @@ Current behavior:
 - `GET /v1/time-aware/refs`, `/refs/:refName`, `/tags`, `/tags/:tagName`, `/workspaces`, and `/workspaces/:workspaceId` support optional temporal filters requiring both pointer and target/base commit visibility; hidden detail reads return `404` and detail parents are filtered by the query
 - `POST /v1/time-aware/refs/:refName/move` requires `time-aware:write`, guards ref advancement with a conditional exact-properties compare-and-swap and optimistic `expected_version`, appends immutable `POINTER_HISTORY` snapshots (`urn:sg:pointer-history:ref:<encoded-ref-name>:v<n>`, `sg:hasPointerHistory`), reconciles target/history edges to the current pointer version, validates/re-links a legacy baseline snapshot, and replays the exact same move idempotently with the previous `expected_version` (`moved:false`); stale replays after a newer move or conflicting transitions fail 409. `GET /v1/time-aware/refs/:refName/history` returns version-sorted snapshots with optional temporal filtering of snapshot metadata and target commit visibility
 - `GET /v1/time-aware/retention-roots/:rootId/analysis` applies temporal filtering before ancestry/manifests/blob reachability are expanded and honors pointer temporal metadata in pointer sets
-- `GET /v1/time-aware/retention-roots/:rootId/gc-plan` derives protected sets, global candidate manifests/blobs, and blockers from the current retention graph under the same temporal query, including pointer temporal metadata
+- `POST /v1/time-aware/workspaces/:workspaceId/transition` requires `time-aware:write`, validates `active`→`promoted`/`abandoned` transitions with optimistic `expected_version`, appends immutable `POINTER_HISTORY` snapshots (`urn:sg:pointer-history:workspace:<encoded-workspace-id>:v<n>`, `sg:hasPointerHistory`) including previous/resulting status, promotion path, base commit, author, temporal window, and idempotent replay (`changed:false`); legacy workspaces capture a `baseline` v1 snapshot on first transition; terminal/stale/conflicting transitions fail 409 `WORKSPACE_LIFECYCLE_CONFLICT`; `GET /v1/time-aware/workspaces/:workspaceId/history` returns version-sorted snapshots with optional temporal filtering
+- `GET /v1/time-aware/retention-roots/:rootId/analysis` applies temporal filtering before ancestry/manifests/blob reachability are expanded and honors pointer temporal metadata in pointer sets
+- `GET /v1/time-aware/retention-roots/:rootId/gc-plan` derives protected sets, global candidate manifests/blobs, and blockers from the current retention graph under the same temporal query, including pointer temporal metadata; workspace blockers exclude explicit terminal `promoted`/`abandoned` workspaces while legacy/unknown statuses block fail-safe
 
 Current time-aware backing concepts:
 - `COMMIT`

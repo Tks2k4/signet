@@ -317,6 +317,10 @@ Its first job is local-first bootstrap:
 - `registry-operator time-aware refs history --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]`
   — read-only version-sorted append-only ref pointer history
   (`GET /v1/time-aware/refs/{refName}/history`; ref moves remain API-only writes)
+- `registry-operator time-aware workspaces history --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]`
+  — read-only version-sorted append-only workspace lifecycle history
+  (`GET /v1/time-aware/workspaces/{workspaceId}/history`; workspace lifecycle
+  transitions remain API-only writes)
 - `registry-operator time-aware manifests|retention-roots|gc-jobs list`,
   `manifests get --manifest-id <id>`, `gc-jobs get --job-id <id>`, and
   `retention-roots analysis|gc-plan --root-id <id>`
@@ -488,7 +492,8 @@ registry-operator agent-versions active --agent-key agent:demo
 ### Time-aware reads
 
 `registry-operator time-aware commits|refs|tags|workspaces`, `refs history`,
-`manifests`, `retention-roots`, and `gc-jobs` wrap the anonymous read-only
+`workspaces history`, `manifests`, `retention-roots`, and `gc-jobs` wrap the
+anonymous read-only
 `GET /v1/time-aware/*` management GETs (Cloudflare Access headers applied when
 configured, JSON stdout, no writes). Optional temporal filters `--valid-at`
 and `--transaction-as-of` are validated locally as ISO-like datetimes and apply
@@ -502,7 +507,8 @@ temporal values at 100 characters locally.
 Missing entities surface the API's `COMMIT_NOT_FOUND`/`REF_NOT_FOUND`/
 `TAG_NOT_FOUND`/`WORKSPACE_NOT_FOUND`/`RETENTION_ROOT_NOT_FOUND`/
 `ARTIFACT_MANIFEST_NOT_FOUND`/`GC_JOB_NOT_FOUND` errors. No creation, job
-execution, or draft-workspace writes are exposed.
+execution, ref-move, workspace-transition, or draft-workspace writes are
+exposed.
 
 ```bash
 registry-operator time-aware commits list --valid-at 2026-03-03T00:00:00Z
@@ -517,6 +523,7 @@ registry-operator time-aware refs history --ref-name main
 registry-operator time-aware tags get --tag-name release-1 --transaction-as-of 2026-03-10T00:00:00Z
 
 registry-operator time-aware workspaces get --workspace-id team-alpha --valid-at 2026-03-03T00:00:00Z
+registry-operator time-aware workspaces history --workspace-id team-alpha
 
 registry-operator time-aware manifests list
 

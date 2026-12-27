@@ -44,7 +44,8 @@ Understand a candidate before loading it.
 - Time-aware reads (read-only): `registry.list_commits`/`get_commit`,
   `registry.list_refs`/`get_ref`, `registry.list_ref_history`,
   `registry.list_tags`/`get_tag`,
-  `registry.list_workspaces`/`get_workspace`, `registry.list_artifact_manifests`/
+  `registry.list_workspaces`/`get_workspace`/`list_workspace_history`,
+  `registry.list_artifact_manifests`/
   `get_artifact_manifest`, `registry.list_retention_roots`,
   `registry.analyze_retention_root`, `registry.preview_gc_plan`,
   `registry.list_gc_jobs`, and `registry.get_gc_job` expose temporal
@@ -52,7 +53,8 @@ Understand a candidate before loading it.
   `valid_at` / `transaction_as_of` filters). Missing entities return
   `COMMIT_NOT_FOUND`/`REF_NOT_FOUND`/`TAG_NOT_FOUND`/`WORKSPACE_NOT_FOUND`/
   `RETENTION_ROOT_NOT_FOUND`/`ARTIFACT_MANIFEST_NOT_FOUND`/`GC_JOB_NOT_FOUND`;
-  no writes, job execution, or draft creation.
+  no writes, job execution, workspace lifecycle transitions, ref moves, or
+  draft creation.
 
 Check the metadata: does it do what you need? Is there an active version?
 
@@ -251,6 +253,7 @@ Re-run the trust step when a skill changes.
 - `registry.list_ref_history`
 - `registry.list_tags` / `registry.get_tag`
 - `registry.list_workspaces` / `registry.get_workspace`
+- `registry.list_workspace_history`
 - `registry.list_artifact_manifests`
 - `registry.get_artifact_manifest`
 - `registry.list_retention_roots`

@@ -61,6 +61,10 @@ import {
   RegistryGetWorkspaceOutputSchema,
 } from '../../src/contracts/tools/registry-get-workspace.js';
 import {
+  RegistryListWorkspaceHistoryInputSchema,
+  RegistryListWorkspaceHistoryOutputSchema,
+} from '../../src/contracts/tools/registry-list-workspace-history.js';
+import {
   RegistryListArtifactManifestsInputSchema,
   RegistryListArtifactManifestsOutputSchema,
 } from '../../src/contracts/tools/registry-list-artifact-manifests.js';
@@ -179,6 +183,31 @@ const workspaceDetails = {
   workspace: summary(WORKSPACE),
   base_commit: summary(C1),
   base_commit_parents: [summary(C0)],
+};
+
+const workspaceHistory = {
+  workspace: summary(WORKSPACE, { workspace_id: 'team-alpha', status: 'promoted', pointer_version: 2 }),
+  pointer_version: 2,
+  history: [
+    summary('urn:sg:pointer-history:workspace:team-alpha:v1', {
+      pointer_kind: 'WORKSPACE',
+      pointer_name: 'team-alpha',
+      pointer_version: 1,
+      operation: 'create',
+      status: 'active',
+      previous_status: null,
+      target_commit_urn: C1,
+    }),
+    summary('urn:sg:pointer-history:workspace:team-alpha:v2', {
+      pointer_kind: 'WORKSPACE',
+      pointer_name: 'team-alpha',
+      pointer_version: 2,
+      operation: 'transition',
+      status: 'promoted',
+      previous_status: 'active',
+      target_commit_urn: C1,
+    }),
+  ],
 };
 
 const analysis = {
@@ -361,6 +390,7 @@ describe('time-aware tool schemas', () => {
       { ref_name: 'main' },
       { tag_name: 'release-1' },
       { workspace_id: 'team-alpha' },
+      { workspace_id: 'team-alpha', valid_at: '2026-03-03T00:00:00Z' },
       { root_id: 'root-1' },
       { root_id: 'root-1', transaction_as_of: '2026-03-10T00:00:00Z' },
     ]) {
@@ -425,6 +455,20 @@ describe('time-aware tool schemas', () => {
       { workspace_id: 'x'.repeat(501) },
     ]) {
       expect(RegistryGetWorkspaceInputSchema.safeParse(payload).success).toBe(false);
+      expect(RegistryListWorkspaceHistoryInputSchema.safeParse(payload).success).toBe(false);
+    }
+    for (const payload of [
+      { workspace_id: 'team-alpha' },
+      { workspace_id: 'team-alpha', valid_at: '2026-03-03T00:00:00Z' },
+      { workspace_id: 'team-alpha', transaction_as_of: '2026-03-10T00:00:00Z' },
+    ]) {
+      expect(RegistryListWorkspaceHistoryInputSchema.safeParse(payload).success).toBe(true);
+    }
+    for (const payload of [
+      { workspace_id: 'team-alpha', valid_at: 'not-a-date' },
+      { workspace_id: 'team-alpha', transaction_as_of: 123 },
+    ]) {
+      expect(RegistryListWorkspaceHistoryInputSchema.safeParse(payload).success).toBe(false);
     }
     for (const payload of [
       {},
@@ -470,6 +514,7 @@ describe('time-aware tool schemas', () => {
       RegistryListWorkspacesOutputSchema.safeParse({ workspaces: [summary(WORKSPACE)] }).success,
     ).toBe(true);
     expect(RegistryGetWorkspaceOutputSchema.safeParse(workspaceDetails).success).toBe(true);
+    expect(RegistryListWorkspaceHistoryOutputSchema.safeParse(workspaceHistory).success).toBe(true);
     expect(
       RegistryListArtifactManifestsOutputSchema.safeParse({ manifests: [summary(M1)] }).success,
     ).toBe(true);
@@ -523,6 +568,18 @@ describe('time-aware tool schemas', () => {
       RegistryGetWorkspaceOutputSchema.safeParse({ ...workspaceDetails, workspace: {} }).success,
     ).toBe(false);
     expect(
+      RegistryListWorkspaceHistoryOutputSchema.safeParse({
+        ...workspaceHistory,
+        pointer_version: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      RegistryListWorkspaceHistoryOutputSchema.safeParse({
+        ...workspaceHistory,
+        history: [{ urn: 1, properties: {} }],
+      }).success,
+    ).toBe(false);
+    expect(
       RegistryAnalyzeRetentionRootOutputSchema.safeParse({ ...analysis, refs: [{ urn: 1 }] }).success,
     ).toBe(false);
     expect(
@@ -565,6 +622,8 @@ describe('time-aware tool schemas', () => {
       RegistryListWorkspacesOutputSchema,
       RegistryGetWorkspaceInputSchema,
       RegistryGetWorkspaceOutputSchema,
+      RegistryListWorkspaceHistoryInputSchema,
+      RegistryListWorkspaceHistoryOutputSchema,
       RegistryListArtifactManifestsInputSchema,
       RegistryListArtifactManifestsOutputSchema,
       RegistryGetArtifactManifestInputSchema,
@@ -614,7 +673,7 @@ describe('time-aware read core factory', () => {
 });
 
 describe('time-aware tool registry metadata', () => {
-  it('registers sixteen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
+  it('registers seventeen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
     const registry = ToolRegistry.buildDefault();
     const names = registry.list().map((entry) => entry.name);
     const graphSubgraph = names.indexOf('registry.get_graph_subgraph');
@@ -628,6 +687,7 @@ describe('time-aware tool registry metadata', () => {
       'registry.get_tag',
       'registry.list_workspaces',
       'registry.get_workspace',
+      'registry.list_workspace_history',
       'registry.list_artifact_manifests',
       'registry.get_artifact_manifest',
       'registry.list_retention_roots',
@@ -646,12 +706,15 @@ describe('time-aware tool registry metadata', () => {
       expect(description, name).toContain('read-only');
       expect(description, name).toContain('no writes');
     });
-    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 17);
+    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 18);
     expect(registry.get('registry.get_commit')?.description).toContain('COMMIT_NOT_FOUND');
     expect(registry.get('registry.get_ref')?.description).toContain('REF_NOT_FOUND');
     expect(registry.get('registry.list_ref_history')?.description).toContain('REF_NOT_FOUND');
     expect(registry.get('registry.get_tag')?.description).toContain('TAG_NOT_FOUND');
     expect(registry.get('registry.get_workspace')?.description).toContain(
+      'WORKSPACE_NOT_FOUND',
+    );
+    expect(registry.get('registry.list_workspace_history')?.description).toContain(
       'WORKSPACE_NOT_FOUND',
     );
     expect(registry.get('registry.analyze_retention_root')?.description).toContain(
@@ -689,6 +752,7 @@ describe('RegistryServiceConnector time-aware reads', () => {
       getTagDetails: vi.fn(async () => tagDetails),
       listWorkspaces: vi.fn(async () => ({ workspaces: [summary(WORKSPACE)] })),
       getWorkspaceDetails: vi.fn(async () => workspaceDetails),
+      getWorkspaceHistory: vi.fn(async () => workspaceHistory),
       listArtifactManifests: vi.fn(async () => ({ manifests: [summary(M1)] })),
       getArtifactManifestDetails: vi.fn(async () => ({
         manifest: summary(M1),
@@ -773,6 +837,18 @@ describe('RegistryServiceConnector time-aware reads', () => {
       connector.getWorkspace({ workspace_id: 'team-alpha' }, ctx),
     ).resolves.toEqual(workspaceDetails);
     expect(timeAware.getWorkspaceDetails).toHaveBeenCalledWith({ workspace_urn: WORKSPACE });
+    await expect(
+      connector.listWorkspaceHistory({ workspace_id: 'team-alpha' }, ctx),
+    ).resolves.toEqual(workspaceHistory);
+    expect(timeAware.getWorkspaceHistory).toHaveBeenCalledWith({ workspace_urn: WORKSPACE });
+    await connector.listWorkspaceHistory(
+      { workspace_id: 'team-alpha', transaction_as_of: '2026-03-10T00:00:00Z' },
+      ctx,
+    );
+    expect(timeAware.getWorkspaceHistory).toHaveBeenLastCalledWith({
+      workspace_urn: WORKSPACE,
+      transaction_as_of: '2026-03-10T00:00:00Z',
+    });
 
     await expect(connector.listArtifactManifests({}, ctx)).resolves.toEqual({
       manifests: [summary(M1)],
@@ -825,6 +901,7 @@ describe('RegistryServiceConnector time-aware reads', () => {
       getRefHistory: vi.fn(async () => null),
       getTagDetails: vi.fn(async () => null),
       getWorkspaceDetails: vi.fn(async () => null),
+      getWorkspaceHistory: vi.fn(async () => null),
       getArtifactManifestDetails: vi.fn(async () => null),
       analyzeRetentionRoot: vi.fn(async () => null),
       previewGcPlan: vi.fn(async () => null),
@@ -854,6 +931,11 @@ describe('RegistryServiceConnector time-aware reads', () => {
       ],
       [
         () => connector.getWorkspace({ workspace_id: 'missing' }, ctx),
+        ErrorCode.WorkspaceNotFound,
+        'Workspace not found.',
+      ],
+      [
+        () => connector.listWorkspaceHistory({ workspace_id: 'missing' }, ctx),
         ErrorCode.WorkspaceNotFound,
         'Workspace not found.',
       ],
@@ -974,6 +1056,11 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
       base_commit: { urn: C1 },
       base_commit_parents: [{ urn: C0 }],
     });
+    expect(await connector.listWorkspaceHistory({ workspace_id: 'team-alpha' }, ctx)).toMatchObject({
+      workspace: { urn: WORKSPACE },
+      pointer_version: 1,
+      history: [],
+    });
     expect((await connector.listArtifactManifests({}, ctx)).manifests.map((item) => item.urn)).toEqual([
       M1,
       M2,
@@ -1048,6 +1135,10 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
         ErrorCode.WorkspaceNotFound,
       ],
       [
+        () => connector.listWorkspaceHistory({ workspace_id: 'missing' }, ctx),
+        ErrorCode.WorkspaceNotFound,
+      ],
+      [
         () => connector.analyzeRetentionRoot({ root_id: 'missing' }, ctx),
         ErrorCode.RetentionRootNotFound,
       ],
@@ -1087,6 +1178,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     getTag: vi.fn(),
     listWorkspaces: vi.fn(),
     getWorkspace: vi.fn(),
+    listWorkspaceHistory: vi.fn(),
     listArtifactManifests: vi.fn(),
     getArtifactManifest: vi.fn(),
     listRetentionRoots: vi.fn(),
@@ -1224,6 +1316,12 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       result: workspaceDetails,
     },
     {
+      tool_name: 'registry.list_workspace_history',
+      connector_key: 'listWorkspaceHistory' as const,
+      raw_input: { workspace_id: 'team-alpha' },
+      result: workspaceHistory,
+    },
+    {
       tool_name: 'registry.list_artifact_manifests',
       connector_key: 'listArtifactManifests' as const,
       raw_input: {},
@@ -1307,6 +1405,9 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       ['registry.get_tag', {}],
       ['registry.list_workspaces', { base_commit_urn: '' }],
       ['registry.get_workspace', {}],
+      ['registry.list_workspace_history', {}],
+      ['registry.list_workspace_history', { workspace_id: '' }],
+      ['registry.list_workspace_history', { workspace_id: 'team-alpha', valid_at: 'not-a-date' }],
       ['registry.list_artifact_manifests', null],
       ['registry.get_artifact_manifest', {}],
       ['registry.get_artifact_manifest', { manifest_id: '' }],

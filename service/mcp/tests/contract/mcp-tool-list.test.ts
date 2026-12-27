@@ -37,6 +37,7 @@ describe('contract: MCP tools == Tool API tools', () => {
       'registry.get_tag',
       'registry.list_workspaces',
       'registry.get_workspace',
+      'registry.list_workspace_history',
       'registry.list_artifact_manifests',
       'registry.get_artifact_manifest',
       'registry.list_retention_roots',

@@ -28,6 +28,7 @@ export const ToolName = {
   RegistryGetTag: 'registry.get_tag',
   RegistryListWorkspaces: 'registry.list_workspaces',
   RegistryGetWorkspace: 'registry.get_workspace',
+  RegistryListWorkspaceHistory: 'registry.list_workspace_history',
   RegistryListArtifactManifests: 'registry.list_artifact_manifests',
   RegistryGetArtifactManifest: 'registry.get_artifact_manifest',
   RegistryListRetentionRoots: 'registry.list_retention_roots',

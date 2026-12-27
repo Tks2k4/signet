@@ -11,6 +11,7 @@ export type TimeAwareAction =
   | 'tags-get'
   | 'workspaces-list'
   | 'workspaces-get'
+  | 'workspaces-history'
   | 'manifests-list'
   | 'manifests-get'
   | 'retention-roots-list'
@@ -30,7 +31,7 @@ const RESOURCE_ACTIONS: Record<string, readonly string[]> = {
   commits: ['list', 'get'],
   refs: ['list', 'get', 'history'],
   tags: ['list', 'get'],
-  workspaces: ['list', 'get'],
+  workspaces: ['list', 'get', 'history'],
   manifests: ['list', 'get'],
   'retention-roots': ['list', 'analysis', 'gc-plan'],
   'gc-jobs': ['list', 'get'],
@@ -55,6 +56,8 @@ export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
     'registry-operator time-aware workspaces list [--base-commit-urn <urn>] [--valid-at <iso>] [--transaction-as-of <iso>]',
   'workspaces-get':
     'registry-operator time-aware workspaces get --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
+  'workspaces-history':
+    'registry-operator time-aware workspaces history --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'manifests-list': 'registry-operator time-aware manifests list',
   'manifests-get': 'registry-operator time-aware manifests get --manifest-id <id>',
   'retention-roots-list': 'registry-operator time-aware retention-roots list',
@@ -200,6 +203,11 @@ export async function runTimeAwareCommand(
     case 'workspaces-get': {
       const workspaceId = requireStringArg(args, 'workspace-id', usage);
       result = await api.getWorkspace(workspaceId, readTemporalOptions(args, usage));
+      break;
+    }
+    case 'workspaces-history': {
+      const workspaceId = requireStringArg(args, 'workspace-id', usage);
+      result = await api.getWorkspaceHistory(workspaceId, readTemporalOptions(args, usage));
       break;
     }
     case 'manifests-list':

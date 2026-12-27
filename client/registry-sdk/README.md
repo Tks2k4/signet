@@ -90,6 +90,7 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 - `getTag(tagName, { valid_at?, transaction_as_of? })`
 - `listWorkspaces({ base_commit_urn?, valid_at?, transaction_as_of? })`
 - `getWorkspace(workspaceId, { valid_at?, transaction_as_of? })`
+- `getWorkspaceHistory(workspaceId, { valid_at?, transaction_as_of? })`
 - `listArtifactManifests()`
 - `getArtifactManifest(manifestId)` — manifest summary, blobs, including commits
 - `listRetentionRoots()`
@@ -100,8 +101,8 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 
 These wrap the anonymous read-only `/v1/time-aware/*` management reads
 (temporal filters over commit and pointer metadata, navigation details,
-manifest/GC job details, retention-root analysis, GC plan preview, and GC job
-summaries). List filters
+version-sorted ref and workspace lifecycle history, manifest/GC job details,
+retention-root analysis, GC plan preview, and GC job summaries). List filters
 require both pointer metadata and target/base commit visibility; detail reads
 return 404 outside visibility. They never create commits, workspaces, or GC
 jobs and never execute GC.

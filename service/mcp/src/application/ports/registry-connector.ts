@@ -84,6 +84,10 @@ import type {
   RegistryGetWorkspaceOutput,
 } from '../../contracts/tools/registry-get-workspace.js';
 import type {
+  RegistryListWorkspaceHistoryInput,
+  RegistryListWorkspaceHistoryOutput,
+} from '../../contracts/tools/registry-list-workspace-history.js';
+import type {
   RegistryListArtifactManifestsInput,
   RegistryListArtifactManifestsOutput,
 } from '../../contracts/tools/registry-list-artifact-manifests.js';
@@ -362,6 +366,10 @@ export interface RegistryConnector {
     input: RegistryGetWorkspaceInput,
     ctx: ExecutionContext,
   ): Promise<RegistryGetWorkspaceOutput>;
+  listWorkspaceHistory(
+    input: RegistryListWorkspaceHistoryInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryListWorkspaceHistoryOutput>;
   listArtifactManifests(
     input: RegistryListArtifactManifestsInput,
     ctx: ExecutionContext,

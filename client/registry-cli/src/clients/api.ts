@@ -219,6 +219,10 @@ export type RegistryOperatorApiClient = {
     workspaceId: string,
     options?: { validAt?: string; transactionAsOf?: string },
   ): Promise<Record<string, unknown>>;
+  getWorkspaceHistory(
+    workspaceId: string,
+    options?: { validAt?: string; transactionAsOf?: string },
+  ): Promise<Record<string, unknown>>;
   listArtifactManifests(): Promise<Record<string, unknown>>;
   getArtifactManifest(manifestId: string): Promise<Record<string, unknown>>;
   listRetentionRoots(): Promise<Record<string, unknown>>;
@@ -990,6 +994,18 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
   ): Promise<Record<string, unknown>> {
     return await this.fetchJson(
       timeAwarePath(`/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}`, {
+        valid_at: options.validAt,
+        transaction_as_of: options.transactionAsOf,
+      }),
+    );
+  }
+
+  async getWorkspaceHistory(
+    workspaceId: string,
+    options: { validAt?: string; transactionAsOf?: string } = {},
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      timeAwarePath(`/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}/history`, {
         valid_at: options.validAt,
         transaction_as_of: options.transactionAsOf,
       }),

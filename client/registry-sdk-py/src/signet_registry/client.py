@@ -594,6 +594,20 @@ class RegistryClient:
             ),
         )
 
+    def get_workspace_history(
+        self,
+        workspace_id: str,
+        *,
+        valid_at: Optional[str] = None,
+        transaction_as_of: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._get_json(
+            f"/v1/time-aware/workspaces/{_segment(workspace_id)}/history",
+            _without_none(
+                {"valid_at": valid_at, "transaction_as_of": transaction_as_of}
+            ),
+        )
+
     def list_artifact_manifests(self) -> dict[str, Any]:
         return self._get_json("/v1/time-aware/manifests")
 

@@ -154,6 +154,23 @@ describe('api write auth and audit', () => {
       });
       expect(createdWorkspace.status).toBe(201);
 
+      const transitionedWorkspace = await app.request(
+        '/v1/time-aware/workspaces/ws-nested/transition',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            status: 'promoted',
+            author: 'jane',
+            expected_version: 1,
+          }),
+        },
+      );
+      expect(transitionedWorkspace.status).toBe(200);
+
       const db = await deps.db.getDb();
       const rows = await db.all<
         Array<{
@@ -183,6 +200,12 @@ describe('api write auth and audit', () => {
             policy_effect: 'allow',
             policy_reason: 'created',
             path: '/v1/time-aware/refs/main/workspaces/ws-nested/draft',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'transitioned',
+            path: '/v1/time-aware/workspaces/ws-nested/transition',
           }),
         ]),
       );

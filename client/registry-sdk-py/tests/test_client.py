@@ -292,6 +292,11 @@ def test_read_surface_parity_and_auth_headers():
         f"{base}/v1/time-aware/tags/release-1?transaction_as_of=2026-03-10": {"tag": {}},
         f"{base}/v1/time-aware/workspaces?base_commit_urn=urn%3Asg%3Acommit%3Ac1": {"workspaces": []},
         f"{base}/v1/time-aware/workspaces/team-alpha?valid_at=2026-03-03": {"workspace": {}},
+        f"{base}/v1/time-aware/workspaces/team-alpha/history?transaction_as_of=2026-03-10": {
+            "workspace": {},
+            "pointer_version": 2,
+            "history": [],
+        },
         f"{base}/v1/time-aware/manifests": {"manifests": []},
         f"{base}/v1/time-aware/manifests/manifest-1": {"manifest": {}},
         f"{base}/v1/time-aware/retention-roots": {"retention_roots": []},
@@ -376,6 +381,11 @@ def test_read_surface_parity_and_auth_headers():
         ("get_tag", ("release-1",), {"transaction_as_of": "2026-03-10"}),
         ("list_workspaces", (), {"base_commit_urn": "urn:sg:commit:c1"}),
         ("get_workspace", ("team-alpha",), {"valid_at": "2026-03-03"}),
+        (
+            "get_workspace_history",
+            ("team-alpha",),
+            {"transaction_as_of": "2026-03-10"},
+        ),
         ("list_artifact_manifests", (), {}),
         ("get_artifact_manifest", ("manifest-1",), {}),
         ("list_retention_roots", (), {}),

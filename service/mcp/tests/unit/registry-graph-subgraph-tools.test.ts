@@ -163,7 +163,7 @@ describe('graph subgraph tool registry metadata', () => {
     const names = registry.list().map((entry) => entry.name);
     const index = names.indexOf('registry.get_graph_subgraph');
     expect(index).toBe(names.indexOf('registry.get_provenance') + 1);
-    expect(names.indexOf('registry.list_tasks')).toBe(index + 17);
+    expect(names.indexOf('registry.list_tasks')).toBe(index + 18);
   });
 });
 
@@ -331,6 +331,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     getTag: vi.fn(),
     listWorkspaces: vi.fn(),
     getWorkspace: vi.fn(),
+    listWorkspaceHistory: vi.fn(),
     listArtifactManifests: vi.fn(),
     getArtifactManifest: vi.fn(),
     listRetentionRoots: vi.fn(),

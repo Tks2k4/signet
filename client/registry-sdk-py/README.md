@@ -577,6 +577,7 @@ What you get:
   `get_tag(tag_name, valid_at=..., transaction_as_of=...)`,
   `list_workspaces(base_commit_urn=..., valid_at=..., transaction_as_of=...)`,
   `get_workspace(workspace_id, valid_at=..., transaction_as_of=...)`,
+  `get_workspace_history(workspace_id, valid_at=..., transaction_as_of=...)`,
   `list_artifact_manifests()`, `get_artifact_manifest(manifest_id)`,
   `list_retention_roots()`,
   `analyze_retention_root(root_id, valid_at=..., transaction_as_of=...)`,

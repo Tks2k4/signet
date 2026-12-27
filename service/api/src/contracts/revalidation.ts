@@ -100,6 +100,11 @@ export const ExecuteRevalidationJobInputSchema = z.object({
   author: z.string().min(1).max(200),
 });
 
+export const DrainPlannedOntologyImpactJobsInputSchema = z.object({
+  author: z.string().min(1).max(200),
+  limit: z.number().int().positive().max(100).optional(),
+});
+
 export const RevalidationJobSummarySchema = z.object({
   urn: z.string(),
   properties: z.record(z.string(), z.unknown()),
@@ -122,8 +127,38 @@ export const ListRevalidationJobsOutputSchema = z.object({
   jobs: z.array(RevalidationJobSummarySchema),
 });
 
+export const OntologyImpactJobDrainResultEntrySchema = z.object({
+  job_id: z.string(),
+  ontology_kind: z.string().nullable(),
+  source_declaration_sha256: z.string().nullable(),
+  outcome: z.enum(['completed', 'failed', 'skipped']),
+  candidate_count: z.number().int().nonnegative().optional(),
+  passed_count: z.number().int().nonnegative().optional(),
+  failed_count: z.number().int().nonnegative().optional(),
+  skipped_count: z.number().int().nonnegative().optional(),
+  error_code: z.string().optional(),
+  error: z.string().optional(),
+});
+
+export const OntologyImpactJobDrainResultSchema = z.object({
+  max_jobs: z.number().int().positive(),
+  planned_auto_count: z.number().int().nonnegative(),
+  eligible_count: z.number().int().nonnegative(),
+  stale_skipped_count: z.number().int().nonnegative(),
+  attempted_count: z.number().int().nonnegative(),
+  completed_count: z.number().int().nonnegative(),
+  failed_count: z.number().int().nonnegative(),
+  skipped_count: z.number().int().nonnegative(),
+  deferred_count: z.number().int().nonnegative(),
+  results: z.array(OntologyImpactJobDrainResultEntrySchema),
+});
+
 export type RecertificationQueueItem = z.infer<typeof RecertificationQueueItemSchema>;
 export type RecertificationQueueOutput = z.infer<typeof RecertificationQueueOutputSchema>;
 export type CreateRevalidationJobInput = z.infer<typeof CreateRevalidationJobInputSchema>;
 export type ExecuteRevalidationJobInput = z.infer<typeof ExecuteRevalidationJobInputSchema>;
 export type RevalidationJobSummary = z.infer<typeof RevalidationJobSummarySchema>;
+export type DrainPlannedOntologyImpactJobsInput = z.infer<
+  typeof DrainPlannedOntologyImpactJobsInputSchema
+>;
+export type OntologyImpactJobDrainResult = z.infer<typeof OntologyImpactJobDrainResultSchema>;

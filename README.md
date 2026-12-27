@@ -110,7 +110,8 @@ For the readiness battery and safe-to-use read surfaces, see
 - Dual ontology packages (`registry_shape` and `skill_area`) in legacy JSON
   and authored OWL Turtle with canonical RDF digests, supersession lineage,
   operator-approved current declarations (which auto-create deterministic
-  planned non-destructive ontology-impact revalidation jobs), deterministic
+  planned non-destructive ontology-impact revalidation jobs, with opt-in
+  scheduled runner drain), deterministic
   drift reports, certified-impact queues, per-declared-kind attention scans,
   and exact-evidence published validation-report impact for both kinds.
 - Capability-claim ontology binding, disjoint-combination checks, de facto
@@ -255,11 +256,15 @@ for the AWS/EKS path. Deploy runbook:
   refused at registration rather than silently skipped.
 - Automatic ontology-impact job creation on accepted current-head ontology
   declarations is delivered (a deterministic planned, non-destructive
-  `scope=ontology_impact` revalidation job; execution and opt-in
-  `mode=recertify` remain explicit). Automatic job execution/recertification
-  beyond that trigger, corpus-wide latest-report inference, mutable report
-  pointers, legacy Trillian backend support, and full TUF updater
-  interoperability remain deferred (local TUF client state can be
+  `scope=ontology_impact` revalidation job), and the Helm/Cloudflare scheduled
+  runners can opt in to a bounded drain of current-head planned automatic
+  `revalidate` jobs (`revalidation.executePlannedOntologyImpact` /
+  `REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT`, default false; requires full
+  configured namespace span under namespace enforcement). Automatic
+  recertification (`mode=recertify` remains explicit), corpus-wide
+  latest-report inference, mutable report pointers, legacy Trillian backend
+  support, and full TUF updater interoperability remain deferred (local TUF
+  client state can be
   re-authenticated offline against a pinned root and stored through
   authenticated owner-scoped API/SDK/CLI custody; custody snapshots are
   content-addressed artifacts retrievable by digest, not secret storage);

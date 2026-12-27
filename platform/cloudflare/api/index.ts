@@ -73,7 +73,16 @@ export type RevalidationRunResult = {
   job_id: string;
   created: boolean;
   status: string;
+  ontology_impact_drain?: Awaited<
+    ReturnType<ReturnType<typeof buildAppDependencies>['registryCore']['drainPlannedOntologyImpactJobs']>
+  >;
 };
+
+function parseRevalidationBooleanFlag(value: unknown, name: string): boolean {
+  if (value === undefined || value === '' || value === false || value === 'false') return false;
+  if (value === true || value === 'true') return true;
+  throw new Error(`invalid ${name}: ${String(value)}`);
+}
 
 export type WebhookRunResult = Awaited<ReturnType<ReturnType<typeof buildAppDependencies>['registryCore']['drainWebhookDeliveries']>>;
 
@@ -86,7 +95,6 @@ export type WebhookRunResult = Awaited<ReturnType<ReturnType<typeof buildAppDepe
 // parameters come from wrangler (`[triggers].crons`, REVALIDATION_MODE /
 // REVALIDATION_SCOPE / REVALIDATION_LIMIT).
 export async function runScheduledRevalidation(env: Bindings): Promise<RevalidationRunResult> {
-  const deps = await getDeps(env);
   const scope = typeof env.REVALIDATION_SCOPE === 'string' && env.REVALIDATION_SCOPE ? env.REVALIDATION_SCOPE : 'due';
   const limitValue = Number(env.REVALIDATION_LIMIT);
   const limit = Number.isFinite(limitValue) && limitValue > 0 ? limitValue : 25;
@@ -96,6 +104,11 @@ export async function runScheduledRevalidation(env: Bindings): Promise<Revalidat
   if (rawMode !== 'revalidate' && rawMode !== 'recertify') {
     throw new Error(`invalid REVALIDATION_MODE: ${rawMode}`);
   }
+  const executePlannedOntologyImpact = parseRevalidationBooleanFlag(
+    env.REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT,
+    'REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT',
+  );
+  const deps = await getDeps(env);
   const mode = rawMode;
   const jobId = `${mode === 'recertify' ? 'recertify-cron' : 'revalidate-cron'}-${new Date()
     .toISOString()
@@ -113,21 +126,37 @@ export async function runScheduledRevalidation(env: Bindings): Promise<Revalidat
     GLOBAL_NAMESPACE,
     ...(deps.env.REGISTRY_NAMESPACES ?? GLOBAL_NAMESPACE).split(',').map((entry) => entry.trim()),
   ]);
+  const authority = {
+    actor: 'revalidation-cron',
+    namespace_enforcement: deps.env.REGISTRY_NAMESPACE_ENFORCEMENT,
+    allowed_namespaces: deps.env.REGISTRY_NAMESPACE_ENFORCEMENT
+      ? configuredNamespaces
+      : [],
+    all_namespaces: true,
+  };
   const summary = await deps.revalidation.executeJob({
     job_id: jobId,
     author: 'revalidation-cron',
-    authority: {
-      actor: 'revalidation-cron',
-      namespace_enforcement: deps.env.REGISTRY_NAMESPACE_ENFORCEMENT,
-      allowed_namespaces: deps.env.REGISTRY_NAMESPACE_ENFORCEMENT
-        ? configuredNamespaces
-        : [],
-    },
+    authority,
   });
+  let ontologyImpactDrain: RevalidationRunResult['ontology_impact_drain'];
+  if (executePlannedOntologyImpact) {
+    ontologyImpactDrain = await deps.revalidation.drainPlannedOntologyImpactJobs({
+      author: 'revalidation-cron',
+      authority,
+      limit: 25,
+    });
+    if (ontologyImpactDrain.failed_count > 0) {
+      throw new Error(
+        `scheduled ontology-impact drain failed for ${ontologyImpactDrain.failed_count} job(s)`,
+      );
+    }
+  }
   return {
     job_id: jobId,
     created,
     status: typeof summary.properties['status'] === 'string' ? summary.properties['status'] : 'unknown',
+    ...(ontologyImpactDrain ? { ontology_impact_drain: ontologyImpactDrain } : {}),
   };
 }
 

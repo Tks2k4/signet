@@ -40,7 +40,10 @@ new_sqlite_classes = ["RateLimiterDO"]
 # default schedule). Mode comes from REVALIDATION_MODE: `revalidate` (default)
 # records fresh validation runs and never changes lifecycle status;
 # `recertify` opts into automatic certification renewal through the same
-# validation/review/trust gates. Remove this block to disable the trigger.
+# validation/review/trust gates. Set
+# REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT=true to also drain up to 25
+# planned automatic current-head ontology-impact revalidation jobs. Remove
+# this block to disable the trigger.
 [triggers]
 crons = ["23 4 * * *"]
 

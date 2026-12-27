@@ -58,7 +58,14 @@ their `apiKeySecretRef` values (keys `revalidation-api-key` /
 `revalidation:write` (legacy `write`/`lifecycle` keys also work, and
 `revalidation.mode: recertify` should use a key you intend to have lifecycle
 renewal authority; when namespace enforcement is enabled, candidates are
-restricted to the key's namespace), and the webhook drain key must carry
+restricted to the key's namespace; `revalidation.executePlannedOntologyImpact:
+true` reuses this same key to drain only current-head automatic `revalidate`
+jobs, which requires full configured namespace span — because an API key has
+one immutable namespace, the key can drain automatic jobs only when the
+configured namespace set is covered by that key, e.g. a `global`-only
+deployment; a multi-namespace deployment must run the drain with a platform
+credential instead or the CronJob exits non-zero with
+`REVALIDATION_JOB_NAMESPACE_FORBIDDEN`), and the webhook drain key must carry
 `webhooks:write`.
 Webhook signing also requires a separate Secret referenced by
 `webhookDelivery.signingSecretRef` (default key `webhook-signing-secret`)

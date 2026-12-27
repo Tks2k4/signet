@@ -19,10 +19,12 @@ import { RegistryCoreError } from '../../../../registry/application/errors/regis
 import {
   CreateRevalidationJobInputSchema,
   CreateRevalidationJobOutputSchema,
+  DrainPlannedOntologyImpactJobsInputSchema,
   ExecuteRevalidationJobInputSchema,
   ExecuteRevalidationJobOutputSchema,
   GetRevalidationJobOutputSchema,
   ListRevalidationJobsOutputSchema,
+  OntologyImpactJobDrainResultSchema,
   RecertificationQueueOutputSchema,
   RecertificationQueueQuerySchema,
 } from '../../contracts/revalidation.js';
@@ -107,9 +109,33 @@ const executeRevalidationJobRoute = createRoute({
   responses: {
     200: { content: { 'application/json': { schema: ExecuteRevalidationJobOutputSchema } }, description: 'Revalidation job executed (idempotent on replay)' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid revalidation job execute payload' },
+    403: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Forbidden by namespace authority' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Not found' },
     409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Conflict' },
     413: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ontology impact evaluation scope is too large' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const drainPlannedOntologyImpactJobsRoute = createRoute({
+  method: 'post',
+  path: '/v1/revalidation-jobs/drain-planned-ontology-impact',
+  request: {
+    body: {
+      content: {
+        'application/json': { schema: DrainPlannedOntologyImpactJobsInputSchema },
+      },
+    },
+  },
+  responses: {
+    200: {
+      content: { 'application/json': { schema: OntologyImpactJobDrainResultSchema } },
+      description: 'Drain bounded planned automatic ontology-impact revalidation jobs',
+    },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid drain payload or invalid current ontology posture' },
+    403: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Forbidden by namespace authority' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Conflict' },
+    413: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ontology impact evaluation scope or drain job scan bound exceeded' },
     500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
@@ -330,7 +356,74 @@ export function registerRevalidationRoutes(
       }
       return c.json(
         { error: { code: mapped.code, message: mapped.message } },
-        mapped.httpStatus as 400 | 404 | 409 | 413 | 500,
+        mapped.httpStatus as 400 | 403 | 404 | 409 | 413 | 500,
+      );
+    }
+  });
+
+  app.openapi(drainPlannedOntologyImpactJobsRoute, async (c) => {
+    const raw = await parseJsonBody(c);
+    const parsed = DrainPlannedOntologyImpactJobsInputSchema.safeParse(raw);
+    const principal = c.get('principal');
+    if (!parsed.success) {
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: raw,
+          policy_effect: 'deny',
+          policy_reason: 'validation_error',
+          error_code: 'VALIDATION_ERROR',
+        });
+      }
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid ontology-impact drain payload.' } },
+        400,
+      );
+    }
+    try {
+      const result = await deps.revalidation.drainPlannedOntologyImpactJobs({
+        author: parsed.data.author,
+        ...(principal ? { authority: revalidationJobAuthorityFor(principal, deps.env) } : {}),
+        ...(parsed.data.limit !== undefined ? { limit: parsed.data.limit } : {}),
+      });
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'allow',
+          policy_reason: 'operation_completed',
+        });
+      }
+      return c.json(result, 200);
+    } catch (err) {
+      const mapped = toRevalidationApiError(err);
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'deny',
+          policy_reason: mapped.code,
+          error_code: mapped.code,
+        });
+      }
+      return c.json(
+        { error: { code: mapped.code, message: mapped.message } },
+        mapped.httpStatus as 400 | 403 | 409 | 413 | 500,
       );
     }
   });
@@ -361,19 +454,32 @@ function revalidationJobAuthorityFor(
 ): RegistryRevalidationJobAuthority {
   const actor = principalActor(principal);
   if (!env.REGISTRY_NAMESPACE_ENFORCEMENT) {
-    return { actor, namespace_enforcement: false, allowed_namespaces: [] };
+    return {
+      actor,
+      namespace_enforcement: false,
+      allowed_namespaces: [],
+      all_namespaces: true,
+    };
   }
   const configured = normalizeNamespaceIds([
     GLOBAL_NAMESPACE,
     ...(env.REGISTRY_NAMESPACES ?? GLOBAL_NAMESPACE).split(',').map((entry) => entry.trim()),
   ]);
-  const allowedNamespaces = isPlatformNamespaceAdmin(principal)
+  const platformAdmin = isPlatformNamespaceAdmin(principal);
+  const allowedNamespaces = platformAdmin
     ? configured
     : (() => {
         const grants = writerNamespacesFor(principal);
         return configured.filter((namespace) => grants.includes(namespace));
       })();
-  return { actor, namespace_enforcement: true, allowed_namespaces: allowedNamespaces };
+  return {
+    actor,
+    namespace_enforcement: true,
+    allowed_namespaces: allowedNamespaces,
+    all_namespaces:
+      platformAdmin ||
+      configured.every((namespace) => allowedNamespaces.includes(namespace)),
+  };
 }
 
 function toRevalidationApiError(err: unknown): ApiError {
@@ -386,7 +492,10 @@ function toRevalidationApiError(err: unknown): ApiError {
         return new ApiError(err.code, 404, err.message);
       case 'REVALIDATION_JOB_CREATE_CONFLICT':
       case 'REVALIDATION_JOB_EXECUTE_CONFLICT':
+      case 'ONTOLOGY_IMPACT_SOURCE_DECLARATION_STALE':
         return new ApiError(err.code, 409, err.message);
+      case 'REVALIDATION_JOB_NAMESPACE_FORBIDDEN':
+        return new ApiError(err.code, 403, err.message);
       case 'REVALIDATION_JOB_MODE_INVALID':
       case 'REVALIDATION_JOB_SCOPE_INVALID':
       case 'REVALIDATION_JOB_ID_RESERVED':
@@ -398,6 +507,7 @@ function toRevalidationApiError(err: unknown): ApiError {
       case 'ONTOLOGY_CURRENT_CONFLICT':
         return new ApiError(err.code, 409, err.message);
       case 'ONTOLOGY_RECERTIFICATION_IMPACT_TOO_LARGE':
+      case 'REVALIDATION_JOB_DRAIN_SCAN_LIMIT':
         return new ApiError(err.code, 413, err.message);
       default:
         return new ApiError(err.code, 500, err.message);

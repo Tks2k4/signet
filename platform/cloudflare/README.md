@@ -252,6 +252,15 @@ loopback request:
   the platform's: a failed run or invalid `REVALIDATION_MODE` rejects the
   scheduled invocation (recorded, retried per cron semantics) instead of a
   swallowed log line.
+- Opt-in `REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT=true` (Helm
+  `revalidation.executePlannedOntologyImpact: true`) also drains up to 25
+  planned automatic ontology-impact revalidation jobs whose source declaration
+  is still current via the same in-process core seam (or the k8s CronJob's
+  drain endpoint call). Stale planned jobs, explicit recertify jobs, and
+  concurrent claim conflicts are not executed/failed automatically; any failed
+  drain job rejects the invocation. The in-process runner has full configured
+  namespace span. Invalid flag values fail closed before dependency
+  initialization or creating the scheduled queue job.
 - Disable by removing the `[triggers]` block on a deployment.
 
 ## Observability

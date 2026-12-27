@@ -19856,6 +19856,20 @@ export interface paths {
                         };
                     };
                 };
+                /** @description Forbidden by namespace authority */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
                 /** @description Not found */
                 404: {
                     headers: {
@@ -19885,6 +19899,141 @@ export interface paths {
                     };
                 };
                 /** @description Ontology impact evaluation scope is too large */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/revalidation-jobs/drain-planned-ontology-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        author: string;
+                        limit?: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Drain bounded planned automatic ontology-impact revalidation jobs */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            max_jobs: number;
+                            planned_auto_count: number;
+                            eligible_count: number;
+                            stale_skipped_count: number;
+                            attempted_count: number;
+                            completed_count: number;
+                            failed_count: number;
+                            skipped_count: number;
+                            deferred_count: number;
+                            results: {
+                                job_id: string;
+                                ontology_kind: string | null;
+                                source_declaration_sha256: string | null;
+                                /** @enum {string} */
+                                outcome: "completed" | "failed" | "skipped";
+                                candidate_count?: number;
+                                passed_count?: number;
+                                failed_count?: number;
+                                skipped_count?: number;
+                                error_code?: string;
+                                error?: string;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Invalid drain payload or invalid current ontology posture */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Forbidden by namespace authority */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Ontology impact evaluation scope or drain job scan bound exceeded */
                 413: {
                     headers: {
                         [name: string]: unknown;

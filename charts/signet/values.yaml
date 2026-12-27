@@ -178,6 +178,14 @@ revalidation:
   mode: revalidate
   scope: due
   limit: 25
+  # Opt-in: after the normal queue-scoped run, drain up to 25 planned
+  # automatic ontology-impact revalidation jobs whose source declaration is
+  # still the current head. Auto-created jobs are non-destructive `revalidate`
+  # mode only; scheduled recertification remains explicit via `mode: recertify`.
+  # Under registryNamespaces.enabled, the API key must span every configured
+  # namespace (global-only deployments, since `global` is always configured)
+  # or the drain fails closed with 403.
+  executePlannedOntologyImpact: false
   apiKeySecretRef: ""
 
 # External witness gossip transport: a CronJob that dials configured peer

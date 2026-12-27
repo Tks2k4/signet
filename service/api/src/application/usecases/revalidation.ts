@@ -3,6 +3,7 @@ import type {
   RegistryOntologyRecertificationImpact,
   RegistryPublishedOntologyImpact,
   RegistryRecertificationQueue,
+  RegistryOntologyImpactJobDrainResult,
   RegistryRevalidationJobAuthority,
   RegistryRevalidationJobMode,
   RegistryRevalidationJobScope,
@@ -53,6 +54,14 @@ export class RevalidationUseCase {
     authority?: RegistryRevalidationJobAuthority;
   }): Promise<RegistryRevalidationJobSummary> {
     return await this.registry.executeRevalidationJob(input);
+  }
+
+  async drainPlannedOntologyImpactJobs(input: {
+    author: string;
+    authority?: RegistryRevalidationJobAuthority;
+    limit?: number;
+  }): Promise<RegistryOntologyImpactJobDrainResult> {
+    return await this.registry.drainPlannedOntologyImpactJobs(input);
   }
 
   async getJob(input: { job_id: string }): Promise<RegistryRevalidationJobSummary | null> {

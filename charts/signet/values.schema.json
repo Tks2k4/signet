@@ -763,6 +763,9 @@
           "minimum": 1,
           "maximum": 200
         },
+        "executePlannedOntologyImpact": {
+          "type": "boolean"
+        },
         "apiKeySecretRef": {
           "type": "string"
         }

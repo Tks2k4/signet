@@ -380,11 +380,12 @@ Honest boundaries:
   CLI `--state <file>` and `verify tuf-client-state`; caller-managed local
   state, structural validation only, atomic write only on success),
   authenticated owner-scoped client-state custody (`GET|PUT|DELETE
-  /v1/tuf-client-state/{repositoryId}` plus SDK methods; revisioned CAS-backed
-  pointer storage on the API, no cryptographic state authentication, snapshot
-  bytes in the shared public-by-digest CAS so not secret storage). It does not
-  replace `PUBLIC_KEY` or existing publication verification. A complete
-  install/update protocol, CLI remote-state integration, online timestamp
+  /v1/tuf-client-state/{repositoryId}` plus SDK methods and CLI `tuf
+  client-state get|put|clear` / `--remote-state` on sync/fetch/refresh;
+  revisioned CAS-backed pointer storage on the API, no cryptographic state
+  authentication, snapshot bytes in the shared public-by-digest CAS so not
+  secret storage). It does not replace `PUBLIC_KEY` or existing publication
+  verification. A complete install/update protocol, online timestamp
   scheduling, automatic/unattended pruning or deletion, crash-atomic
   multi-file prune transactions, and `python-tuf`/`go-tuf` updater
   interoperability remain proposed; see

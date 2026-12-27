@@ -311,6 +311,20 @@ export type RegistryOperatorApiClient = {
   listRevalidationJobs(): Promise<Record<string, unknown>>;
   getRevalidationJob(jobId: string): Promise<Record<string, unknown>>;
   getTufStatus(repositoryId: string): Promise<Record<string, unknown>>;
+  getTufClientState(repositoryId: string, apiToken: string): Promise<Record<string, unknown>>;
+  putTufClientState(
+    input: {
+      repositoryId: string;
+      state: Record<string, unknown>;
+      expectedRevision?: number;
+    },
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  deleteTufClientState(
+    repositoryId: string,
+    expectedRevision: number,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
   getTufMetadata(input: {
     repositoryId: string;
     role: 'root' | 'targets' | 'snapshot' | 'timestamp' | 'mirrors';
@@ -1362,6 +1376,55 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
   async getTufStatus(repositoryId: string): Promise<Record<string, unknown>> {
     return await this.fetchJson(
       `/v1/tuf/repositories/${encodeURIComponent(repositoryId)}/status`,
+    );
+  }
+
+  async getTufClientState(
+    repositoryId: string,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      `/v1/tuf-client-state/${encodeURIComponent(repositoryId)}`,
+      undefined,
+      apiToken,
+    );
+  }
+
+  async putTufClientState(
+    input: {
+      repositoryId: string;
+      state: Record<string, unknown>;
+      expectedRevision?: number;
+    },
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      `/v1/tuf-client-state/${encodeURIComponent(input.repositoryId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          state: input.state,
+          ...(input.expectedRevision !== undefined
+            ? { expected_revision: input.expectedRevision }
+            : {}),
+        }),
+      },
+      apiToken,
+    );
+  }
+
+  async deleteTufClientState(
+    repositoryId: string,
+    expectedRevision: number,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    const query = new URLSearchParams({
+      expected_revision: String(expectedRevision),
+    }).toString();
+    return await this.fetchJson(
+      `/v1/tuf-client-state/${encodeURIComponent(repositoryId)}?${query}`,
+      { method: 'DELETE' },
+      apiToken,
     );
   }
 

@@ -158,7 +158,7 @@ type CliCommand =
     }
   | {
       group: 'tuf';
-      action: 'status' | 'metadata' | 'target-content' | 'verify-target' | 'verify-installed-targets' | 'scan-installed-targets' | 'prune-installed-targets' | 'prune-unrecorded-targets' | 'prune-unrecorded-entries' | 'fetch' | 'update-root' | 'refresh' | 'sync-metadata' | 'fetch-target' | 'fetch-targets';
+      action: 'status' | 'metadata' | 'target-content' | 'verify-target' | 'verify-installed-targets' | 'scan-installed-targets' | 'prune-installed-targets' | 'prune-unrecorded-targets' | 'prune-unrecorded-entries' | 'fetch' | 'update-root' | 'refresh' | 'sync-metadata' | 'fetch-target' | 'fetch-targets' | 'client-state-get' | 'client-state-put' | 'client-state-clear';
       args: Record<string, string | boolean | string[] | undefined>;
     };
 
@@ -305,6 +305,22 @@ export function parseArgs(argv: string[]): CliCommand {
       throw new Error(`Unknown command: time-aware ${maybeAction} ${subAction}`);
     }
     return { group: 'time-aware', action: resolved, args: parseOptions(rest.slice(1)) };
+  }
+  // `tuf client-state <get|put|clear>` is a nested subcommand group.
+  if (group === 'tuf' && maybeAction === 'client-state') {
+    const subAction = rest[0];
+    const nested: Record<string, 'client-state-get' | 'client-state-put' | 'client-state-clear'> = {
+      get: 'client-state-get',
+      put: 'client-state-put',
+      clear: 'client-state-clear',
+    };
+    const resolved = subAction !== undefined ? nested[subAction] : undefined;
+    if (!resolved) {
+      throw new Error(
+        `Usage: registry-operator tuf client-state get|put|clear [--options]${subAction ? ` (unknown action ${subAction})` : ''}`,
+      );
+    }
+    return { group: 'tuf', action: resolved, args: parseOptions(rest.slice(1)) };
   }
   // `pull` takes positional targets: options and targets mix freely.
   if (group === 'pull') {

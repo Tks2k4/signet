@@ -311,11 +311,14 @@ cryptographic authentication: clients re-authenticate the state offline with
 `verifyTufClientState`/`verify_tuf_client_state` against a pinned root.
 Snapshots use the shared content-addressed artifact store (immutable and
 retrievable by digest through the artifact API), so custody is not a secret
-store. The custody endpoints are not exposed through MCP, CLI, or the webapp;
-CLI `tuf`
-commands keep using caller-managed local `--state` files, while remote custody
-is exposed through the API and TS/Python SDK clients (CLI remote-state
-integration remains follow-up).
+store. The custody endpoints are not exposed through MCP or the webapp; the
+operator CLI exposes `tuf client-state get|put|clear` (authenticated
+`--api-token`) and `--remote-state` on `tuf sync-metadata`/`fetch-target`/
+`fetch-targets`/`refresh` (read previous state before mirror network, validate
+record digest/length + strict state schema + repository/root context, then PUT
+new state with the prior record's `expected_revision` after local outputs
+commit; remote write failures exit non-zero after local outputs remain
+committed). The TS/Python SDKs expose custody methods as well.
 
 TUF metadata writes require `tuf:write`, are audited, and derive the actor from the
 authenticated principal. Upload bytes are streamed under a 1 MiB cap and pinned
@@ -342,9 +345,9 @@ Public reads require no principal. Raw metadata responses are
 digest-verified and carry `Content-Digest`. See
 `docs/tuf-metadata.md` for profile fields, configuration, consistent-snapshot
 layout and delegated-target rules, and explicit limitations (a complete
-install/update protocol, online timestamp scheduling, CLI remote-state
-integration, and full updater compatibility remain follow-up; authenticated
-owner-scoped API/SDK client-state custody is available;
+install/update protocol, online timestamp scheduling, and full updater
+compatibility remain follow-up; authenticated owner-scoped API/SDK/CLI
+client-state custody is available;
 bounded multi-target verified fetch and atomic directory installation, bounded
 target install inventory with read-only installed-target verification and
 bounded explicit-target pruning, bounded client refresh across root rotation,

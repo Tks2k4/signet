@@ -323,7 +323,8 @@ API-only.
 
 TUF writes and authenticated per-principal TUF client-state custody are not
 exposed through MCP; custody is available only through the authenticated
-management API and TS/Python SDK clients (`/v1/tuf-client-state/{repositoryId}`).
+management API, TS/Python SDK clients, and operator CLI
+(`/v1/tuf-client-state/{repositoryId}`).
 
 The ontology governance tools are advisory metadata reads: they never write,
 validate, certify, recertify, or change gates, record no usage signals, and are

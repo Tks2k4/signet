@@ -102,8 +102,20 @@ Its first job is local-first bootstrap:
   — offline re-authentication of a persisted local TUF client state against a
   pinned root (state schema/context match + full embedded metadata chain
   verification; no network or writes; local `--state` files only — remote
-  authenticated custody is available through the API and TS/Python SDKs, not
-  this CLI)
+  authenticated custody is available through `tuf client-state get|put|clear`
+  and `--remote-state` on `tuf sync-metadata`/`fetch-target`/`fetch-targets`/`refresh`)
+- `registry-operator tuf client-state get --repository-id <id> --api-token <token> [--output <file>]`
+  — authenticated read of the caller's remote TUF client-state custody record
+  (prints a state-stripped summary; verifies the record digest/length and
+  strict state schema, and with `--output` atomically writes a local state file
+  usable with `--state`/`verify tuf-client-state`)
+- `registry-operator tuf client-state put --repository-id <id> --api-token <token> --state <file> [--expected-revision <n>]`
+  — validate a local client state file strictly and store it remotely
+  (optional `expected_revision` optimistic concurrency; 404 on an absent record
+  with `expected_revision`, 409 on conflict; writes require `tuf:write`)
+- `registry-operator tuf client-state clear --repository-id <id> --api-token <token> --expected-revision <n>`
+  — clear the caller's remote client-state pointer at the expected revision
+  (CAS snapshots remain immutable; `tuf:write` required)
 - `registry-operator tuf fetch --root <file> --root-sha256 <hex> --mirrors <file> --kind metadata|target --path <path> --output <file> [--previous-mirrors <file>] [--sha256 <hex>] [--length <n>] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
   — bounded single-resource download from verified mirror candidates (redirect
   refusal, size/timeout caps, optional expected length/SHA-256, output written
@@ -115,21 +127,21 @@ Its first job is local-first bootstrap:
   400/404, verifies dual thresholds/version `+1`/strictly later expiry/
   downgrade per step, rejects `--output` overwriting input files, writes
   final verified root to `--output` only on success)
-- `registry-operator tuf refresh --root <file> --root-sha256 <hex> --mirrors <file> --root-output <file> --mirrors-output <file> --output-dir <dir> [--updated-mirrors <file>] [--state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-updates <n>] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
+- `registry-operator tuf refresh --root <file> --root-sha256 <hex> --mirrors <file> --root-output <file> --mirrors-output <file> --output-dir <dir> [--updated-mirrors <file>] [--state <file>] [--remote-state --api-token <token>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-updates <n>] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
   — bounded client refresh across root rotation (root update → reissued/auto-fetched mirrors verification → metadata sync → new client state under one shared fetch-attempt timeout; writes final root to `--root-output`, final verified mirrors metadata to `--mirrors-output`, repository-layout metadata files into `--output-dir`, and optional `--state` atomically with rollback)
-- `registry-operator tuf sync-metadata --root <file> --root-sha256 <hex> --mirrors <file> --output-dir <dir> [--state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
+- `registry-operator tuf sync-metadata --root <file> --root-sha256 <hex> --mirrors <file> --output-dir <dir> [--state <file>] [--remote-state --api-token <token>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
   — bounded verified metadata bundle sync (fetches/verifies timestamp,
   snapshot, targets, and snapshot-bound delegated metadata under one shared
   fetch timeout budget; stages verified files to temporary names and renames
   into `--output-dir` only after full verification success, with rollback on
   write failure; does not delete unrelated/older files in `--output-dir`;
   optional `--state <file>` loads/writes caller-managed local client state)
-- `registry-operator tuf fetch-target --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> --output <file> [--state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
+- `registry-operator tuf fetch-target --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> --output <file> [--state <file>] [--remote-state --api-token <token>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
   — bounded verified target fetch (syncs/verifies metadata, resolves
   top-level/delegated target path, downloads signed length/SHA-256-verified
   target content under a shared timeout budget, writes `--output` only on
   success, and optionally loads/writes caller-managed local client state)
-- `registry-operator tuf fetch-targets --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> [--target-path <path> ...] --output-dir <dir> [--state <file>] [--install-state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
+- `registry-operator tuf fetch-targets --root <file> --root-sha256 <hex> --mirrors <file> --target-path <path> [--target-path <path> ...] --output-dir <dir> [--state <file>] [--remote-state --api-token <token>] [--install-state <file>] [--previous-mirrors <file>] [--previous-targets <file>] [--previous-snapshot <file>] [--previous-timestamp <file>] [--previous-delegated-role <name>=<file> ...] [--max-bytes <n>] [--timeout-ms <n>] [--repository-id <id>] [--now YYYY-MM-DDTHH:MM:SSZ] [--allow-classical]`
   — bounded verified multi-target fetch and atomic directory installation
   (1..32 unique safe target paths, case-insensitively unique on disk; metadata
   synced once; all paths resolved before downloads; target fetch attempts share
@@ -333,6 +345,12 @@ Its first job is local-first bootstrap:
   verification (pretty-printed JSON output)
 - `registry-operator tuf verify-target --repository-id <id> --target-path <path>`
   — read-only target publication/artifact verdict (exits non-zero when invalid)
+- `registry-operator tuf client-state get|put|clear --repository-id <id> --api-token <token> ...`
+  — authenticated per-principal remote client-state custody (get optionally
+  writes a validated local state file with `--output`; put validates `--state`
+  with optional `--expected-revision`; clear requires `--expected-revision`;
+  writes require `tuf:write`; state is owner-scoped pointer custody, not secret
+  storage)
 - `registry-operator verify okta-config`
 - `registry-operator verify browser-session`
 - `registry-operator sign keyless` — sign-then-publish in CI (Fulcio via
@@ -819,9 +837,11 @@ registry-operator tuf verify-target \
 Metadata and target-content reads re-hash the exact returned bytes and fail
 closed unless the response carries a matching `Content-Digest`. `verify-target`
 prints the API verdict and exits non-zero when `valid` is false (for example
-`TUF_PUBLICATION_REVOKED` or a missing/unverified publication). TUF writes
+`TUF_PUBLICATION_REVOKED` or a missing/unverified publication). TUF
+repository-metadata writes
 (`bootstrap`/`root`/`targets`/`delegated`/`snapshot`/`timestamp`/`mirrors`)
-remain API-only.
+remain API-only (authenticated client-state custody is available through `tuf
+client-state` and `--remote-state`).
 
 ### Local TUF metadata verification and bounded mirror fetch
 
@@ -1089,9 +1109,10 @@ client state, requires the root digest pin, matches the state root context
 pinned root metadata, and runs full TUF chain verification over embedded
 timestamp/snapshot/targets/delegated metadata. It prints a JSON verdict with
 `checks` and the `chain` verdict, exits non-zero on failure, performs no
-network calls or writes. Remote authenticated client-state custody lives in the
-management API and TS/Python SDKs; this CLI keeps caller-managed local
-`--state` files. `tuf fetch` requires `--root`,
+network calls or writes. Remote authenticated client-state custody is
+available through `tuf client-state get|put|clear` and `--remote-state` on
+`tuf sync-metadata`/`fetch-target`/`fetch-targets`/`refresh` (see the remote
+state section below); local `--state` files remain caller-managed. `tuf fetch` requires `--root`,
 `--root-sha256`, `--mirrors`, `--kind metadata|target`, `--path`, and
 `--output`; it verifies/selects mirror candidates, fetches the resource with
 redirect refusal, a shared timeout budget (`--timeout-ms`, 1..60000, default
@@ -1372,7 +1393,8 @@ metadata re-auth or crash-atomic transaction. `--install-state` is accepted by
 `--state <file>` on `tuf sync-metadata`/`tuf fetch-target`/`tuf fetch-targets` loads caller-managed
 local client state before any network request: a missing file starts with no
 previous inputs, while an existing file must pass strict UTF-8/schema state
-validation and its `root_sha256` must match `--root-sha256` (otherwise the
+validation and its `root_sha256` must match `--root-sha256` and its
+`repository_id` must match `--repository-id` when supplied (otherwise the
 command fails without fetching or modifying the file). State supplies previous
 timestamp/snapshot/targets/delegated progression inputs and cannot be combined
 with any `--previous-*` flag. State JSON (`state_version: 1`) records verified
@@ -1383,10 +1405,47 @@ root-rotation state; validation is structural (including root-context and
 chain/delegation bindings) and does not re-authenticate metadata signatures/root
 trust. Use `verify tuf-client-state` (or SDK `verifyTufClientState`/
 `verify_tuf_client_state`) to re-authenticate a persisted state file offline
-against a pinned root before trusting it. Remote authenticated custody is
-provided by the management API and TS/Python SDKs (owner-scoped, revisioned
-CAS-backed storage); this CLI continues to use caller-managed local files and
-does not read or write remote custody. Verified outputs and state are staged to temporary files
+against a pinned root before trusting it.
+Remote authenticated custody is available through `tuf client-state
+get|put|clear` and `--remote-state`:
+
+- `tuf client-state get --repository-id <id> --api-token <token> [--output <file>]`
+  calls `GET /v1/tuf-client-state/{repositoryId}`, verifies record
+  `state_sha256`/`length` against the canonical state, validates the strict
+  client-state schema and repository context, prints a state-stripped summary,
+  and with `--output` atomically writes a local state file compatible with
+  `--state`/`verify tuf-client-state` (fail-closed on incomplete/malformed
+  records).
+- `tuf client-state put --repository-id <id> --api-token <token> --state <file> [--expected-revision <n>]`
+  validates the local file strictly and repository context, then calls
+  `PUT /v1/tuf-client-state/{repositoryId}` (optional optimistic-concurrency
+  `expected_revision`; 404 when supplied for an absent record, 409 conflict;
+  `tuf:write` required).
+- `tuf client-state clear --repository-id <id> --api-token <token> --expected-revision <n>`
+  calls `DELETE /v1/tuf-client-state/{repositoryId}?expected_revision=<n>`
+  (monotonic cleared tombstone; CAS snapshots remain immutable; `tuf:write`
+  required).
+- `--remote-state` on `tuf sync-metadata`/`fetch-target`/`fetch-targets`/`refresh`
+  requires `--repository-id` and `--api-token`, and cannot be combined with
+  `--state` or any `--previous-*` flag. It reads custody before mirror network:
+  an absent/cleared record (`404` with error code `TUF_CLIENT_STATE_NOT_FOUND`)
+  starts with no previous inputs; any other 404/API failure fails before mirror
+  network; otherwise the record digest/length,
+  strict state schema, repository ID, and `root_sha256` matching
+  `--root-sha256` are verified and previous inputs feed progression. After
+  local outputs commit, the new state is stored with the prior record's
+  `expected_revision` (omitted when no prior live record exists). Remote write
+  conflicts/failures log `remote_state_write_error` and exit non-zero with
+  local outputs already committed (local files and remote custody are not one
+  transaction); remote read/validation failures occur before mirror network
+  and write nothing. Summaries include `remote_state` (`repository_id`,
+  `previous_revision`, `revision`, `state_sha256`, `length`, timestamps, and
+  `created` when present) and never include state bytes or the API token.
+  Remote state parsing is structural like local `--state` (not full
+  cryptographic re-authentication); use `tuf client-state get --output` then
+  `verify tuf-client-state` when full re-authentication is required.
+
+Verified outputs and state are staged to temporary files
 and committed together with best-effort rollback of prior files on write/rename
 failure; the JSON summary includes `state_file`, and write failures exit
 non-zero with structured `write_error` logging without committing new outputs.

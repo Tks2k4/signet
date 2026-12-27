@@ -38,12 +38,13 @@ export async function readGraphSubgraph(
 
     const node = await graph.getNode(current.urn);
     if (!node || isOperatorOnlyGraphEntity(node.entity_type)) continue;
+    const nodeProperties = projectGraphNodeProperties(node.entity_type, node.properties);
     nodes.set(node.urn, {
       id: node.urn,
       urn: node.urn,
       entity_type: node.entity_type,
-      label: buildNodeLabel(node.entity_type, node.properties, node.urn),
-      properties: node.properties,
+      label: buildNodeLabel(node.entity_type, nodeProperties, node.urn),
+      properties: nodeProperties,
     });
 
     if (current.depth >= input.depth) {
@@ -64,12 +65,16 @@ export async function readGraphSubgraph(
       });
 
       if (targetNode) {
+        const targetProperties = projectGraphNodeProperties(
+          targetNode.entity_type,
+          targetNode.properties,
+        );
         nodes.set(targetNode.urn, {
           id: targetNode.urn,
           urn: targetNode.urn,
           entity_type: targetNode.entity_type,
-          label: buildNodeLabel(targetNode.entity_type, targetNode.properties, targetNode.urn),
-          properties: targetNode.properties,
+          label: buildNodeLabel(targetNode.entity_type, targetProperties, targetNode.urn),
+          properties: targetProperties,
         });
         queue.push({ urn: targetNode.urn, depth: current.depth + 1 });
       }
@@ -82,6 +87,29 @@ export async function readGraphSubgraph(
     nodes: [...nodes.values()].sort((left, right) => left.urn.localeCompare(right.urn)),
     edges: [...edges.values()].sort((left, right) => left.id.localeCompare(right.id)),
   };
+}
+
+const INTERNAL_ENTITY_PROPERTY_KEYS: Record<string, ReadonlySet<string>> = {
+  GC_JOB: new Set(['pending_execution_snapshot']),
+};
+
+function projectGraphNodeProperties(
+  entityType: string,
+  properties: Record<string, unknown>,
+): Record<string, unknown> {
+  const internalKeys = INTERNAL_ENTITY_PROPERTY_KEYS[entityType];
+  if (!internalKeys) return properties;
+  let hasInternal = false;
+  for (const key of internalKeys) {
+    if (Object.prototype.hasOwnProperty.call(properties, key)) {
+      hasInternal = true;
+      break;
+    }
+  }
+  if (!hasInternal) return properties;
+  const projected = { ...properties };
+  for (const key of internalKeys) delete projected[key];
+  return projected;
 }
 
 function isOperatorOnlyGraphEntity(entityType: string): boolean {

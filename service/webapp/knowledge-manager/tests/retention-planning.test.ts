@@ -408,7 +408,7 @@ describe('GET /retention', () => {
     expect(html).toContain('type="text" maxlength="100"');
     expect(html).toContain('type="text" maxlength="500"');
     expect(html).toContain(
-      'Nothing on this page creates or executes GC jobs, deletes objects, or creates drafts',
+      'Nothing on this page creates, executes, or replans GC jobs, deletes objects, or creates drafts',
     );
     expect(html).toContain('id="retention-manifests-table"');
     expect(html).toContain('id="retention-roots-table"');

@@ -292,6 +292,8 @@ const getGcJobExecutionsRoute = createRoute({
     200: { content: { 'application/json': { schema: TimeAwareGcJobExecutionsSchema } }, description: 'Get GC job execution history' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job id' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job execution state is inconsistent' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
 
@@ -763,11 +765,19 @@ export function registerTimeAwareRoutes(
     if (!jobId) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid GC job id.' } }, 400);
     }
-    const got = await deps.timeAware.getGcJobExecutions({ gc_job_urn: gcJobUrn(jobId) });
-    if (!got) {
-      return c.json({ error: { code: 'GC_JOB_NOT_FOUND', message: 'GC job not found.' } }, 404);
+    try {
+      const got = await deps.timeAware.getGcJobExecutions({ gc_job_urn: gcJobUrn(jobId) });
+      if (!got) {
+        return c.json({ error: { code: 'GC_JOB_NOT_FOUND', message: 'GC job not found.' } }, 404);
+      }
+      return c.json(got, 200);
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 409 | 500,
+      );
     }
-    return c.json(got, 200);
   });
 
   app.openapi(createGcJobRoute, async (c) => {

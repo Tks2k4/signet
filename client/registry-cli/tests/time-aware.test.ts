@@ -452,7 +452,7 @@ describe('runTimeAwareCommand', () => {
       args: { 'job-id': 'job/1' },
       url: 'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/executions',
       payload: {
-        gc_job: { urn: 'urn:sg:gc-job:job/1', properties: {} },
+        gc_job: { urn: 'urn:sg:gc-job:job%2F1', properties: {} },
         execution_version: 1,
         executions: [],
       },

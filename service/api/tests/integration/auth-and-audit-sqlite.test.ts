@@ -193,6 +193,42 @@ describe('api write auth and audit', () => {
         },
       );
       expect(replannedGcJob.status).toBe(200);
+      const replayedGcJob = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'jane', expected_version: 1 }),
+        },
+      );
+      expect(replayedGcJob.status).toBe(200);
+      const deniedGcReplan = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'mallory', expected_version: 1 }),
+        },
+      );
+      expect(deniedGcReplan.status).toBe(409);
+      const invalidGcReplan = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ author: 'jane', expected_version: 2, unexpected: true }),
+        },
+      );
+      expect(invalidGcReplan.status).toBe(400);
 
       const db = await deps.db.getDb();
       const rows = await db.all<
@@ -234,6 +270,24 @@ describe('api write auth and audit', () => {
             event_type: 'api_write',
             policy_effect: 'allow',
             policy_reason: 'replanned',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'idempotent',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'deny',
+            policy_reason: 'GC_JOB_REPLAN_CONFLICT',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'deny',
+            policy_reason: 'validation_error',
             path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
           }),
         ]),

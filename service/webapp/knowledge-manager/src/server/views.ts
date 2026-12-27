@@ -5348,8 +5348,8 @@ export function renderRetentionPlanning(input: {
   const intro = `
     <section class="panel">
       <h2>Read-only time-aware retention and GC planning</h2>
-      <p class="hero-sub">Inspect artifact manifests and exact manifest details, retention roots, root reachability analysis, GC plan previews, and GC jobs with exact GC job details through the anonymous time-aware GET routes.</p>
-      <p class="muted">Nothing on this page creates or executes GC jobs, deletes objects, or creates drafts; no write or execution controls are exposed. Optional temporal filters apply to root analysis and GC plan preview reads.</p>
+      <p class="hero-sub">Inspect artifact manifests and exact manifest details, retention roots, root reachability analysis, GC plan previews, GC jobs with exact GC job details, and immutable GC job execution history through the anonymous time-aware GET routes.</p>
+      <p class="muted">Nothing on this page creates, executes, or replans GC jobs, deletes objects, or creates drafts; no write or execution controls are exposed. Optional temporal filters apply to root analysis and GC plan preview reads.</p>
       <form method="get" action="/retention">
         <label for="retention-valid-at">Valid at (ISO-like datetime, optional)</label>
         <input id="retention-valid-at" name="valid_at" type="text" maxlength="100" value="${escapeHtml(
@@ -5407,7 +5407,7 @@ export function renderRetentionPlanning(input: {
     : '';
   const gcJobsSection = renderRetentionSummaryPanel({
     title: 'GC jobs',
-    description: 'GC jobs recorded in the registry; creation and execution remain API-only.',
+    description: 'GC jobs recorded in the registry; creation, execution, and replanning remain API-only.',
     ...(input.gcJobs !== undefined ? { items: input.gcJobs } : {}),
     tableId: 'retention-gc-jobs-table',
     emptyLabel: 'No GC jobs recorded.',

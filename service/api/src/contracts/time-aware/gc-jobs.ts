@@ -18,10 +18,12 @@ export const CreateGcJobOutputSchema = z.object({
   created: z.boolean(),
 });
 
-export const ReplanGcJobInputSchema = z.object({
-  author: z.string().min(1).max(200),
-  expected_version: z.number().int().min(0).max(2_147_483_647),
-});
+export const ReplanGcJobInputSchema = z
+  .object({
+    author: z.string().min(1).max(200),
+    expected_version: z.number().int().min(0).max(2_147_483_647),
+  })
+  .strict();
 
 export const ReplanGcJobOutputSchema = z.object({
   gc_job: TimeAwareSummarySchema,

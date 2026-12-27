@@ -1,4 +1,5 @@
 import type { ArtifactStore } from '../../../../registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
+import { TimeAwareRegistryError } from '../../../../registry/application/time-aware/errors/time-aware-registry-error.js';
 import { CasIntegrityError } from '../../../../registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import type { GraphStore } from '../../../../registry/domain/signet/db/graph/freeform/registry/graph-store.js';
 import { DefaultRegistryService } from '../../../../registry/application/services/default-registry-service.js';
@@ -867,11 +868,22 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     input: RegistryListGcJobExecutionsInput,
     _ctx: ExecutionContext,
   ): Promise<RegistryListGcJobExecutionsOutput> {
-    const got = await this.timeAware.getGcJobExecutions({
-      gc_job_urn: gcJobUrn(input.job_id),
-    });
-    if (!got) throw gcJobNotFoundError();
-    return got;
+    try {
+      const got = await this.timeAware.getGcJobExecutions({
+        gc_job_urn: gcJobUrn(input.job_id),
+      });
+      if (!got) throw gcJobNotFoundError();
+      return got;
+    } catch (err) {
+      if (err instanceof TimeAwareRegistryError && err.code === 'GC_JOB_EXECUTION_CONFLICT') {
+        throw new DomainError({
+          code: ErrorCode.GcJobExecutionConflict,
+          httpStatus: 409,
+          safeMessage: err.message,
+        });
+      }
+      throw err;
+    }
   }
 
   async listTasks(

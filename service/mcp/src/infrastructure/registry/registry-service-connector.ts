@@ -16,6 +16,7 @@ import type { TufMetadataService } from '../../../../registry/application/servic
 import type { TimeAwareRegistry } from '../../../../registry/application/time-aware/ports/time-aware-registry.js';
 import { AttentionInboxService } from '../../../../registry/application/services/attention-inbox.js';
 import { RegistryCoreError } from '../../../../registry/application/errors/registry-core-error.js';
+import { TimeAwareRegistryError } from '../../../../registry/application/time-aware/errors/time-aware-registry-error.js';
 import { DomainError } from '../../domain/errors/domain-error.js';
 import { ErrorCode } from '../../domain/errors/error-codes.js';
 import type {
@@ -771,11 +772,22 @@ export class RegistryServiceConnector implements RegistryConnector {
     input: RegistryListGcJobExecutionsInput,
     _ctx: ExecutionContext,
   ): Promise<RegistryListGcJobExecutionsOutput> {
-    const got = await this.requireTimeAware().getGcJobExecutions({
-      gc_job_urn: gcJobUrn(input.job_id),
-    });
-    if (!got) throw gcJobNotFoundError();
-    return got;
+    try {
+      const got = await this.requireTimeAware().getGcJobExecutions({
+        gc_job_urn: gcJobUrn(input.job_id),
+      });
+      if (!got) throw gcJobNotFoundError();
+      return got;
+    } catch (err) {
+      if (err instanceof TimeAwareRegistryError && err.code === 'GC_JOB_EXECUTION_CONFLICT') {
+        throw new DomainError({
+          code: ErrorCode.GcJobExecutionConflict,
+          httpStatus: 409,
+          safeMessage: err.message,
+        });
+      }
+      throw err;
+    }
   }
 
   async listTasks(

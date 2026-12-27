@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 import { buildAppDependencies } from '../../src/app/dependencies.js';
 import { buildApp } from '../../src/app/server.js';
 import { loadEnv } from '../../src/infrastructure/config/env.js';
+import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
+import { TimeAwareGcJobExecutionsSchema } from '../../src/contracts/time-aware/common.js';
+import {
+  ReplanGcJobInputSchema,
+  ReplanGcJobOutputSchema,
+} from '../../src/contracts/time-aware/gc-jobs.js';
 
 async function buildTestApp() {
   const env = loadEnv({
@@ -227,6 +236,15 @@ describe('durable GC job seam', () => {
       body: JSON.stringify({ author: 'pablo', expected_version: -1 }),
     });
     expect(invalidReplan.status).toBe(400);
+    const extraKeyReplan = await app.request('/v1/time-aware/gc-jobs/gc-job-history/replan', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ author: 'pablo', expected_version: 1, unexpected: true }),
+    });
+    expect(extraKeyReplan.status).toBe(400);
+    await expect(extraKeyReplan.json()).resolves.toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
 
     const replan = await app.request('/v1/time-aware/gc-jobs/gc-job-history/replan', {
       method: 'POST',
@@ -327,5 +345,184 @@ describe('durable GC job seam', () => {
       error: { code: 'GC_JOB_NOT_FOUND' },
     });
   });
+
+  it('supports encoded GC job ids across execute, replan, and execution history', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = { 'content-type': 'application/json', Authorization: `Bearer ${token}` };
+    await deps.timeAwareCore.createRetentionRoot({
+      root_id: 'root-encoded',
+      root_kind: 'workspace',
+    });
+    const jobId = 'gc/job 1:2';
+    const encodedJobId = encodeURIComponent(jobId);
+
+    const create = await app.request('/v1/time-aware/gc-jobs', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        job_id: jobId,
+        author: 'pablo',
+        retention_root_ids: ['root-encoded'],
+      }),
+    });
+    expect(create.status).toBe(201);
+    await expect(create.json()).resolves.toMatchObject({
+      gc_job: { properties: { job_id: jobId } },
+    });
+
+    const execute = await app.request(
+      `/v1/time-aware/gc-jobs/${encodedJobId}/execute`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ author: 'pablo' }),
+      },
+    );
+    expect(execute.status).toBe(200);
+    await expect(execute.json()).resolves.toMatchObject({
+      gc_job: { properties: { job_id: jobId, execution_version: 1 } },
+    });
+
+    const replan = await app.request(
+      `/v1/time-aware/gc-jobs/${encodedJobId}/replan`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ author: 'bob', expected_version: 1 }),
+      },
+    );
+    expect(replan.status).toBe(200);
+    await expect(replan.json()).resolves.toMatchObject({
+      gc_job: { properties: { job_id: jobId, execution_version: 2 } },
+      execution_version: 2,
+      changed: true,
+      execution_entry: {
+        urn: `urn:sg:gc-job-execution:${encodeURIComponent(jobId)}:v2`,
+      },
+    });
+
+    const history = await app.request(
+      `/v1/time-aware/gc-jobs/${encodedJobId}/executions`,
+    );
+    expect(history.status).toBe(200);
+    await expect(history.json()).resolves.toMatchObject({
+      execution_version: 2,
+      executions: [
+        { urn: `urn:sg:gc-job-execution:${encodeURIComponent(jobId)}:v1` },
+        { urn: `urn:sg:gc-job-execution:${encodeURIComponent(jobId)}:v2` },
+      ],
+    });
+  });
+
+  it('validates GC execution and replan contract schemas strictly', () => {
+    expect(
+      ReplanGcJobInputSchema.safeParse({ author: 'pablo', expected_version: 1 }).success,
+    ).toBe(true);
+    expect(
+      ReplanGcJobInputSchema.safeParse({
+        author: 'pablo',
+        expected_version: 1,
+        unexpected: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      ReplanGcJobInputSchema.safeParse({ author: 'pablo', expected_version: -1 }).success,
+    ).toBe(false);
+    expect(
+      ReplanGcJobInputSchema.safeParse({ author: 'pablo', expected_version: 1.5 }).success,
+    ).toBe(false);
+    expect(
+      ReplanGcJobOutputSchema.safeParse({
+        gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
+        execution_version: 2,
+        changed: true,
+        execution_entry: { urn: 'urn:sg:gc-job-execution:job-1:v2', properties: {} },
+      }).success,
+    ).toBe(true);
+    expect(
+      TimeAwareGcJobExecutionsSchema.safeParse({
+        gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
+        execution_version: 2,
+        executions: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      TimeAwareGcJobExecutionsSchema.safeParse({
+        gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
+        execution_version: -1,
+        executions: [],
+      }).success,
+    ).toBe(false);
+  });
+
+
+  it('returns 409 GC_JOB_EXECUTION_CONFLICT for corrupted history state', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'signet-api-gc-corrupt-'));
+    try {
+      const stateFile = path.join(tmp, 'time-aware.json');
+      const env = loadEnv({
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        DATABASE_URL: ':memory:',
+        REGISTRY_GRAPH_BACKEND: 'memory',
+        TIME_AWARE_GRAPH_BACKEND: 'json_file',
+        TIME_AWARE_GRAPH_STATE_FILE: stateFile,
+        TIME_AWARE_OBJECTS_DIR: path.join(tmp, 'objects'),
+      });
+      const deps = buildAppDependencies(env);
+      await deps.ready();
+      const { token } = await deps.apiKeys.create({ owner_label: 'GC Writer' });
+      const app = buildApp(deps);
+      const headers = { 'content-type': 'application/json', Authorization: `Bearer ${token}` };
+      const root = await deps.timeAwareCore.createRetentionRoot({
+        root_id: 'root-corrupt-api',
+        root_kind: 'release',
+      });
+      await deps.timeAwareCore.createGcJob({
+        job_id: 'gc-corrupt-history',
+        author: 'pablo',
+        retention_root_urns: [root.value.urn],
+      });
+      await deps.timeAwareCore.executeGcJob({ job_id: 'gc-corrupt-history', author: 'pablo' });
+
+      const externalGraph = new JsonFileGraphStore({ state_file: stateFile });
+      const jobUrn = 'urn:sg:gc-job:gc-corrupt-history';
+      const current = await externalGraph.getNode(jobUrn);
+      if (!current) throw new Error('expected GC job state');
+      await externalGraph.upsertNode({
+        ...current,
+        properties: { ...current.properties, execution_version: 'garbage' },
+      });
+
+      const history = await app.request(
+        '/v1/time-aware/gc-jobs/gc-corrupt-history/executions',
+      );
+      expect(history.status).toBe(409);
+      await expect(history.json()).resolves.toMatchObject({
+        error: { code: 'GC_JOB_EXECUTION_CONFLICT' },
+      });
+      const execute = await app.request('/v1/time-aware/gc-jobs/gc-corrupt-history/execute', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ author: 'pablo' }),
+      });
+      expect(execute.status).toBe(409);
+      await expect(execute.json()).resolves.toMatchObject({
+        error: { code: 'GC_JOB_EXECUTE_CONFLICT' },
+      });
+      const replan = await app.request('/v1/time-aware/gc-jobs/gc-corrupt-history/replan', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ author: 'pablo', expected_version: 0 }),
+      });
+      expect(replan.status).toBe(409);
+      await expect(replan.json()).resolves.toMatchObject({
+        error: { code: 'GC_JOB_REPLAN_CONFLICT' },
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
 
 });

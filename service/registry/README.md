@@ -114,7 +114,7 @@ The current public management-plane exposure through `service/api` includes:
 Still intentionally incomplete:
 - mutable ref pointer history/versioning and versioned workspace lifecycle transitions/history (`active`/`promoted`/`abandoned`, legacy baseline capture, GC blockers exclude explicit terminal `promoted`/`abandoned` workspaces while legacy/unknown statuses block fail-safe) are implemented; expiry-driven or additional workspace lifecycle state-machine transitions remain future work (first-class pointer temporal metadata is implemented)
 - manifest detail reads (contained blobs and including commits) and GC job detail reads (linked retention roots and plan-only execution state) are implemented; immutable GC execution history and optimistic replanning are implemented (`GC_JOB_EXECUTION` snapshots, `POST /v1/time-aware/gc-jobs/:jobId/execute`, `POST /v1/time-aware/gc-jobs/:jobId/replan`, `GET /v1/time-aware/gc-jobs/:jobId/executions`), while physical byte reclamation remains follow-up work
-- retention analysis is descriptive; GC planning preview and a durable, non-destructive GC job execution seam are implemented with bounded execution history and replanning (no physical deletion/reclamation)
+- retention analysis is descriptive; GC planning preview and a durable, non-destructive GC job execution seam are implemented with immutable versioned execution history and optimistic replanning (no physical deletion/reclamation)
 
 ### Validation today
 Validation currently happens through:

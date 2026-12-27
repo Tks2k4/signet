@@ -94,7 +94,7 @@ export function retentionRootUrn(root_id: string): RetentionRootUrn {
 }
 
 export function gcJobUrn(job_id: string): GcJobUrn {
-  return `urn:sg:gc-job:${job_id}` as const;
+  return `urn:sg:gc-job:${encodeUrnSegment(job_id)}` as const;
 }
 
 export function gcJobExecutionUrn(job_id: string, version: number): GcJobExecutionUrn {

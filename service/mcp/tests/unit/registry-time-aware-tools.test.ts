@@ -14,6 +14,7 @@ import {
   workspaceUrn,
 } from '../../../registry/domain/signet/db/graph/freeform/registry/urn.js';
 import type { RegistryService } from '../../../registry/application/ports/registry-service.js';
+import { TimeAwareRegistryError } from '../../../registry/application/time-aware/errors/time-aware-registry-error.js';
 import type { TimeAwareRegistry } from '../../../registry/application/time-aware/ports/time-aware-registry.js';
 import type { AuditPublisher } from '../../src/application/ports/audit-publisher.js';
 import type { CognitiveService } from '../../src/application/ports/cognitive-service.js';
@@ -1026,6 +1027,24 @@ describe('RegistryServiceConnector time-aware reads', () => {
     await expect(connector.listCommits({}, ctx)).rejects.toMatchObject({
       code: ErrorCode.InternalError,
       httpStatus: 500,
+    });
+  });
+
+  it('maps GC execution history corruption to GC_JOB_EXECUTION_CONFLICT', async () => {
+    const connector = makeServiceConnector({
+      getGcJobExecutions: vi.fn(async () => {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_EXECUTION_CONFLICT',
+          'GC job execution state is inconsistent.',
+        );
+      }),
+    });
+    await expect(
+      connector.listGcJobExecutions({ job_id: 'job-1' }, ctx),
+    ).rejects.toMatchObject({
+      code: ErrorCode.GcJobExecutionConflict,
+      httpStatus: 409,
+      safeMessage: 'GC job execution state is inconsistent.',
     });
   });
 });

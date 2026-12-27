@@ -60,6 +60,41 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     },
   ) {}
 
+  private async findGcJobNodeByUrn(urn: string): Promise<GraphNode | null> {
+    const direct = await this.deps.graph.getNode(urn);
+    if (direct) return direct;
+    const prefix = 'urn:sg:gc-job:';
+    if (!urn.startsWith(prefix)) return null;
+    const encoded = urn.slice(prefix.length);
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(encoded);
+    } catch {
+      return null;
+    }
+    if (decoded === encoded) return null;
+    try {
+      const legacy = await this.deps.graph.getNode(`${prefix}${decoded}`);
+      return legacy && legacy.entity_type === 'GC_JOB' ? legacy : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async findGcJobNodeById(jobId: string): Promise<GraphNode | null> {
+    const canonicalUrn = gcJobUrn(jobId);
+    const direct = await this.deps.graph.getNode(canonicalUrn);
+    if (direct) return direct;
+    const legacyUrn = `urn:sg:gc-job:${jobId}`;
+    if (legacyUrn === canonicalUrn) return null;
+    try {
+      const legacy = await this.deps.graph.getNode(legacyUrn);
+      return legacy && legacy.entity_type === 'GC_JOB' ? legacy : null;
+    } catch {
+      return null;
+    }
+  }
+
   async createCommit(input: TimeAwareCommitInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = commitUrn(input.commit_id);
     const existing = await this.deps.graph.getNode(urn);
@@ -1165,7 +1200,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async createGcJob(input: TimeAwareGcJobInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = gcJobUrn(input.job_id);
-    const existing = await this.deps.graph.getNode(urn);
+    const existing = await this.findGcJobNodeById(input.job_id);
     const props = {
       job_id: input.job_id,
       author: input.author,
@@ -1179,7 +1214,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       const { created_at: _existingCreatedAt, ...existingComparable } = existing.properties;
       const { created_at: _propsCreatedAt, ...propsComparable } = props;
       if (sameProperties(existingComparable, propsComparable)) {
-        return { value: toSummary(existing), created: false };
+        return { value: toSummary(stripGcJobInternalProperties(existing)), created: false };
       }
       throw new TimeAwareRegistryError('GC_JOB_CREATE_CONFLICT', 'GC job already exists with different state.');
     }
@@ -1201,11 +1236,12 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   }
 
   async getGcJob(input: { gc_job_urn: string }): Promise<TimeAwareSummary | null> {
-    return mapNode(await this.deps.graph.getNode(input.gc_job_urn));
+    const node = await this.findGcJobNodeByUrn(input.gc_job_urn);
+    return node ? toSummary(stripGcJobInternalProperties(node)) : null;
   }
 
   async getGcJobDetails(input: { gc_job_urn: string }): Promise<TimeAwareGcJobDetails | null> {
-    const gc_job = await this.deps.graph.getNode(input.gc_job_urn);
+    const gc_job = await this.findGcJobNodeByUrn(input.gc_job_urn);
     if (!gc_job || gc_job.entity_type !== 'GC_JOB') return null;
     const retention_roots = await this.resolveTypedTargets(
       gc_job.urn,
@@ -1213,96 +1249,161 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       'RETENTION_ROOT',
     );
     return {
-      gc_job: toSummary(gc_job),
+      gc_job: toSummary(stripGcJobInternalProperties(gc_job)),
       retention_roots,
     };
   }
 
   async getGcJobExecutions(input: { gc_job_urn: string }): Promise<TimeAwareGcJobExecutions | null> {
-    const gc_job = await this.deps.graph.getNode(input.gc_job_urn);
+    const gc_job = await this.findGcJobNodeByUrn(input.gc_job_urn);
     if (!gc_job || gc_job.entity_type !== 'GC_JOB') return null;
-    const edges = await this.deps.graph.listEdgesFrom(gc_job.urn, 'sg:hasGcExecution');
+    const conflictCode = 'GC_JOB_EXECUTION_CONFLICT';
+    const jobId = requireGcJobIdentity(gc_job, undefined, conflictCode);
+    const rawVersion = gc_job.properties['execution_version'];
+    if (rawVersion === undefined) {
+      if (gc_job.properties['status'] === 'planned') {
+        assertPlannedGcJobHasNoExecutionEvidence(gc_job.properties, conflictCode);
+      } else if (gc_job.properties['status'] === 'completed') {
+        validateLegacyGcJobExecutionEvidence(gc_job.properties, conflictCode);
+      } else {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job has invalid status ${String(gc_job.properties['status'])}.`,
+        );
+      }
+      return {
+        gc_job: toSummary(stripGcJobInternalProperties(gc_job)),
+        execution_version: 0,
+        executions: [],
+      };
+    }
+    if (!isValidGcJobExecutionVersion(rawVersion)) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job execution version state is invalid.');
+    }
+    if (gc_job.properties['status'] !== 'completed') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job execution history requires a completed job.',
+      );
+    }
+    const committedVersion = rawVersion;
     const executions: TimeAwareSummary[] = [];
-    const seen = new Set<string>();
-    for (const edge of edges) {
-      if (seen.has(edge.to_urn)) continue;
-      const node = await this.deps.graph.getNode(edge.to_urn);
-      if (
-        !node ||
-        node.entity_type !== 'GC_JOB_EXECUTION' ||
-        node.properties['job_urn'] !== gc_job.urn ||
-        node.properties['job_id'] !== gc_job.properties['job_id']
-      ) {
+    let latestSnapshot: GcJobExecutionSnapshot | null = null;
+    const pending = hasGcPendingExecutionSnapshot(gc_job.properties);
+    for (let version = 1; version <= committedVersion; version += 1) {
+      const urn = gcJobExecutionUrn(jobId, version);
+      if (version === committedVersion && pending) {
+        // A pending snapshot is authoritative for the committed latest version
+        // until materialization finishes; ignore any stale uncommitted orphan.
+        const snapshot = parseGcJobExecutionSnapshotProperties(
+          gc_job.properties['pending_execution_snapshot'],
+          { jobId, jobUrn: gc_job.urn, version },
+        );
+        if (!snapshot) {
+          throw new TimeAwareRegistryError(
+            conflictCode,
+            `GC job execution version ${version} is invalid.`,
+          );
+        }
+        latestSnapshot = snapshot;
+        executions.push(
+          toSummary({
+            urn,
+            entity_type: 'GC_JOB_EXECUTION',
+            properties: snapshot,
+          }),
+        );
         continue;
       }
-      const version = numberProperty(node.properties, 'execution_version');
-      if (version < 1 || node.properties['execution_version'] !== version) continue;
-      seen.add(edge.to_urn);
+      const node = await this.deps.graph.getNode(urn);
+      const snapshot = node
+        ? parseGcJobExecutionSnapshot(node, { jobId, jobUrn: gc_job.urn, version })
+        : null;
+      if (!node || !snapshot) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job execution version ${version} is missing or invalid.`,
+        );
+      }
+      latestSnapshot = snapshot;
       executions.push(toSummary(node));
     }
-    executions.sort((left, right) => {
-      const leftVersion = numberProperty(left.properties, 'execution_version');
-      const rightVersion = numberProperty(right.properties, 'execution_version');
-      return leftVersion - rightVersion || left.urn.localeCompare(right.urn);
-    });
+    if (
+      !latestSnapshot ||
+      !gcJobLatestStateMatchesSnapshot(gc_job.properties, latestSnapshot, committedVersion)
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job latest execution state for version ${committedVersion} is inconsistent.`,
+      );
+    }
     return {
-      gc_job: toSummary(gc_job),
-      execution_version: gcJobExecutionVersionOf(gc_job.properties),
+      gc_job: toSummary(stripGcJobInternalProperties(gc_job)),
+      execution_version: committedVersion,
       executions,
     };
   }
 
   async executeGcJob(input: { job_id: string; author: string }): Promise<TimeAwareSummary> {
-    const urn = gcJobUrn(input.job_id);
-    const existing = await this.deps.graph.getNode(urn);
+    const existing = await this.findGcJobNodeById(input.job_id);
     if (!existing || existing.entity_type !== 'GC_JOB') {
       throw new TimeAwareRegistryError('GC_JOB_NOT_FOUND', `GC job not found: ${input.job_id}`);
     }
+    const conflictCode = 'GC_JOB_EXECUTE_CONFLICT';
+    requireGcJobIdentity(existing, input.job_id, conflictCode);
+    const urn = existing.urn;
     const status = existing.properties['status'];
     if (status === 'completed') {
-      // Idempotent: an already-executed job is returned unchanged (re-linking
-      // its latest execution edge when present).
-      await this.ensureLatestGcExecutionEdge(existing);
-      return toSummary(existing);
+      const settled = await this.settlePendingGcJobExecution(existing, conflictCode);
+      const validated = await this.validateCompletedGcJobForExecution(settled, conflictCode);
+      return toSummary(stripGcJobInternalProperties(validated));
     }
     if (status !== 'planned') {
-      throw new TimeAwareRegistryError('GC_JOB_EXECUTE_CONFLICT', `GC job cannot execute from status ${String(status)}.`);
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job cannot execute from status ${String(status)}.`,
+      );
     }
+    assertPlannedGcJobHasNoExecutionEvidence(existing.properties, conflictCode);
 
     // Non-destructive execution seam: each execution durably records an
     // immutable plan-only snapshot computed from the linked retention roots.
     // Artifact bytes are not deleted; physical reclamation remains follow-up.
     const rootEdges = await this.deps.graph.listEdgesFrom(urn, 'sg:analyzesRetentionRoot');
     const summary = await this.collectGcJobPlanSummary(rootEdges);
-    const executionEntry = await this.ensureGcJobExecutionNode({
-      jobId: input.job_id,
-      jobUrn: urn,
-      executionVersion: 1,
+    const executionUrn = gcJobExecutionUrn(input.job_id, 1);
+    const recordedAt = nowIso();
+    const executionSnapshot: GcJobExecutionSnapshot = {
+      job_id: input.job_id,
+      job_urn: urn,
+      execution_version: 1,
       operation: 'execute',
+      execution_mode: 'plan_only',
       author: input.author,
-      summary,
-      conflictCode: 'GC_JOB_EXECUTE_CONFLICT',
-    });
-    const executionProperties = executionEntry.properties;
-    const nextProperties = {
+      recorded_at: recordedAt,
+      analyzed_root_count: summary.analyzedRootCount,
+      candidate_blob_count: summary.candidateBlobCount,
+      protected_blob_count: summary.protectedBlobCount,
+      blocker_count: summary.blockerCount,
+      root_summaries: summary.rootSummaries,
+    };
+    const pendingProperties = {
       ...existing.properties,
       status: 'completed',
-      executed_at:
-        typeof executionProperties['recorded_at'] === 'string'
-          ? executionProperties['recorded_at']
-          : nowIso(),
+      executed_at: recordedAt,
       executed_by: input.author,
       execution_mode: 'plan_only',
-      analyzed_root_count: numberProperty(executionProperties, 'analyzed_root_count'),
-      candidate_blob_count: numberProperty(executionProperties, 'candidate_blob_count'),
-      protected_blob_count: numberProperty(executionProperties, 'protected_blob_count'),
-      blocker_count: numberProperty(executionProperties, 'blocker_count'),
+      analyzed_root_count: summary.analyzedRootCount,
+      candidate_blob_count: summary.candidateBlobCount,
+      protected_blob_count: summary.protectedBlobCount,
+      blocker_count: summary.blockerCount,
       execution_version: 1,
       execution_count: 1,
-      latest_execution_urn: executionEntry.urn,
+      latest_execution_urn: executionUrn,
+      pending_execution_snapshot: executionSnapshot,
     };
     const cas = await this.deps.graph.replaceNodeIfUnchanged(
-      { urn, entity_type: 'GC_JOB', properties: nextProperties },
+      { urn, entity_type: 'GC_JOB', properties: pendingProperties },
       { entity_type: 'GC_JOB', properties: existing.properties },
     );
     if (!cas.updated) {
@@ -1310,131 +1411,135 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       if (
         current &&
         current.entity_type === 'GC_JOB' &&
-        current.properties['status'] === 'completed' &&
-        gcJobExecutionVersionOf(current.properties) === 1 &&
-        (await this.hasGcJobExecution(current, 1))
+        current.properties['status'] === 'completed'
       ) {
-        await this.ensureGcExecutionEdge(urn, executionEntry.urn);
-        return toSummary(current);
+        requireGcJobIdentity(current, input.job_id, conflictCode);
+        const settled = await this.settlePendingGcJobExecution(current, conflictCode);
+        const validated = await this.validateCompletedGcJobForExecution(settled, conflictCode);
+        return toSummary(stripGcJobInternalProperties(validated));
       }
       throw new TimeAwareRegistryError(
-        'GC_JOB_EXECUTE_CONFLICT',
+        conflictCode,
         'GC job changed concurrently while recording plan execution.',
       );
     }
-    await this.ensureGcExecutionEdge(urn, executionEntry.urn);
-    return requiredSummary(await this.deps.graph.getNode(urn), 'GC_JOB_EXECUTE_FAILED');
+    const cleanedProperties = await this.finalizeCommittedGcJobExecution(
+      urn,
+      pendingProperties,
+      executionUrn,
+      executionSnapshot,
+    );
+    return toSummary({ urn, entity_type: 'GC_JOB', properties: cleanedProperties });
   }
 
   async replanGcJob(input: TimeAwareGcJobReplanInput): Promise<TimeAwareGcJobReplanResult> {
-    if (!Number.isSafeInteger(input.expected_version) || input.expected_version < 0) {
+    const conflictCode = 'GC_JOB_REPLAN_CONFLICT';
+    if (
+      !Number.isSafeInteger(input.expected_version) ||
+      input.expected_version < 0 ||
+      input.expected_version >= MAX_GC_JOB_EXECUTION_VERSION
+    ) {
       throw new TimeAwareRegistryError(
-        'GC_JOB_REPLAN_CONFLICT',
-        'expected_version must be a non-negative integer.',
+        conflictCode,
+        'expected_version must be a non-negative integer below the execution version limit.',
       );
     }
-    const urn = gcJobUrn(input.job_id);
-    const existing = await this.deps.graph.getNode(urn);
-    if (!existing || existing.entity_type !== 'GC_JOB') {
+    const initial = await this.findGcJobNodeById(input.job_id);
+    if (!initial || initial.entity_type !== 'GC_JOB') {
       throw new TimeAwareRegistryError('GC_JOB_NOT_FOUND', `GC job not found: ${input.job_id}`);
     }
+    requireGcJobIdentity(initial, input.job_id, conflictCode);
+    const urn = initial.urn;
+    if (initial.properties['status'] !== 'completed') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job must be completed before replanning (status ${String(initial.properties['status'])}).`,
+      );
+    }
+    const existing = await this.settlePendingGcJobExecution(initial, conflictCode);
+    requireGcJobIdentity(existing, input.job_id, conflictCode);
     if (existing.properties['status'] !== 'completed') {
       throw new TimeAwareRegistryError(
-        'GC_JOB_REPLAN_CONFLICT',
+        conflictCode,
         `GC job must be completed before replanning (status ${String(existing.properties['status'])}).`,
       );
     }
-    const currentVersion = gcJobExecutionVersionOf(existing.properties);
+    const currentVersion = readGcJobCommittedExecutionVersion(existing.properties);
+    if (currentVersion === null) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job execution version state is invalid.',
+      );
+    }
+    if (currentVersion === 0) {
+      validateLegacyGcJobExecutionEvidence(existing.properties, conflictCode);
+    }
     const desiredVersion = input.expected_version + 1;
     const executionUrn = gcJobExecutionUrn(input.job_id, desiredVersion);
-    const existingExecution = await this.deps.graph.getNode(executionUrn);
 
     if (currentVersion === desiredVersion) {
-      if (
-        !existingExecution ||
-        existing.properties['latest_execution_urn'] !== executionUrn ||
-        !isMatchingGcJobExecution(existingExecution, {
-          jobUrn: urn,
-          jobId: input.job_id,
-          executionVersion: desiredVersion,
-          operation: 'replan',
-          author: input.author,
-        })
-      ) {
+      const validated = await this.validateGcJobExecutionChain(
+        existing,
+        currentVersion,
+        conflictCode,
+      );
+      if (validated.snapshot.operation !== 'replan' || validated.snapshot.author !== input.author) {
         throw new TimeAwareRegistryError(
-          'GC_JOB_REPLAN_CONFLICT',
+          conflictCode,
           'GC job already replanned with different state.',
         );
       }
-      await this.validateGcJobExecutionChain(input.job_id, urn, desiredVersion);
       return {
-        value: toSummary(existing),
+        value: toSummary(stripGcJobInternalProperties(existing)),
         changed: false,
         execution_version: desiredVersion,
-        execution_entry: toSummary(existingExecution),
+        execution_entry: toSummary(validated.node),
       };
     }
     if (currentVersion !== input.expected_version) {
       throw new TimeAwareRegistryError(
-        'GC_JOB_REPLAN_CONFLICT',
+        conflictCode,
         `GC job execution version conflict: expected ${input.expected_version}, found ${currentVersion}.`,
       );
     }
     if (currentVersion > 0) {
-      await this.validateGcJobExecutionChain(input.job_id, urn, currentVersion);
+      await this.validateGcJobExecutionChain(existing, currentVersion, conflictCode);
     }
 
-    let executionEntry: GraphNode;
-    if (existingExecution) {
-      if (
-        !isMatchingGcJobExecution(existingExecution, {
-          jobUrn: urn,
-          jobId: input.job_id,
-          executionVersion: desiredVersion,
-          operation: 'replan',
-          author: input.author,
-        })
-      ) {
-        throw new TimeAwareRegistryError(
-          'GC_JOB_REPLAN_CONFLICT',
-          'GC job execution schedule conflicts with an existing execution.',
-        );
-      }
-      await this.ensureGcExecutionEdge(urn, executionUrn);
-      executionEntry = existingExecution;
-    } else {
-      const rootEdges = await this.deps.graph.listEdgesFrom(urn, 'sg:analyzesRetentionRoot');
-      const summary = await this.collectGcJobPlanSummary(rootEdges);
-      executionEntry = await this.ensureGcJobExecutionNode({
-        jobId: input.job_id,
-        jobUrn: urn,
-        executionVersion: desiredVersion,
-        operation: 'replan',
-        author: input.author,
-        summary,
-        conflictCode: 'GC_JOB_REPLAN_CONFLICT',
-      });
-    }
-    const executionProperties = executionEntry.properties;
-    const nextProperties = {
+    const rootEdges = await this.deps.graph.listEdgesFrom(urn, 'sg:analyzesRetentionRoot');
+    const summary = await this.collectGcJobPlanSummary(rootEdges);
+    const recordedAt = nowIso();
+    const executionSnapshot: GcJobExecutionSnapshot = {
+      job_id: input.job_id,
+      job_urn: urn,
+      execution_version: desiredVersion,
+      operation: 'replan',
+      execution_mode: 'plan_only',
+      author: input.author,
+      recorded_at: recordedAt,
+      analyzed_root_count: summary.analyzedRootCount,
+      candidate_blob_count: summary.candidateBlobCount,
+      protected_blob_count: summary.protectedBlobCount,
+      blocker_count: summary.blockerCount,
+      root_summaries: summary.rootSummaries,
+    };
+    const pendingProperties = {
       ...existing.properties,
       status: 'completed',
-      executed_at:
-        typeof executionProperties['recorded_at'] === 'string'
-          ? executionProperties['recorded_at']
-          : nowIso(),
+      executed_at: recordedAt,
       executed_by: input.author,
       execution_mode: 'plan_only',
-      analyzed_root_count: numberProperty(executionProperties, 'analyzed_root_count'),
-      candidate_blob_count: numberProperty(executionProperties, 'candidate_blob_count'),
-      protected_blob_count: numberProperty(executionProperties, 'protected_blob_count'),
-      blocker_count: numberProperty(executionProperties, 'blocker_count'),
+      analyzed_root_count: summary.analyzedRootCount,
+      candidate_blob_count: summary.candidateBlobCount,
+      protected_blob_count: summary.protectedBlobCount,
+      blocker_count: summary.blockerCount,
       execution_version: desiredVersion,
       execution_count: desiredVersion,
-      latest_execution_urn: executionEntry.urn,
+      latest_execution_urn: executionUrn,
+      pending_execution_snapshot: executionSnapshot,
     };
     const cas = await this.deps.graph.replaceNodeIfUnchanged(
-      { urn, entity_type: 'GC_JOB', properties: nextProperties },
+      { urn, entity_type: 'GC_JOB', properties: pendingProperties },
       { entity_type: 'GC_JOB', properties: existing.properties },
     );
     if (!cas.updated) {
@@ -1442,36 +1547,59 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       if (
         current &&
         current.entity_type === 'GC_JOB' &&
-        current.properties['status'] === 'completed' &&
-        gcJobExecutionVersionOf(current.properties) === desiredVersion &&
-        current.properties['latest_execution_urn'] === executionEntry.urn &&
-        (await this.hasGcJobExecution(current, desiredVersion))
+        current.properties['status'] === 'completed'
       ) {
-        await this.validateGcJobExecutionChain(input.job_id, urn, desiredVersion);
-        await this.ensureGcExecutionEdge(urn, executionEntry.urn);
-        return {
-          value: toSummary(current),
-          changed: false,
-          execution_version: desiredVersion,
-          execution_entry: toSummary(executionEntry),
-        };
+        requireGcJobIdentity(current, input.job_id, conflictCode);
+        const settled = await this.settlePendingGcJobExecution(current, conflictCode);
+        requireGcJobIdentity(settled, input.job_id, conflictCode);
+        if (
+          settled.properties['status'] === 'completed' &&
+          readGcJobCommittedExecutionVersion(settled.properties) === desiredVersion
+        ) {
+          const validated = await this.validateGcJobExecutionChain(
+            settled,
+            desiredVersion,
+            conflictCode,
+          );
+          if (
+            validated.snapshot.operation === 'replan' &&
+            validated.snapshot.author === input.author
+          ) {
+            return {
+              value: toSummary(stripGcJobInternalProperties(settled)),
+              changed: false,
+              execution_version: desiredVersion,
+              execution_entry: toSummary(validated.node),
+            };
+          }
+        }
       }
       throw new TimeAwareRegistryError(
-        'GC_JOB_REPLAN_CONFLICT',
+        conflictCode,
         'GC job changed concurrently while recording replan execution.',
       );
     }
-    await this.ensureGcExecutionEdge(urn, executionEntry.urn);
+    const cleanedProperties = await this.finalizeCommittedGcJobExecution(
+      urn,
+      pendingProperties,
+      executionUrn,
+      executionSnapshot,
+    );
     return {
-      value: requiredSummary(await this.deps.graph.getNode(urn), 'GC_JOB_REPLAN_FAILED'),
+      value: toSummary({ urn, entity_type: 'GC_JOB', properties: cleanedProperties }),
       changed: true,
       execution_version: desiredVersion,
-      execution_entry: toSummary(executionEntry),
+      execution_entry: toSummary({
+        urn: executionUrn,
+        entity_type: 'GC_JOB_EXECUTION',
+        properties: executionSnapshot,
+      }),
     };
   }
 
   async listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }> {
-    return { gc_jobs: await listType(this.deps.graph, 'GC_JOB') };
+    const jobs = await listType(this.deps.graph, 'GC_JOB');
+    return { gc_jobs: jobs.map(stripGcJobInternalSummary) };
   }
 
   private async collectGcJobPlanSummary(
@@ -1512,7 +1640,11 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       blockerCount += summary.blocker_count;
     }
     rootSummaries.sort((left, right) =>
-      left.retention_root_urn.localeCompare(right.retention_root_urn),
+      left.retention_root_urn < right.retention_root_urn
+        ? -1
+        : left.retention_root_urn > right.retention_root_urn
+          ? 1
+          : 0,
     );
     return {
       analyzedRootCount: rootSummaries.length,
@@ -1523,105 +1655,186 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     };
   }
 
-  private async ensureGcJobExecutionNode(input: {
-    jobId: string;
-    jobUrn: string;
-    executionVersion: number;
-    operation: 'execute' | 'replan';
-    author: string;
-    summary: {
-      analyzedRootCount: number;
-      candidateBlobCount: number;
-      protectedBlobCount: number;
-      blockerCount: number;
-      rootSummaries: Array<{
-        retention_root_urn: string;
-        candidate_blob_count: number;
-        protected_blob_count: number;
-        blocker_count: number;
-      }>;
-    };
-    conflictCode: string;
-  }): Promise<GraphNode> {
-    const urn = gcJobExecutionUrn(input.jobId, input.executionVersion);
-    const properties = {
-      job_id: input.jobId,
-      job_urn: input.jobUrn,
-      execution_version: input.executionVersion,
-      operation: input.operation,
-      execution_mode: 'plan_only',
-      author: input.author,
-      recorded_at: nowIso(),
-      analyzed_root_count: input.summary.analyzedRootCount,
-      candidate_blob_count: input.summary.candidateBlobCount,
-      protected_blob_count: input.summary.protectedBlobCount,
-      blocker_count: input.summary.blockerCount,
-      root_summaries: input.summary.rootSummaries,
-    };
-    const expected = {
-      jobUrn: input.jobUrn,
-      jobId: input.jobId,
-      executionVersion: input.executionVersion,
-      operation: input.operation,
-      author: input.author,
-    };
-    const existing = await this.deps.graph.getNode(urn);
-    if (existing) {
-      if (!isMatchingGcJobExecution(existing, expected)) {
+  private async materializeGcJobExecution(
+    executionUrn: string,
+    snapshot: GcJobExecutionSnapshot,
+    jobUrn: string,
+  ): Promise<void> {
+    // The job CAS has already committed this execution version. Any existing
+    // node at this canonical version URN is an uncommitted orphan from an
+    // earlier failed attempt (or legacy pre-CAS allocation) and can be
+    // replaced in place before the edge is linked.
+    await this.deps.graph.upsertNode({
+      urn: executionUrn,
+      entity_type: 'GC_JOB_EXECUTION',
+      properties: snapshot,
+    });
+    await this.ensureGcExecutionEdge(jobUrn, executionUrn);
+  }
+
+  private async finalizeCommittedGcJobExecution(
+    jobUrn: string,
+    pendingProperties: Record<string, unknown>,
+    executionUrn: string,
+    snapshot: GcJobExecutionSnapshot,
+  ): Promise<Record<string, unknown>> {
+    await this.materializeGcJobExecution(executionUrn, snapshot, jobUrn);
+    const clearedProperties = omitPendingGcExecutionSnapshot(pendingProperties);
+    await this.deps.graph.replaceNodeIfUnchanged(
+      { urn: jobUrn, entity_type: 'GC_JOB', properties: clearedProperties },
+      { entity_type: 'GC_JOB', properties: pendingProperties },
+    );
+    return clearedProperties;
+  }
+
+  private async settlePendingGcJobExecution(
+    job: GraphNode,
+    conflictCode: string,
+  ): Promise<GraphNode> {
+    let current = job;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (!hasGcPendingExecutionSnapshot(current.properties)) return current;
+      if (current.entity_type !== 'GC_JOB') {
+        throw new TimeAwareRegistryError(conflictCode, 'GC job execution state is invalid.');
+      }
+      const jobId = requireGcJobIdentity(current, undefined, conflictCode);
+      if (current.properties['status'] !== 'completed') {
         throw new TimeAwareRegistryError(
-          input.conflictCode,
-          `GC job execution version ${input.executionVersion} already exists with different state.`,
+          conflictCode,
+          'GC job pending execution state requires completed status.',
         );
       }
-      await this.ensureGcExecutionEdge(input.jobUrn, urn);
-      return existing;
+      const version = readGcJobCommittedExecutionVersion(current.properties);
+      if (version === null || version < 1) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          'GC job pending execution version is invalid.',
+        );
+      }
+      const snapshot = parseGcJobExecutionSnapshotProperties(
+        current.properties['pending_execution_snapshot'],
+        { jobId, jobUrn: current.urn, version },
+      );
+      if (!snapshot) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job pending execution version ${version} is invalid.`,
+        );
+      }
+      if (!gcJobLatestStateMatchesSnapshot(current.properties, snapshot, version)) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job pending execution state for version ${version} is inconsistent.`,
+        );
+      }
+      await this.materializeGcJobExecution(
+        gcJobExecutionUrn(jobId, version),
+        snapshot,
+        current.urn,
+      );
+      const clearedProperties = omitPendingGcExecutionSnapshot(current.properties);
+      const cas = await this.deps.graph.replaceNodeIfUnchanged(
+        { urn: current.urn, entity_type: 'GC_JOB', properties: clearedProperties },
+        { entity_type: 'GC_JOB', properties: current.properties },
+      );
+      if (cas.updated) {
+        return { urn: current.urn, entity_type: 'GC_JOB', properties: clearedProperties };
+      }
+      const next = cas.node ?? (await this.deps.graph.getNode(current.urn));
+      if (!next || next.entity_type !== 'GC_JOB') {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          'GC job disappeared while settling execution materialization.',
+        );
+      }
+      current = next;
     }
-    const allocation = await this.deps.graph.insertNodeIfAbsent({
-      urn,
-      entity_type: 'GC_JOB_EXECUTION',
-      properties,
-    });
-    if (!allocation.created && !isMatchingGcJobExecution(allocation.node, expected)) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job execution materialization did not settle.',
+    );
+  }
+
+  private async validateCompletedGcJobForExecution(
+    job: GraphNode,
+    conflictCode: string,
+  ): Promise<GraphNode> {
+    requireGcJobIdentity(job, undefined, conflictCode);
+    if (job.properties['status'] !== 'completed') {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job is not completed.');
+    }
+    const version = readGcJobCommittedExecutionVersion(job.properties);
+    if (version === null) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job execution version state is invalid.');
+    }
+    if (version === 0) {
+      validateLegacyGcJobExecutionEvidence(job.properties, conflictCode);
+      return job;
+    }
+    if (hasGcPendingExecutionSnapshot(job.properties)) {
       throw new TimeAwareRegistryError(
-        input.conflictCode,
-        `GC job execution version ${input.executionVersion} already exists with different state.`,
+        conflictCode,
+        'GC job execution materialization is still pending.',
       );
     }
-    if (!allocation.node) {
-      throw new TimeAwareRegistryError(
-        input.conflictCode,
-        'GC job execution allocation did not produce a node.',
-      );
-    }
-    await this.ensureGcExecutionEdge(input.jobUrn, urn);
-    return allocation.node;
+    await this.validateGcJobExecutionChain(job, version, conflictCode);
+    return job;
   }
 
   private async validateGcJobExecutionChain(
-    jobId: string,
-    jobUrn: string,
+    job: GraphNode,
     throughVersion: number,
-  ): Promise<void> {
+    conflictCode: string,
+  ): Promise<{ node: GraphNode; snapshot: GcJobExecutionSnapshot }> {
+    if (job.entity_type !== 'GC_JOB') {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job execution state is invalid.');
+    }
+    if (hasGcPendingExecutionSnapshot(job.properties)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job execution materialization is still pending.',
+      );
+    }
+    const jobId = requireGcJobIdentity(job, undefined, conflictCode);
+    if (job.properties['status'] !== 'completed') {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job execution chain requires completed status.');
+    }
+    if (readGcJobCommittedExecutionVersion(job.properties) !== throughVersion) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job execution version state is invalid.',
+      );
+    }
+    let latestNode: GraphNode | null = null;
+    let latestSnapshot: GcJobExecutionSnapshot | null = null;
     for (let version = 1; version <= throughVersion; version += 1) {
       const urn = gcJobExecutionUrn(jobId, version);
       const node = await this.deps.graph.getNode(urn);
-      const operation = node?.properties['operation'];
-      const valid =
-        node !== null &&
-        node.entity_type === 'GC_JOB_EXECUTION' &&
-        node.properties['job_id'] === jobId &&
-        node.properties['job_urn'] === jobUrn &&
-        node.properties['execution_version'] === version &&
-        node.properties['execution_mode'] === 'plan_only' &&
-        (operation === 'execute' || operation === 'replan');
-      if (!valid) {
+      const snapshot = node
+        ? parseGcJobExecutionSnapshot(node, { jobId, jobUrn: job.urn, version })
+        : null;
+      if (!node || !snapshot) {
         throw new TimeAwareRegistryError(
-          'GC_JOB_REPLAN_CONFLICT',
+          conflictCode,
           `GC job execution version ${version} is missing or invalid.`,
         );
       }
-      await this.ensureGcExecutionEdge(jobUrn, urn);
+      latestNode = node;
+      latestSnapshot = snapshot;
     }
+    if (!latestNode || !latestSnapshot) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job execution chain is missing.');
+    }
+    if (!gcJobLatestStateMatchesSnapshot(job.properties, latestSnapshot, throughVersion)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job latest execution state for version ${throughVersion} is inconsistent.`,
+      );
+    }
+    for (let version = 1; version <= throughVersion; version += 1) {
+      await this.ensureGcExecutionEdge(job.urn, gcJobExecutionUrn(jobId, version));
+    }
+    return { node: latestNode, snapshot: latestSnapshot };
   }
 
   private async ensureGcExecutionEdge(jobUrn: string, executionUrn: string): Promise<void> {
@@ -1630,31 +1843,6 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       to_urn: executionUrn,
       predicate: 'sg:hasGcExecution',
       properties: {},
-    });
-  }
-
-  private async ensureLatestGcExecutionEdge(job: GraphNode): Promise<void> {
-    const latest = job.properties['latest_execution_urn'];
-    if (typeof latest !== 'string' || latest.length === 0) return;
-    const execution = await this.deps.graph.getNode(latest);
-    if (
-      execution &&
-      execution.entity_type === 'GC_JOB_EXECUTION' &&
-      execution.properties['job_urn'] === job.urn
-    ) {
-      await this.ensureGcExecutionEdge(job.urn, latest);
-    }
-  }
-
-  private async hasGcJobExecution(job: GraphNode, version: number): Promise<boolean> {
-    const jobId = job.properties['job_id'];
-    if (typeof jobId !== 'string') return false;
-    const urn = gcJobExecutionUrn(jobId, version);
-    const node = await this.deps.graph.getNode(urn);
-    return node !== null && isMatchingGcJobExecution(node, {
-      jobUrn: job.urn,
-      jobId,
-      executionVersion: version,
     });
   }
 
@@ -2513,45 +2701,382 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   }
 }
 
-function gcJobExecutionVersionOf(properties: Record<string, unknown>): number {
-  return numberProperty(properties, 'execution_version');
+type GcJobRootSummary = {
+  retention_root_urn: string;
+  candidate_blob_count: number;
+  protected_blob_count: number;
+  blocker_count: number;
+};
+
+type GcJobExecutionOperation = 'execute' | 'replan';
+
+type GcJobExecutionSnapshot = {
+  job_id: string;
+  job_urn: string;
+  execution_version: number;
+  operation: GcJobExecutionOperation;
+  execution_mode: 'plan_only';
+  author: string;
+  recorded_at: string;
+  analyzed_root_count: number;
+  candidate_blob_count: number;
+  protected_blob_count: number;
+  blocker_count: number;
+  root_summaries: GcJobRootSummary[];
+};
+
+const GC_JOB_PENDING_EXECUTION_SNAPSHOT_KEY = 'pending_execution_snapshot';
+const MAX_GC_JOB_EXECUTION_VERSION = 10_000;
+const RETENTION_ROOT_URN_PREFIX = 'urn:sg:retention-root:';
+
+const GC_JOB_EXECUTION_PROPERTY_KEYS = [
+  'analyzed_root_count',
+  'author',
+  'blocker_count',
+  'candidate_blob_count',
+  'execution_mode',
+  'execution_version',
+  'job_id',
+  'job_urn',
+  'operation',
+  'protected_blob_count',
+  'recorded_at',
+  'root_summaries',
+].join(',');
+
+const GC_JOB_ROOT_SUMMARY_KEYS = [
+  'blocker_count',
+  'candidate_blob_count',
+  'protected_blob_count',
+  'retention_root_urn',
+].join(',');
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function numberProperty(properties: Record<string, unknown>, key: string): number {
-  const value = properties[key];
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isMatchingGcJobExecution(
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isValidGcJobExecutionVersion(value: unknown): value is number {
+  return isPositiveSafeInteger(value) && value <= MAX_GC_JOB_EXECUTION_VERSION;
+}
+
+function isIsoTimestampString(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 100) return false;
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):?(\d{2}))$/.exec(
+      value,
+    );
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
+    month - 1
+  ]!;
+  if (day < 1 || day > daysInMonth) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+    return false;
+  }
+  if (match[7] !== undefined) {
+    const offsetHours = Number(match[7]);
+    const offsetMinutes = Number(match[8]);
+    if (offsetHours < 0 || offsetHours > 23 || offsetMinutes < 0 || offsetMinutes > 59) {
+      return false;
+    }
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+function readGcJobCommittedExecutionVersion(properties: Record<string, unknown>): number | null {
+  const raw = properties['execution_version'];
+  if (raw === undefined) return 0;
+  return isValidGcJobExecutionVersion(raw) ? raw : null;
+}
+
+function hasGcPendingExecutionSnapshot(properties: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(
+    properties,
+    GC_JOB_PENDING_EXECUTION_SNAPSHOT_KEY,
+  );
+}
+
+function omitPendingGcExecutionSnapshot(
+  properties: Record<string, unknown>,
+): Record<string, unknown> {
+  const { [GC_JOB_PENDING_EXECUTION_SNAPSHOT_KEY]: _pending, ...rest } = properties;
+  return rest;
+}
+
+function stripGcJobInternalProperties(node: GraphNode): GraphNode {
+  if (
+    node.entity_type !== 'GC_JOB' ||
+    !hasGcPendingExecutionSnapshot(node.properties)
+  ) {
+    return node;
+  }
+  return {
+    urn: node.urn,
+    entity_type: node.entity_type,
+    properties: omitPendingGcExecutionSnapshot(node.properties),
+  };
+}
+
+function stripGcJobInternalSummary(summary: TimeAwareSummary): TimeAwareSummary {
+  if (!hasGcPendingExecutionSnapshot(summary.properties)) return summary;
+  return {
+    urn: summary.urn,
+    properties: omitPendingGcExecutionSnapshot(summary.properties),
+  };
+}
+
+function isGcJobUrnForId(urn: string, jobId: string): boolean {
+  return urn === gcJobUrn(jobId) || urn === `urn:sg:gc-job:${jobId}`;
+}
+
+function requireGcJobIdentity(
+  job: GraphNode,
+  expectedJobId: string | undefined,
+  conflictCode: string,
+): string {
+  const jobId = job.properties['job_id'];
+  if (
+    typeof jobId !== 'string' ||
+    jobId.length === 0 ||
+    !isGcJobUrnForId(job.urn, jobId) ||
+    (expectedJobId !== undefined && jobId !== expectedJobId)
+  ) {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job identity is invalid.');
+  }
+  return jobId;
+}
+
+function assertNoGcJobExecutionPointersOrPending(
+  properties: Record<string, unknown>,
+  conflictCode: string,
+): void {
+  if (
+    properties['latest_execution_urn'] !== undefined ||
+    properties['execution_count'] !== undefined ||
+    hasGcPendingExecutionSnapshot(properties)
+  ) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job latest execution state is inconsistent.',
+    );
+  }
+}
+
+function assertPlannedGcJobHasNoExecutionEvidence(
+  properties: Record<string, unknown>,
+  conflictCode: string,
+): void {
+  const evidenceKeys = [
+    'executed_by',
+    'executed_at',
+    'execution_mode',
+    'analyzed_root_count',
+    'candidate_blob_count',
+    'protected_blob_count',
+    'blocker_count',
+  ];
+  if (
+    properties['latest_execution_urn'] !== undefined ||
+    properties['execution_count'] !== undefined ||
+    hasGcPendingExecutionSnapshot(properties) ||
+    evidenceKeys.some((key) => properties[key] !== undefined)
+  ) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job planned state carries invalid execution evidence.',
+    );
+  }
+}
+
+function validateLegacyGcJobExecutionEvidence(
+  properties: Record<string, unknown>,
+  conflictCode: string,
+): void {
+  assertNoGcJobExecutionPointersOrPending(properties, conflictCode);
+  const executedBy = properties['executed_by'];
+  if (
+    executedBy !== undefined &&
+    (typeof executedBy !== 'string' || executedBy.length === 0 || executedBy.length > 200)
+  ) {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job legacy executed_by is invalid.');
+  }
+  const executedAt = properties['executed_at'];
+  if (executedAt !== undefined && !isIsoTimestampString(executedAt)) {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job legacy executed_at is invalid.');
+  }
+  const executionMode = properties['execution_mode'];
+  if (executionMode !== undefined && executionMode !== 'plan_only') {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job legacy execution_mode is invalid.');
+  }
+  for (const key of [
+    'analyzed_root_count',
+    'candidate_blob_count',
+    'protected_blob_count',
+    'blocker_count',
+  ]) {
+    const value = properties[key];
+    if (value !== undefined && !isNonNegativeSafeInteger(value)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job legacy ${key} is invalid.`,
+      );
+    }
+  }
+}
+
+function parseGcJobRootSummary(value: unknown): GcJobRootSummary | null {
+  if (!isPlainRecord(value)) return null;
+  if (Object.keys(value).sort().join(',') !== GC_JOB_ROOT_SUMMARY_KEYS) return null;
+  const retentionRootUrn = value['retention_root_urn'];
+  if (
+    typeof retentionRootUrn !== 'string' ||
+    !retentionRootUrn.startsWith(RETENTION_ROOT_URN_PREFIX) ||
+    retentionRootUrn.length <= RETENTION_ROOT_URN_PREFIX.length ||
+    retentionRootUrn.length > 1024
+  ) {
+    return null;
+  }
+  const candidateBlobCount = value['candidate_blob_count'];
+  const protectedBlobCount = value['protected_blob_count'];
+  const blockerCount = value['blocker_count'];
+  if (
+    !isNonNegativeSafeInteger(candidateBlobCount) ||
+    !isNonNegativeSafeInteger(protectedBlobCount) ||
+    !isNonNegativeSafeInteger(blockerCount)
+  ) {
+    return null;
+  }
+  return {
+    retention_root_urn: retentionRootUrn,
+    candidate_blob_count: candidateBlobCount,
+    protected_blob_count: protectedBlobCount,
+    blocker_count: blockerCount,
+  };
+}
+
+function parseGcJobExecutionSnapshotProperties(
+  properties: unknown,
+  expected: { jobId: string; jobUrn: string; version: number },
+): GcJobExecutionSnapshot | null {
+  if (!isPlainRecord(properties)) return null;
+  if (Object.keys(properties).sort().join(',') !== GC_JOB_EXECUTION_PROPERTY_KEYS) return null;
+  if (properties['job_id'] !== expected.jobId) return null;
+  if (properties['job_urn'] !== expected.jobUrn) return null;
+  if (properties['execution_version'] !== expected.version) return null;
+  const operation = properties['operation'];
+  if (expected.version === 1) {
+    if (operation !== 'execute' && operation !== 'replan') return null;
+  } else if (operation !== 'replan') {
+    return null;
+  }
+  if (properties['execution_mode'] !== 'plan_only') return null;
+  const author = properties['author'];
+  if (typeof author !== 'string' || author.length === 0 || author.length > 200) return null;
+  const recordedAt = properties['recorded_at'];
+  if (!isIsoTimestampString(recordedAt)) return null;
+  const analyzedRootCount = properties['analyzed_root_count'];
+  const candidateBlobCount = properties['candidate_blob_count'];
+  const protectedBlobCount = properties['protected_blob_count'];
+  const blockerCount = properties['blocker_count'];
+  if (
+    !isNonNegativeSafeInteger(analyzedRootCount) ||
+    !isNonNegativeSafeInteger(candidateBlobCount) ||
+    !isNonNegativeSafeInteger(protectedBlobCount) ||
+    !isNonNegativeSafeInteger(blockerCount)
+  ) {
+    return null;
+  }
+  const rawSummaries = properties['root_summaries'];
+  if (!Array.isArray(rawSummaries)) return null;
+  const rootSummaries: GcJobRootSummary[] = [];
+  for (const rawSummary of rawSummaries) {
+    const parsed = parseGcJobRootSummary(rawSummary);
+    if (!parsed) return null;
+    rootSummaries.push(parsed);
+  }
+  for (let index = 1; index < rootSummaries.length; index += 1) {
+    const previous = rootSummaries[index - 1]!;
+    const current = rootSummaries[index]!;
+    if (previous.retention_root_urn >= current.retention_root_urn) {
+      return null;
+    }
+  }
+  if (analyzedRootCount !== rootSummaries.length) return null;
+  let candidateSum = 0;
+  let protectedSum = 0;
+  let blockerSum = 0;
+  for (const summary of rootSummaries) {
+    candidateSum += summary.candidate_blob_count;
+    protectedSum += summary.protected_blob_count;
+    blockerSum += summary.blocker_count;
+  }
+  if (
+    candidateSum !== candidateBlobCount ||
+    protectedSum !== protectedBlobCount ||
+    blockerSum !== blockerCount
+  ) {
+    return null;
+  }
+  return {
+    job_id: expected.jobId,
+    job_urn: expected.jobUrn,
+    execution_version: expected.version,
+    operation,
+    execution_mode: 'plan_only',
+    author,
+    recorded_at: recordedAt,
+    analyzed_root_count: analyzedRootCount,
+    candidate_blob_count: candidateBlobCount,
+    protected_blob_count: protectedBlobCount,
+    blocker_count: blockerCount,
+    root_summaries: rootSummaries,
+  };
+}
+
+function parseGcJobExecutionSnapshot(
   node: GraphNode,
-  expected: {
-    jobUrn: string;
-    jobId: string;
-    executionVersion: number;
-    operation?: 'execute' | 'replan';
-    author?: string;
-  },
+  expected: { jobId: string; jobUrn: string; version: number },
+): GcJobExecutionSnapshot | null {
+  if (node.entity_type !== 'GC_JOB_EXECUTION') return null;
+  if (node.urn !== gcJobExecutionUrn(expected.jobId, expected.version)) return null;
+  return parseGcJobExecutionSnapshotProperties(node.properties, expected);
+}
+
+function gcJobLatestStateMatchesSnapshot(
+  properties: Record<string, unknown>,
+  snapshot: GcJobExecutionSnapshot,
+  version: number,
 ): boolean {
-  if (node.entity_type !== 'GC_JOB_EXECUTION') return false;
-  const properties = node.properties;
-  if (
-    properties['job_id'] !== expected.jobId ||
-    properties['job_urn'] !== expected.jobUrn ||
-    properties['execution_version'] !== expected.executionVersion ||
-    properties['execution_mode'] !== 'plan_only'
-  ) {
-    return false;
-  }
-  if (
-    expected.operation !== undefined &&
-    properties['operation'] !== expected.operation
-  ) {
-    return false;
-  }
-  if (expected.author !== undefined && properties['author'] !== expected.author) {
-    return false;
-  }
-  return true;
+  return (
+    properties['status'] === 'completed' &&
+    properties['execution_version'] === version &&
+    properties['execution_count'] === version &&
+    properties['latest_execution_urn'] ===
+      gcJobExecutionUrn(snapshot.job_id, snapshot.execution_version) &&
+    properties['executed_by'] === snapshot.author &&
+    properties['executed_at'] === snapshot.recorded_at &&
+    properties['execution_mode'] === snapshot.execution_mode &&
+    properties['analyzed_root_count'] === snapshot.analyzed_root_count &&
+    properties['candidate_blob_count'] === snapshot.candidate_blob_count &&
+    properties['protected_blob_count'] === snapshot.protected_blob_count &&
+    properties['blocker_count'] === snapshot.blocker_count
+  );
 }
 
 function workspaceStatusOf(properties: Record<string, unknown>): unknown {

@@ -49,6 +49,8 @@ interface R2BucketLike {
     },
   ): Promise<unknown>;
   get(key: string): Promise<R2ObjectBodyLike | null>;
+  head?(key: string): Promise<unknown | null>;
+  delete(key: string): Promise<void>;
 }
 
 // Durable Object surface used by adapters/rate-limit-do.ts (subset, mirroring

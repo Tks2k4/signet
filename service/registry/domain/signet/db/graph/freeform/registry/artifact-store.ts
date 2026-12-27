@@ -1,6 +1,13 @@
-import { GetObjectCommand, GetObjectLegalHoldCommand, GetObjectRetentionCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  GetObjectLegalHoldCommand,
+  GetObjectRetentionCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 
 export type PutArtifactInput = {
@@ -66,6 +73,26 @@ export type S3ArtifactStoreConfig = {
   };
 };
 
+export type ArtifactRetentionInspection =
+  | { status: 'clear'; retention: ArtifactRetention }
+  | { status: 'not_found' }
+  | {
+      status: 'locked';
+      reason: 'legal_hold' | 'retention_active' | 'retention_unknown';
+      retention?: ArtifactRetention;
+    };
+
+export type ArtifactDeleteResult =
+  | { status: 'deleted'; sha256: string }
+  | { status: 'not_found'; sha256: string }
+  | {
+      status: 'locked';
+      sha256: string;
+      reason: 'legal_hold' | 'retention_active' | 'retention_unknown';
+      retention?: ArtifactRetention;
+    }
+  | { status: 'unsupported'; sha256: string; reason?: string };
+
 export interface ArtifactStore {
   put(input: PutArtifactInput): Promise<ArtifactRecord>;
   getBySha256(sha256: string): Promise<GetArtifactResult | null>;
@@ -75,6 +102,25 @@ export interface ArtifactStore {
    * stores omit this method: they cannot enforce WORM.
    */
   getRetention?(sha256: string): Promise<ArtifactRetention | null>;
+  /**
+   * Delete exactly one content-addressed object. Implementations MUST validate
+   * the SHA-256 key before touching storage, report missing objects
+   * idempotently, and fail closed (`locked`) whenever backend immutability
+   * state is active or cannot be verified when the backend supports lock
+   * introspection (S3). Backends without object-lock introspection (FS/R2)
+   * cannot verify WORM state at this layer and report that through the
+   * assessment's `worm_verification_supported` flag. Callers must still run
+   * the global registry reference guard and deployment policy before invoking
+   * this method.
+   */
+  deleteBySha256?(sha256: string): Promise<ArtifactDeleteResult>;
+  /**
+   * Fail-closed lock state probe for reclamation assessment. Distinct from
+   * reporting-oriented `getRetention` (which intentionally degrades to no
+   * retention on read errors): this probe returns `locked` /
+   * `retention_unknown` whenever lock state cannot be verified.
+   */
+  inspectDeletionRetention?(sha256: string): Promise<ArtifactRetentionInspection>;
 }
 
 export type ArtifactRetention = {
@@ -85,6 +131,30 @@ export type ArtifactRetention = {
   /** S3 legal hold status, when the backend reports one. */
   legal_hold?: boolean;
 };
+
+// Shared deletion guard semantics: conservative on missing/unknown windows,
+// and legal holds always block. COMPLIANCE locks are treated as active even
+// when a reported date is in the past (matching retention reporting posture).
+export function artifactRetentionBlocksDeletion(
+  retention: ArtifactRetention | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!retention) return false;
+  if (retention.legal_hold === true) return true;
+  const mode: string | null = retention.mode;
+  if (mode !== null && mode !== 'GOVERNANCE' && mode !== 'COMPLIANCE') return true;
+  if (mode === 'COMPLIANCE') return true;
+  if (mode === 'GOVERNANCE') {
+    if (!retention.retain_until) return true;
+    const until = Date.parse(retention.retain_until);
+    return Number.isNaN(until) || until > nowMs;
+  }
+  if (retention.retain_until !== undefined) {
+    const until = Date.parse(retention.retain_until);
+    return Number.isNaN(until) || until > nowMs;
+  }
+  return false;
+}
 
 export class FsCasArtifactStore implements ArtifactStore {
   private readonly integrityMode: ArtifactIntegrityMode;
@@ -135,6 +205,21 @@ export class FsCasArtifactStore implements ArtifactStore {
         throw err;
       }
       return null;
+    }
+  }
+
+  async deleteBySha256(sha256: string): Promise<ArtifactDeleteResult> {
+    if (!SHA256_PATTERN.test(sha256)) {
+      return { status: 'not_found', sha256 };
+    }
+    try {
+      await unlink(this.objectPath(sha256));
+      return { status: 'deleted', sha256 };
+    } catch (err) {
+      if (isNodeNotFoundError(err)) {
+        return { status: 'not_found', sha256 };
+      }
+      throw err;
     }
   }
 
@@ -281,6 +366,105 @@ export class S3CasArtifactStore implements ArtifactStore {
     return retention;
   }
 
+  async deleteBySha256(sha256: string): Promise<ArtifactDeleteResult> {
+    if (!SHA256_PATTERN.test(sha256)) {
+      return { status: 'not_found', sha256 };
+    }
+    const key = this.objectKey(sha256);
+    const guard = await this.readDeletionRetention(key);
+    if (guard.status === 'not_found') {
+      return { status: 'not_found', sha256 };
+    }
+    if (guard.status === 'locked') {
+      return {
+        status: 'locked',
+        sha256,
+        reason: guard.reason,
+        ...(guard.retention ? { retention: guard.retention } : {}),
+      };
+    }
+    try {
+      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+      return { status: 'deleted', sha256 };
+    } catch (err) {
+      if (isS3NotFoundError(err)) {
+        return { status: 'not_found', sha256 };
+      }
+      if (isS3AccessDeniedError(err)) {
+        // A lock may have been applied between the probe and DeleteObject.
+        return { status: 'locked', sha256, reason: 'retention_unknown' };
+      }
+      throw err;
+    }
+  }
+
+  async inspectDeletionRetention(sha256: string): Promise<ArtifactRetentionInspection> {
+    if (!SHA256_PATTERN.test(sha256)) {
+      return { status: 'not_found' };
+    }
+    return await this.readDeletionRetention(this.objectKey(sha256));
+  }
+
+  private async readDeletionRetention(key: string): Promise<ArtifactRetentionInspection> {
+    const retention: ArtifactRetention = { mode: null };
+    try {
+      const response = (await this.client.send(
+        new GetObjectRetentionCommand({ Bucket: this.bucket, Key: key }),
+      )) as { Retention?: { Mode?: unknown; RetainUntilDate?: Date | string } };
+      const rawRetention = response.Retention;
+      if (!rawRetention || typeof rawRetention !== 'object') {
+        return { status: 'locked', reason: 'retention_unknown', retention };
+      }
+      const mode = rawRetention.Mode;
+      if (mode !== 'GOVERNANCE' && mode !== 'COMPLIANCE') {
+        return { status: 'locked', reason: 'retention_unknown', retention };
+      }
+      retention.mode = mode;
+      const retainUntil = rawRetention.RetainUntilDate;
+      if (retainUntil !== undefined) {
+        const parsed = new Date(retainUntil);
+        if (Number.isNaN(parsed.getTime())) {
+          return { status: 'locked', reason: 'retention_unknown', retention };
+        }
+        retention.retain_until = parsed.toISOString();
+      }
+    } catch (err) {
+      if (isS3NotFoundError(err)) return { status: 'not_found' };
+      if (!isS3NoObjectLockConfigurationError(err)) {
+        // Fail closed: deletion requires verified immutability state.
+        return { status: 'locked', reason: 'retention_unknown' };
+      }
+    }
+
+    let legalHold: boolean | undefined;
+    try {
+      const response = (await this.client.send(
+        new GetObjectLegalHoldCommand({ Bucket: this.bucket, Key: key }),
+      )) as { LegalHold?: { Status?: unknown } };
+      const status = response.LegalHold?.Status;
+      if (status === 'ON') legalHold = true;
+      else if (status === 'OFF') legalHold = false;
+      else return { status: 'locked', reason: 'retention_unknown', retention };
+    } catch (err) {
+      if (isS3NotFoundError(err)) return { status: 'not_found' };
+      if (!isS3NoObjectLockConfigurationError(err)) {
+        // Any legal-hold read failure other than explicit no-lock-configuration
+        // must fail closed, regardless of the retention probe result.
+        return { status: 'locked', reason: 'retention_unknown', retention };
+      }
+    }
+    if (legalHold !== undefined) {
+      retention.legal_hold = legalHold;
+    }
+    if (legalHold === true) {
+      return { status: 'locked', reason: 'legal_hold', retention };
+    }
+    if (artifactRetentionBlocksDeletion(retention)) {
+      return { status: 'locked', reason: 'retention_active', retention };
+    }
+    return { status: 'clear', retention };
+  }
+
   private objectKey(sha256: string): string {
     const prefix = sha256.slice(0, 2);
     return [this.prefix, prefix, sha256].filter((value) => Boolean(value)).join('/');
@@ -341,6 +525,33 @@ function isS3NotFoundError(err: unknown) {
     err !== null &&
     'name' in err &&
     (err as { name?: unknown }).name === 'NoSuchKey'
+  );
+}
+
+function isS3AccessDeniedError(err: unknown) {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AccessDenied'
+  );
+}
+
+function isS3NoObjectLockConfigurationError(err: unknown) {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'NoSuchObjectLockConfiguration'
+  );
+}
+
+function isNodeNotFoundError(err: unknown) {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'ENOENT'
   );
 }
 

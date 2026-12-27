@@ -2,6 +2,23 @@
 
 You are working in `signet`.
 
+## Documentation website sync
+
+The public documentation site lives in the sibling repo
+`../signet-trust` (`signet-trust.com`). Whenever documentation or demo media
+under `docs/`, root `README.md`, or `DEMO.md` changes, refresh and commit the
+site snapshot as part of the same work:
+
+```bash
+cd ../signet-trust
+npm run sync
+npm run build
+npm run check
+```
+
+Keep the site's demo section/copy aligned with `docs/demo/README.md` and the
+committed `docs/demo/signet-demo.{mp4,gif}` assets.
+
 ## Start here
 
 Read these first:

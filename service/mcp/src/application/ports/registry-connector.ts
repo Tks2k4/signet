@@ -128,6 +128,10 @@ import type {
   RegistryListGcJobReclamationsOutput,
 } from '../../contracts/tools/registry-list-gc-job-reclamations.js';
 import type {
+  RegistryListGcJobReclamationApprovalsInput,
+  RegistryListGcJobReclamationApprovalsOutput,
+} from '../../contracts/tools/registry-list-gc-job-reclamation-approvals.js';
+import type {
   RegistryGetSkillInput,
   RegistryGetSkillOutput,
 } from '../../contracts/tools/registry-get-skill.js';
@@ -422,6 +426,10 @@ export interface RegistryConnector {
     input: RegistryListGcJobReclamationsInput,
     ctx: ExecutionContext,
   ): Promise<RegistryListGcJobReclamationsOutput>;
+  listGcJobReclamationApprovals(
+    input: RegistryListGcJobReclamationApprovalsInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryListGcJobReclamationApprovalsOutput>;
   listTasks(
     input: RegistryListTasksInput,
     ctx: ExecutionContext,

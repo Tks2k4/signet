@@ -325,7 +325,8 @@ Its first job is local-first bootstrap:
   `manifests get --manifest-id <id>`, `gc-jobs get --job-id <id>`,
   `gc-jobs executions --job-id <id>`,
   `gc-jobs reclamation-preview --job-id <id>`,
-  `gc-jobs reclamations --job-id <id>`, and
+  `gc-jobs reclamations --job-id <id>`,
+  `gc-jobs reclamation-approvals --job-id <id>`, and
   `retention-roots analysis|gc-plan --root-id <id>`
   — read-only manifest/retention-root/GC-job lists and manifest/GC job details,
   GC execution history, GC reclamation preview and immutable reclamation
@@ -334,8 +335,9 @@ Its first job is local-first bootstrap:
   `/retention-roots`, `/retention-roots/{rootId}/analysis`,
   `/retention-roots/{rootId}/gc-plan`, `/gc-jobs`, `/gc-jobs/{jobId}`,
   `/gc-jobs/{jobId}/executions`, `/gc-jobs/{jobId}/reclamation-preview`,
-  `/gc-jobs/{jobId}/reclamations`; no job execution, replanning, reclamation
-  execution, or writes)
+  `/gc-jobs/{jobId}/reclamations`, `/gc-jobs/{jobId}/reclamation-approvals`;
+  no job execution, replanning, approval recording, reclamation execution, or
+  writes)
 - `registry-operator graph subgraph --root-urn <urn> [--depth 1..5]`
   — read-only bounded graph subgraph rooted at a URN
   (`GET /v1/graph/subgraph`; operator-only webhook/usage-feedback entities
@@ -548,6 +550,7 @@ registry-operator time-aware gc-jobs get --job-id job-1
 registry-operator time-aware gc-jobs executions --job-id job-1
 registry-operator time-aware gc-jobs reclamation-preview --job-id job-1
 registry-operator time-aware gc-jobs reclamations --job-id job-1
+registry-operator time-aware gc-jobs reclamation-approvals --job-id job-1
 ```
 
 ### Trusted public-key records

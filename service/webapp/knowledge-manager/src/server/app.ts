@@ -65,6 +65,7 @@ import {
   type TimeAwareCommitDetails,
   type TimeAwareGcJobDetails,
   type TimeAwareGcJobExecutions,
+  type TimeAwareGcJobReclamationApprovals,
   type TimeAwareGcJobReclamations,
   type TimeAwareGcJobReclamationPreview,
   type TimeAwareGcPlanPreview,
@@ -1028,6 +1029,7 @@ codeVerifier,
         gcJobExecutions?: TimeAwareGcJobExecutions;
         gcJobReclamationPreview?: TimeAwareGcJobReclamationPreview;
         gcJobReclamations?: TimeAwareGcJobReclamations;
+        gcJobReclamationApprovals?: TimeAwareGcJobReclamationApprovals;
         error?: string;
       },
       status: 200 | 400 | 401 | 403 | 404 | 409 | 500 | 502 | 503 | 504 = 200,
@@ -1052,6 +1054,9 @@ codeVerifier,
             : {}),
           ...(extra.gcJobReclamations !== undefined
             ? { gcJobReclamations: extra.gcJobReclamations }
+            : {}),
+          ...(extra.gcJobReclamationApprovals !== undefined
+            ? { gcJobReclamationApprovals: extra.gcJobReclamationApprovals }
             : {}),
           ...(extra.error !== undefined ? { error: extra.error } : {}),
           page,
@@ -1127,6 +1132,11 @@ codeVerifier,
     const gcJobReclamations = values.gcJobId
       ? await attempt(() => deps.registryApi.listGcJobReclamations(values.gcJobId))
       : undefined;
+    const gcJobReclamationApprovals = values.gcJobId
+      ? await attempt(() =>
+          deps.registryApi.listGcJobReclamationApprovals(values.gcJobId),
+        )
+      : undefined;
 
     const uniqueErrors = [...new Set(readErrors)];
     return render(
@@ -1141,6 +1151,9 @@ codeVerifier,
         ...(gcJobExecutions !== undefined ? { gcJobExecutions } : {}),
         ...(gcJobReclamationPreview !== undefined ? { gcJobReclamationPreview } : {}),
         ...(gcJobReclamations !== undefined ? { gcJobReclamations } : {}),
+        ...(gcJobReclamationApprovals !== undefined
+          ? { gcJobReclamationApprovals }
+          : {}),
         ...(uniqueErrors.length > 0 ? { error: uniqueErrors.join(' ') } : {}),
       },
       readStatus,

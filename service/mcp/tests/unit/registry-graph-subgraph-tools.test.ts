@@ -163,7 +163,7 @@ describe('graph subgraph tool registry metadata', () => {
     const names = registry.list().map((entry) => entry.name);
     const index = names.indexOf('registry.get_graph_subgraph');
     expect(index).toBe(names.indexOf('registry.get_provenance') + 1);
-    expect(names.indexOf('registry.list_tasks')).toBe(index + 21);
+    expect(names.indexOf('registry.list_tasks')).toBe(index + 22);
   });
 });
 
@@ -342,6 +342,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     listGcJobExecutions: vi.fn(),
     getGcJobReclamationPreview: vi.fn(),
     listGcJobReclamations: vi.fn(),
+    listGcJobReclamationApprovals: vi.fn(),
     getArtifact: vi.fn(),
     getArtifactRetention: vi.fn(),
     getProvenance: vi.fn(),

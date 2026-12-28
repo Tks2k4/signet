@@ -1408,6 +1408,7 @@ describe('RegistryClient', () => {
     await client.listGcJobExecutions('job/1');
     await client.getGcJobReclamationPreview('job/1');
     await client.listGcJobReclamations('job/1');
+    await client.listGcJobReclamationApprovals('job/1');
 
     expect(seen.map((item) => item.pathname)).toEqual([
       '/v1/time-aware/commits',
@@ -1431,6 +1432,7 @@ describe('RegistryClient', () => {
       '/v1/time-aware/gc-jobs/job%2F1/executions',
       '/v1/time-aware/gc-jobs/job%2F1/reclamation-preview',
       '/v1/time-aware/gc-jobs/job%2F1/reclamations',
+      '/v1/time-aware/gc-jobs/job%2F1/reclamation-approvals',
     ]);
     expect(seen.every((item) => item.method === 'GET')).toBe(true);
     expect(seen[0]?.params.toString()).toBe('');

@@ -80,6 +80,7 @@ export class RegistryOperatorMcpClient {
         'registry.list_gc_job_executions',
         'registry.get_gc_job_reclamation_preview',
         'registry.list_gc_job_reclamations',
+        'registry.list_gc_job_reclamation_approvals',
         'registry.list_tasks',
         'registry.get_task',
         'registry.get_attestations',

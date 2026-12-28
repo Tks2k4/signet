@@ -460,6 +460,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     listGcJobExecutions: vi.fn(),
     getGcJobReclamationPreview: vi.fn(),
     listGcJobReclamations: vi.fn(),
+    listGcJobReclamationApprovals: vi.fn(),
     getArtifact: vi.fn(),
     getArtifactRetention: vi.fn(),
     getProvenance: vi.fn(),

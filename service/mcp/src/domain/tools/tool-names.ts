@@ -39,6 +39,7 @@ export const ToolName = {
   RegistryListGcJobExecutions: 'registry.list_gc_job_executions',
   RegistryGetGcJobReclamationPreview: 'registry.get_gc_job_reclamation_preview',
   RegistryListGcJobReclamations: 'registry.list_gc_job_reclamations',
+  RegistryListGcJobReclamationApprovals: 'registry.list_gc_job_reclamation_approvals',
   RegistryListTasks: 'registry.list_tasks',
   RegistryGetTask: 'registry.get_task',
   RegistryVerifyPublication: 'registry.verify_publication',

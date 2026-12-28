@@ -101,6 +101,7 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 - `listGcJobExecutions(jobId)` — GC job summary plus version-sorted immutable plan-only execution history
 - `getGcJobReclamationPreview(jobId)` — read-only guarded reclamation preview (candidates, blockers, guard blockers, grace state, plan digest)
 - `listGcJobReclamations(jobId)` — version-sorted immutable GC reclamation attempt history
+- `listGcJobReclamationApprovals(jobId)` — version-sorted immutable GC reclamation approval decision history
 
 These wrap the anonymous read-only `/v1/time-aware/*` management reads
 (temporal filters over commit and pointer metadata, navigation details,

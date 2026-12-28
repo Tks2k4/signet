@@ -9,6 +9,7 @@ import {
   type TimeAwareArtifactManifestDetails,
   type TimeAwareGcJobDetails,
   type TimeAwareGcJobExecutions,
+  type TimeAwareGcJobReclamationApprovals,
   type TimeAwareGcJobReclamations,
   type TimeAwareGcJobReclamationPreview,
   type TimeAwareGcPlanPreview,
@@ -127,6 +128,26 @@ const gcJobReclamationsFixture: TimeAwareGcJobReclamations = {
         status: 'succeeded',
         candidate_count: 1,
         deleted_count: 1,
+      },
+    },
+  ],
+};
+
+const gcJobReclamationApprovalsFixture: TimeAwareGcJobReclamationApprovals = {
+  gc_job: gcJobFixture,
+  approval_version: 1,
+  approvals: [
+    {
+      urn: 'urn:sg:gc-job-reclamation-approval:job-1:v1',
+      properties: {
+        job_id: 'job-1',
+        approval_version: 1,
+        execution_version: 2,
+        plan_digest: 'd'.repeat(64),
+        author: 'approver',
+        decision: 'approved',
+        note: 'change ticket 42',
+        recorded_at: '2026-03-09T00:00:00Z',
       },
     },
   ],
@@ -268,6 +289,9 @@ function makeRetentionApp(
     getGcJobExecutions?: (jobId: string) => Promise<TimeAwareGcJobExecutions>;
     getGcJobReclamationPreview?: (jobId: string) => Promise<TimeAwareGcJobReclamationPreview>;
     getGcJobReclamations?: (jobId: string) => Promise<TimeAwareGcJobReclamations>;
+    getGcJobReclamationApprovals?: (
+      jobId: string,
+    ) => Promise<TimeAwareGcJobReclamationApprovals>;
     analyze?: (
       rootId: string,
       opts?: TemporalOpts,
@@ -284,6 +308,7 @@ function makeRetentionApp(
     gcJobExecutionGets: [] as string[],
     gcJobReclamationPreviewGets: [] as string[],
     gcJobReclamationsGets: [] as string[],
+    gcJobReclamationApprovalGets: [] as string[],
     analyses: [] as Array<{ rootId: string; opts: TemporalOpts | undefined }>,
     plans: [] as Array<{ rootId: string; opts: TemporalOpts | undefined }>,
   };
@@ -329,6 +354,13 @@ function makeRetentionApp(
       calls.gcJobReclamationsGets.push(jobId);
       if (options.getGcJobReclamations) return await options.getGcJobReclamations(jobId);
       return gcJobReclamationsFixture;
+    },
+    listGcJobReclamationApprovals: async (jobId: string) => {
+      calls.gcJobReclamationApprovalGets.push(jobId);
+      if (options.getGcJobReclamationApprovals) {
+        return await options.getGcJobReclamationApprovals(jobId);
+      }
+      return gcJobReclamationApprovalsFixture;
     },
     analyzeRetentionRoot: async (rootId: string, opts?: TemporalOpts) => {
       calls.analyses.push({ rootId, opts });
@@ -381,6 +413,8 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
           body = gcJobReclamationPreviewFixture;
         } else if (pathname === '/v1/time-aware/gc-jobs/job%2F1/reclamations') {
           body = gcJobReclamationsFixture;
+        } else if (pathname === '/v1/time-aware/gc-jobs/job%2F1/reclamation-approvals') {
+          body = gcJobReclamationApprovalsFixture;
         } else if (pathname === '/v1/time-aware/retention-roots') {
           body = { retention_roots: [root1] };
         } else if (pathname.endsWith('/analysis')) body = analysisFixture;
@@ -418,6 +452,9 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
     await expect(client.listGcJobReclamations('job/1')).resolves.toEqual(
       gcJobReclamationsFixture,
     );
+    await expect(client.listGcJobReclamationApprovals('job/1')).resolves.toEqual(
+      gcJobReclamationApprovalsFixture,
+    );
 
     expect(seen.map((entry) => entry.url)).toEqual([
       `${apiOrigin}/v1/time-aware/manifests`,
@@ -431,6 +468,7 @@ describe('HttpRegistryApiClient retention and GC planning reads', () => {
       `${apiOrigin}/v1/time-aware/gc-jobs/job%2F1/executions`,
       `${apiOrigin}/v1/time-aware/gc-jobs/job%2F1/reclamation-preview`,
       `${apiOrigin}/v1/time-aware/gc-jobs/job%2F1/reclamations`,
+      `${apiOrigin}/v1/time-aware/gc-jobs/job%2F1/reclamation-approvals`,
     ]);
     for (const entry of seen) {
       expect(entry.method).toBe('GET');
@@ -483,6 +521,7 @@ describe('GET /retention', () => {
       gcJobExecutionGets: [],
       gcJobReclamationPreviewGets: [],
       gcJobReclamationsGets: [],
+      gcJobReclamationApprovalGets: [],
       analyses: [],
       plans: [],
     });
@@ -496,7 +535,7 @@ describe('GET /retention', () => {
     expect(html).toContain('type="text" maxlength="100"');
     expect(html).toContain('type="text" maxlength="500"');
     expect(html).toContain(
-      'Nothing on this page creates, executes, or replans GC jobs, reclaims blob bytes, deletes objects, or creates drafts',
+      'Nothing on this page creates, executes, or replans GC jobs, records reclamation approvals, reclaims blob bytes, deletes objects, or creates drafts',
     );
     expect(html).toContain('id="retention-manifests-table"');
     expect(html).toContain('id="retention-roots-table"');
@@ -606,6 +645,7 @@ describe('GET /retention', () => {
     expect(calls.gcJobExecutionGets).toEqual(['job-1']);
     expect(calls.gcJobReclamationPreviewGets).toEqual(['job-1']);
     expect(calls.gcJobReclamationsGets).toEqual(['job-1']);
+    expect(calls.gcJobReclamationApprovalGets).toEqual(['job-1']);
     expect(calls.analyses).toEqual([]);
     expect(calls.plans).toEqual([]);
     expect(html).toContain('id="retention-manifest-detail-panel"');
@@ -639,6 +679,11 @@ describe('GET /retention', () => {
     expect(html).toContain('GC job reclamations <code>job-1</code>');
     expect(html).toContain('id="retention-gc-job-reclamations"');
     expect(html).toContain('urn:sg:gc-job-reclamation:job-1:v1');
+    expect(html).toContain('id="retention-gc-job-reclamation-approvals-panel"');
+    expect(html).toContain('GC reclamation approvals <code>job-1</code>');
+    expect(html).toContain('id="retention-gc-job-reclamation-approvals"');
+    expect(html).toContain('urn:sg:gc-job-reclamation-approval:job-1:v1');
+    expect(html).toContain('change ticket 42');
     expect(html).not.toContain('action="/v1/time-aware/gc-jobs');
     expect(html).toContain('Clear GC job selection');
     expect(html).toContain('value="manifest-1"');
@@ -753,6 +798,7 @@ describe('GET /retention', () => {
       gcJobExecutionGets: [],
       gcJobReclamationPreviewGets: [],
       gcJobReclamationsGets: [],
+      gcJobReclamationApprovalGets: [],
       analyses: [],
       plans: [],
     });
@@ -772,6 +818,7 @@ describe('GET /retention', () => {
     expect(calls.gcJobExecutionGets).toEqual(['job-1']);
     expect(calls.gcJobReclamationPreviewGets).toEqual(['job-1']);
     expect(calls.gcJobReclamationsGets).toEqual(['job-1']);
+    expect(calls.gcJobReclamationApprovalGets).toEqual(['job-1']);
 
     const longManifest = 'm'.repeat(500);
     const longJob = 'j'.repeat(500);
@@ -784,6 +831,7 @@ describe('GET /retention', () => {
     expect(calls.gcJobExecutionGets.at(-1)).toBe(longJob);
     expect(calls.gcJobReclamationPreviewGets.at(-1)).toBe(longJob);
     expect(calls.gcJobReclamationsGets.at(-1)).toBe(longJob);
+    expect(calls.gcJobReclamationApprovalGets.at(-1)).toBe(longJob);
 
     const callsBeforeInvalid = {
       manifestGets: calls.manifestGets.length,
@@ -791,6 +839,7 @@ describe('GET /retention', () => {
       gcJobExecutionGets: calls.gcJobExecutionGets.length,
       gcJobReclamationPreviewGets: calls.gcJobReclamationPreviewGets.length,
       gcJobReclamationsGets: calls.gcJobReclamationsGets.length,
+      gcJobReclamationApprovalGets: calls.gcJobReclamationApprovalGets.length,
       manifests: calls.manifests,
       roots: calls.roots,
       jobs: calls.jobs,
@@ -822,6 +871,9 @@ describe('GET /retention', () => {
       callsBeforeInvalid.gcJobReclamationPreviewGets,
     );
     expect(calls.gcJobReclamationsGets).toHaveLength(callsBeforeInvalid.gcJobReclamationsGets);
+    expect(calls.gcJobReclamationApprovalGets).toHaveLength(
+      callsBeforeInvalid.gcJobReclamationApprovalGets,
+    );
     expect(calls.manifests).toBe(callsBeforeInvalid.manifests);
     expect(calls.roots).toBe(callsBeforeInvalid.roots);
     expect(calls.jobs).toBe(callsBeforeInvalid.jobs);
@@ -850,6 +902,7 @@ describe('GET /retention', () => {
     expect(missingHtml).not.toContain('id="retention-gc-job-executions-panel"');
     expect(missingHtml).not.toContain('id="retention-gc-job-reclamation-preview-panel"');
     expect(missingHtml).not.toContain('id="retention-gc-job-reclamations-panel"');
+    expect(missingHtml).not.toContain('id="retention-gc-job-reclamation-approvals-panel"');
     expect(missingHtml).toContain('value="missing"');
   });
 
@@ -1047,6 +1100,33 @@ describe('GET /retention', () => {
       'id="retention-gc-job-reclamation-preview-panel"',
     );
     expect(reclamationsFailureHtml).not.toContain('id="retention-gc-job-reclamations-panel"');
+    expect(reclamationsFailureHtml).toContain(
+      'id="retention-gc-job-reclamation-approvals-panel"',
+    );
+
+    const approvalsFailure = makeRetentionApp({
+      getGcJobReclamationApprovals: async () => {
+        throw new RegistryApiError(
+          'GC reclamation approvals unavailable.',
+          503,
+          'GC_RECLAMATION_APPROVALS_UNAVAILABLE',
+        );
+      },
+    });
+    const approvalsFailureRes = await approvalsFailure.app.request(
+      '/retention?gc_job_id=job-1',
+    );
+    expect(approvalsFailureRes.status).toBe(503);
+    const approvalsFailureHtml = await approvalsFailureRes.text();
+    expect(approvalsFailureHtml).toContain('GC reclamation approvals unavailable.');
+    expect(approvalsFailureHtml).toContain('id="retention-gc-job-executions-panel"');
+    expect(approvalsFailureHtml).toContain(
+      'id="retention-gc-job-reclamation-preview-panel"',
+    );
+    expect(approvalsFailureHtml).toContain('id="retention-gc-job-reclamations-panel"');
+    expect(approvalsFailureHtml).not.toContain(
+      'id="retention-gc-job-reclamation-approvals-panel"',
+    );
 
     const precedence = makeRetentionApp({
       analyze: async () => {
@@ -1208,6 +1288,16 @@ describe('GET /retention', () => {
         },
       ],
     };
+    const hostileApprovals: TimeAwareGcJobReclamationApprovals = {
+      gc_job: hostileJob,
+      approval_version: 1,
+      approvals: [
+        {
+          urn: '<script>alert(31)</script>',
+          properties: { author: '<script>alert(32)</script>', decision: 'approved' },
+        },
+      ],
+    };
     const { app } = makeRetentionApp({
       getGcJob: async () => ({ gc_job: hostileJob, retention_roots: [] }),
       getGcJobExecutions: async () => ({
@@ -1217,12 +1307,13 @@ describe('GET /retention', () => {
       }),
       getGcJobReclamationPreview: async () => hostilePreview,
       getGcJobReclamations: async () => hostileReclamations,
+      getGcJobReclamationApprovals: async () => hostileApprovals,
     });
     const res = await app.request('/retention?gc_job_id=job-hostile');
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).not.toContain('<script>alert(');
-    for (let marker = 17; marker <= 30; marker += 1) {
+    for (let marker = 17; marker <= 32; marker += 1) {
       expect(html).toContain(`&lt;script&gt;alert(${marker})&lt;/script&gt;`);
     }
   });

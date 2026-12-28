@@ -133,12 +133,27 @@ export type TimeAwareGcReclamationGuardBlocker = {
   detail: string;
 };
 
+export type TimeAwareGcReclamationApprovalDecision = 'approved' | 'rejected';
+
+export type TimeAwareGcReclamationApprovalSummary = {
+  approval_version: number;
+  execution_version: number;
+  plan_digest: string;
+  author: string;
+  decision: TimeAwareGcReclamationApprovalDecision;
+  note?: string;
+  recorded_at: string;
+};
+
 export type TimeAwareGcJobReclamationPreview = {
   gc_job: TimeAwareSummary;
   execution_version: number;
   reclamation_version: number;
   plan_digest: string;
   reclaimable: boolean;
+  approval_required: boolean;
+  approval_satisfied: boolean;
+  approval: TimeAwareGcReclamationApprovalSummary | null;
   candidate_blobs: TimeAwareGcReclamationCandidate[];
   candidate_count: number;
   candidate_bytes: number;
@@ -146,6 +161,28 @@ export type TimeAwareGcJobReclamationPreview = {
   guard_blockers: TimeAwareGcReclamationGuardBlocker[];
   grace_period_days: number;
   grace_period_elapsed: boolean;
+};
+
+export type TimeAwareGcJobReclamationApprovalInput = {
+  job_id: string;
+  author: string;
+  decision: TimeAwareGcReclamationApprovalDecision;
+  expected_execution_version: number;
+  expected_plan_digest: string;
+  note?: string;
+};
+
+export type TimeAwareGcJobReclamationApprovalResult = {
+  value: TimeAwareSummary;
+  changed: boolean;
+  approval_version: number;
+  approval_entry: TimeAwareSummary;
+};
+
+export type TimeAwareGcJobReclamationApprovals = {
+  gc_job: TimeAwareSummary;
+  approval_version: number;
+  approvals: TimeAwareSummary[];
 };
 
 export type TimeAwareGcJobReclamationInput = {
@@ -268,6 +305,7 @@ export type TimeAwareGcJobInput = {
   author: string;
   retention_root_urns: string[];
   grace_period_days?: number;
+  reclamation_approval_required?: boolean;
 };
 
 export type DraftWorkspaceFromRefInput = TimeAwareTemporalMetadataInput & {
@@ -323,6 +361,10 @@ export interface TimeAwareRegistry {
   getGcJobExecutions(input: { gc_job_urn: string }): Promise<TimeAwareGcJobExecutions | null>;
   getGcJobReclamationPreview(input: { gc_job_urn: string }): Promise<TimeAwareGcJobReclamationPreview | null>;
   getGcJobReclamations(input: { gc_job_urn: string }): Promise<TimeAwareGcJobReclamations | null>;
+  getGcJobReclamationApprovals(input: { gc_job_urn: string }): Promise<TimeAwareGcJobReclamationApprovals | null>;
+  submitGcJobReclamationApproval(
+    input: TimeAwareGcJobReclamationApprovalInput,
+  ): Promise<TimeAwareGcJobReclamationApprovalResult>;
   listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }>;
   executeGcJob(input: { job_id: string; author: string }): Promise<TimeAwareSummary>;
   replanGcJob(input: TimeAwareGcJobReplanInput): Promise<TimeAwareGcJobReplanResult>;

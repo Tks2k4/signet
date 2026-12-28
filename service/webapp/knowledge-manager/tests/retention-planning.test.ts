@@ -183,6 +183,17 @@ const gcJobReclamationPreviewFixture: TimeAwareGcJobReclamationPreview = {
   reclamation_version: 0,
   plan_digest: 'd'.repeat(64),
   reclaimable: false,
+  approval_required: true,
+  approval_satisfied: false,
+  approval: {
+    approval_version: 1,
+    execution_version: 2,
+    plan_digest: 'd'.repeat(64),
+    author: 'approver',
+    decision: 'rejected',
+    note: 'hold for review',
+    recorded_at: '2026-03-10T00:00:00Z',
+  },
   candidate_blobs: [
     {
       urn: `urn:sg:artifact-blob:sha256:${'b'.repeat(64)}`,
@@ -614,6 +625,12 @@ describe('GET /retention', () => {
     expect(html).toContain('id="retention-gc-job-reclamation-preview-panel"');
     expect(html).toContain('GC reclamation preview <code>job-1</code>');
     expect(html).toContain('id="retention-gc-reclamation-summary"');
+    expect(html).toContain('Approval required');
+    expect(html).toContain('Approval satisfied');
+    expect(html).toContain('id="retention-gc-reclamation-approval"');
+    expect(html).toContain('approver');
+    expect(html).toContain('rejected');
+    expect(html).toContain('hold for review');
     expect(html).toContain('d'.repeat(64));
     expect(html).toContain('id="retention-gc-reclamation-candidates"');
     expect(html).toContain('id="retention-gc-reclamation-guard-blockers"');
@@ -1142,6 +1159,17 @@ describe('GET /retention', () => {
       reclamation_version: 0,
       plan_digest: '<script>alert(18)</script>',
       reclaimable: false,
+      approval_required: true,
+      approval_satisfied: false,
+      approval: {
+        approval_version: 1,
+        execution_version: 2,
+        plan_digest: '<script>alert(28)</script>',
+        author: '<script>alert(29)</script>',
+        decision: 'rejected',
+        note: '<script>alert(30)</script>',
+        recorded_at: '2026-03-10T00:00:00Z',
+      },
       candidate_blobs: [
         {
           urn: '<script>alert(19)</script>',
@@ -1194,7 +1222,7 @@ describe('GET /retention', () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).not.toContain('<script>alert(');
-    for (let marker = 17; marker <= 27; marker += 1) {
+    for (let marker = 17; marker <= 30; marker += 1) {
       expect(html).toContain(`&lt;script&gt;alert(${marker})&lt;/script&gt;`);
     }
   });

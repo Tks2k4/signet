@@ -23,6 +23,7 @@ import {
   TimeAwareCommitFilterSchema,
   TimeAwareGcJobDetailsSchema,
   TimeAwareGcJobExecutionsSchema,
+  TimeAwareGcJobReclamationApprovalsSchema,
   TimeAwareGcJobReclamationPreviewSchema,
   TimeAwareGcJobReclamationsSchema,
   TimeAwareGcPlanPreviewSchema,
@@ -48,6 +49,8 @@ import {
   ReclaimGcJobOutputSchema,
   ReplanGcJobInputSchema,
   ReplanGcJobOutputSchema,
+  SubmitGcJobReclamationApprovalInputSchema,
+  SubmitGcJobReclamationApprovalOutputSchema,
 } from '../../contracts/time-aware/gc-jobs.js';
 import {
   MoveRefInputSchema,
@@ -369,6 +372,35 @@ const replanGcJobRoute = createRoute({
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job replan payload' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
     409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job replan version or state conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const getGcJobReclamationApprovalsRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/gc-jobs/{jobId}/reclamation-approvals',
+  request: { params: z.object({ jobId: z.string() }) },
+  responses: {
+    200: { content: { 'application/json': { schema: TimeAwareGcJobReclamationApprovalsSchema } }, description: 'Get GC job reclamation approval history' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job id' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job reclamation approval state is inconsistent' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const submitGcJobReclamationApprovalRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/gc-jobs/{jobId}/reclamation-approvals',
+  request: {
+    params: z.object({ jobId: z.string() }),
+    body: { content: { 'application/json': { schema: SubmitGcJobReclamationApprovalInputSchema } } },
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: SubmitGcJobReclamationApprovalOutputSchema } }, description: 'GC reclamation approval decision recorded (or idempotent replay)' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC reclamation approval payload' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC reclamation approval blocked or conflicting' },
     500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
@@ -895,6 +927,9 @@ export function registerTimeAwareRoutes(
         author: parsed.data.author,
         retention_root_urns: parsed.data.retention_root_ids.map((rootId) => retentionRootUrn(rootId)),
         ...(typeof parsed.data.grace_period_days === 'number' ? { grace_period_days: parsed.data.grace_period_days } : {}),
+        ...(typeof parsed.data.reclamation_approval_required === 'boolean'
+          ? { reclamation_approval_required: parsed.data.reclamation_approval_required }
+          : {}),
       });
 
       if (principal) {
@@ -1044,6 +1079,107 @@ export function registerTimeAwareRoutes(
           execution_version: replanned.execution_version,
           changed: replanned.changed,
           execution_entry: replanned.execution_entry,
+        },
+        200,
+      );
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'deny',
+          policy_reason: apiError.code,
+          error_code: apiError.code,
+        });
+      }
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 404 | 409 | 500,
+      );
+    }
+  });
+
+  app.openapi(getGcJobReclamationApprovalsRoute, async (c) => {
+    const jobId = c.req.param('jobId');
+    if (!jobId) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid GC job id.' } }, 400);
+    }
+    try {
+      const got = await deps.timeAware.getGcJobReclamationApprovals({
+        gc_job_urn: gcJobUrn(jobId),
+      });
+      if (!got) {
+        return c.json({ error: { code: 'GC_JOB_NOT_FOUND', message: 'GC job not found.' } }, 404);
+      }
+      return c.json(got, 200);
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 404 | 409 | 500,
+      );
+    }
+  });
+
+  app.openapi(submitGcJobReclamationApprovalRoute, async (c) => {
+    const raw = await parseJsonBody(c);
+    const parsed = SubmitGcJobReclamationApprovalInputSchema.safeParse(raw);
+    const principal = c.get('principal');
+    const jobId = c.req.param('jobId');
+    if (!parsed.success || !jobId) {
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: raw,
+          policy_effect: 'deny',
+          policy_reason: 'validation_error',
+          error_code: 'VALIDATION_ERROR',
+        });
+      }
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid GC reclamation approval payload.' } },
+        400,
+      );
+    }
+    try {
+      const decided = await deps.timeAware.submitGcJobReclamationApproval({
+        job_id: jobId,
+        author: parsed.data.author,
+        decision: parsed.data.decision,
+        expected_execution_version: parsed.data.expected_execution_version,
+        expected_plan_digest: parsed.data.expected_plan_digest,
+        ...(parsed.data.note !== undefined ? { note: parsed.data.note } : {}),
+      });
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'allow',
+          policy_reason: decided.changed ? 'recorded' : 'idempotent',
+        });
+      }
+      return c.json(
+        {
+          gc_job: decided.value,
+          approval_version: decided.approval_version,
+          changed: decided.changed,
+          approval_entry: decided.approval_entry,
         },
         200,
       );
@@ -1243,6 +1379,8 @@ function toTimeAwareApiError(err: unknown): ApiError {
       case 'GC_RECLAMATION_CONFIRMATION_REQUIRED':
         return new ApiError(err.code, 400, err.message);
       case 'GC_RECLAMATION_BLOCKED':
+        return new ApiError(err.code, 409, err.message);
+      case 'GC_RECLAMATION_APPROVAL_REQUIRED':
         return new ApiError(err.code, 409, err.message);
       default:
         if (err.code.endsWith('_NOT_FOUND')) {

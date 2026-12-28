@@ -218,6 +218,7 @@ graph/subgraph are all implemented and documented in the reference.
 - `POST /v1/time-aware/gc-jobs/:jobId/execute`
 - `POST /v1/time-aware/gc-jobs/:jobId/replan`
 - `POST /v1/time-aware/gc-jobs/:jobId/reclaim`
+- `POST /v1/time-aware/gc-jobs/:jobId/reclamation-approvals`
 - `GET /v1/time-aware/commits`
 - `GET /v1/time-aware/commits/:commitId`
 - `GET /v1/time-aware/refs`
@@ -240,6 +241,7 @@ graph/subgraph are all implemented and documented in the reference.
 - `GET /v1/time-aware/gc-jobs/:jobId/executions`
 - `GET /v1/time-aware/gc-jobs/:jobId/reclamation-preview`
 - `GET /v1/time-aware/gc-jobs/:jobId/reclamations`
+- `GET /v1/time-aware/gc-jobs/:jobId/reclamation-approvals`
 - `POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft`
 
 ### Current write trust boundary
@@ -280,6 +282,7 @@ Protected write routes today:
 - `POST /v1/time-aware/gc-jobs/:jobId/execute`
 - `POST /v1/time-aware/gc-jobs/:jobId/replan`
 - `POST /v1/time-aware/gc-jobs/:jobId/reclaim`
+- `POST /v1/time-aware/gc-jobs/:jobId/reclamation-approvals`
 - `POST /v1/time-aware/refs/:refName/move`
 - `POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft`
 
@@ -428,10 +431,12 @@ Current behavior:
 - `POST /v1/time-aware/gc-jobs/:jobId/execute` advances a planned job with CAS semantics using a frozen pending snapshot, materializes the immutable `GC_JOB_EXECUTION` v1 snapshot (`urn:sg:gc-job-execution:<encoded-job-id>:v1`, `sg:hasGcExecution`) with plan-only counts and per-root summaries, heals pending materialization on retry, validates completed state, and stays idempotent on re-execution (corrupt completed state fails 409 `GC_JOB_EXECUTE_CONFLICT`)
 - `POST /v1/time-aware/gc-jobs/:jobId/replan` requires `time-aware:write`, a completed job, and optimistic `expected_version` (legacy completed jobs default to 0; unknown body fields are rejected), recomputes the plan-only snapshot, appends immutable execution versions, validates the existing execution chain and job latest execution state, replays exactly idempotently (`changed:false`), and fails stale/terminal/conflicting/planned/corrupted-chain requests with 409 `GC_JOB_REPLAN_CONFLICT`; failed node materialization is recovered from the frozen pending snapshot; no bytes are deleted or reclaimed
 - `GET /v1/time-aware/gc-jobs/:jobId/executions` returns `{ gc_job, execution_version, executions }` sorted by execution version ascending by validating the canonical chain `1..execution_version` (missing jobs 404 `GC_JOB_NOT_FOUND`; corrupted job identity/latest state or missing/invalid snapshots 409 `GC_JOB_EXECUTION_CONFLICT`)
-- `GET /v1/time-aware/gc-jobs/:jobId/reclamation-preview` is anonymous/read-only and returns deterministic candidate blobs, byte totals, plan blockers, Slice-1 guard blockers, grace-period state, and a SHA-256 plan digest; already-reclaimed blob tombstones are excluded from candidates
-- `POST /v1/time-aware/gc-jobs/:jobId/reclaim` requires `time-aware:write`, audited, strict body `{ author, expected_execution_version, expected_plan_digest, confirm_job_id }` (`confirm_job_id` must match the job id; unknown fields rejected), requires a completed job with elapsed grace period, zero plan blockers, and zero CAS reference/WORM guard blockers, verifies the fresh preview digest, claims the job via CAS with a frozen pending reclamation snapshot, deletes only candidate blob bytes through the guarded store primitive, marks blob nodes with `reclaimed_at`/`reclaimed_by`/`reclamation_urn` tombstones, records an immutable `GC_JOB_RECLAMATION` attempt (`urn:sg:gc-job-reclamation:<encoded-job-id>:v<n>`), and finalizes the job as terminal `reclaimed` on full success or retryable `completed` with `last_reclamation_status` on partial/failed attempts; exact replay on a reclaimed job returns `changed:false`, stale/version/concurrent conflicts return 409 `GC_JOB_RECLAMATION_CONFLICT`, blocked plans/WORM/guards return 409 `GC_RECLAMATION_BLOCKED`, confirmation mismatch returns 400 `GC_RECLAMATION_CONFIRMATION_REQUIRED`, and execute/replan on a reclaimed job return 409 `GC_JOB_RECLAIMED_CONFLICT`
+- `GET /v1/time-aware/gc-jobs/:jobId/reclamation-preview` is anonymous/read-only and returns deterministic candidate blobs, byte totals, plan blockers, Slice-1 guard blockers, grace-period state, approval posture (`approval_required`, `approval_satisfied`, latest `approval` decision summary or null), and a SHA-256 plan digest; already-reclaimed blob tombstones are excluded from candidates
+- `POST /v1/time-aware/gc-jobs/:jobId/reclamation-approvals` requires `time-aware:write`, audited, strict body `{ author, decision, expected_execution_version, expected_plan_digest, note? }` (`decision` is `approved` or `rejected`), requires a completed job created with `reclamation_approval_required: true`, a currently reclaimable matching preview, and an approver distinct from the GC job author; records an immutable `GC_JOB_RECLAMATION_APPROVAL` decision (`urn:sg:gc-job-reclamation-approval:<encoded-job-id>:v<n>`) through a crash-safe pending claim and updates the latest approval pointer; exact latest-decision replay returns `changed:false`; stale digest/version, self-approval, non-opted jobs, and concurrent conflicts return 409 `GC_JOB_RECLAMATION_CONFLICT`; blocked/ineligible plans return 409 `GC_RECLAMATION_BLOCKED`; replan or partial/failed reclamation changes the plan digest/execution version and invalidates stale approvals
+- `GET /v1/time-aware/gc-jobs/:jobId/reclamation-approvals` is anonymous/read-only and returns `{ gc_job, approval_version, approvals }` sorted by approval version ascending (missing jobs 404 `GC_JOB_NOT_FOUND`; corrupt records 409 `GC_JOB_RECLAMATION_CONFLICT`)
+- `POST /v1/time-aware/gc-jobs/:jobId/reclaim` requires `time-aware:write`, audited, strict body `{ author, expected_execution_version, expected_plan_digest, confirm_job_id }` (`confirm_job_id` must match the job id; unknown fields rejected), requires a completed job with elapsed grace period, zero plan blockers, and zero CAS reference/WORM guard blockers, verifies the fresh preview digest, enforces the optional two-person approval gate (current matching approved decision with approver distinct from both job author and reclaim author; otherwise 409 `GC_RECLAMATION_APPROVAL_REQUIRED`), claims the job via CAS with a frozen pending reclamation snapshot, deletes only candidate blob bytes through the guarded store primitive, marks blob nodes with `reclaimed_at`/`reclaimed_by`/`reclamation_urn` tombstones, records an immutable `GC_JOB_RECLAMATION` attempt (`urn:sg:gc-job-reclamation:<encoded-job-id>:v<n>`), and finalizes the job as terminal `reclaimed` on full success or retryable `completed` with `last_reclamation_status` on partial/failed attempts; exact replay on a reclaimed job returns `changed:false`, stale/version/concurrent conflicts return 409 `GC_JOB_RECLAMATION_CONFLICT`, blocked plans/WORM/guards return 409 `GC_RECLAMATION_BLOCKED`, confirmation mismatch returns 400 `GC_RECLAMATION_CONFIRMATION_REQUIRED`, and execute/replan on a reclaimed job return 409 `GC_JOB_RECLAIMED_CONFLICT`
 - `GET /v1/time-aware/gc-jobs/:jobId/reclamations` is anonymous/read-only and returns `{ gc_job, reclamation_version, reclamations }` sorted by reclamation version ascending (missing jobs 404 `GC_JOB_NOT_FOUND`; corrupt records 409 `GC_JOB_RECLAMATION_CONFLICT`)
-- Reclamation preview/history read parity is exposed through MCP `registry.get_gc_job_reclamation_preview`/`registry.list_gc_job_reclamations`, TS/Python SDK `getGcJobReclamationPreview`/`get_gc_job_reclamation_preview` and `listGcJobReclamations`/`list_gc_job_reclamations`, CLI `time-aware gc-jobs reclamation-preview|reclamations`, and webapp `/retention` read-only panels; reclamation execution remains API-only
+- Reclamation preview/history read parity is exposed through MCP `registry.get_gc_job_reclamation_preview`/`registry.list_gc_job_reclamations`, TS/Python SDK `getGcJobReclamationPreview`/`get_gc_job_reclamation_preview` and `listGcJobReclamations`/`list_gc_job_reclamations`, CLI `time-aware gc-jobs reclamation-preview|reclamations`, and webapp `/retention` read-only panels (including preview approval posture/latest decision); approval decision writes/history route and reclamation execution remain API-only
 - `GET /v1/time-aware/retention-roots/:rootId/gc-plan` derives protected sets, global candidate manifests/blobs, and blockers from the current retention graph under the same temporal query, including pointer temporal metadata; workspace blockers exclude explicit terminal `promoted`/`abandoned` workspaces while legacy/unknown statuses block fail-safe
 
 Current time-aware backing concepts:
@@ -446,6 +451,7 @@ Current time-aware backing concepts:
 - `GC_JOB`
 - `GC_JOB_EXECUTION`
 - `GC_JOB_RECLAMATION`
+- `GC_JOB_RECLAMATION_APPROVAL`
 
 Ref move example:
 

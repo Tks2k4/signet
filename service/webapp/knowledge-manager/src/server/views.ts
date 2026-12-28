@@ -5197,19 +5197,38 @@ function renderRetentionGcJobReclamationPreviewPanel(
     ['Execution version', escapeHtml(String(input.execution_version))],
     ['Reclamation version', escapeHtml(String(input.reclamation_version))],
     ['Reclaimable', input.reclaimable ? 'yes' : 'no'],
+    ['Approval required', input.approval_required ? 'yes' : 'no'],
+    ['Approval satisfied', input.approval_satisfied ? 'yes' : 'no'],
     ['Candidate blobs', escapeHtml(String(input.candidate_count))],
     ['Candidate bytes', escapeHtml(String(input.candidate_bytes))],
     ['Grace period days', escapeHtml(String(input.grace_period_days))],
     ['Grace period elapsed', input.grace_period_elapsed ? 'yes' : 'no'],
     ['Plan digest', `<code>${escapeHtml(input.plan_digest)}</code>`],
   ];
+  const approvalSection = input.approval
+    ? `<h3>Latest approval decision</h3>${renderTable(
+        ['Field', 'Value'],
+        [
+          ['Approval version', escapeHtml(String(input.approval.approval_version))],
+          ['Execution version', escapeHtml(String(input.approval.execution_version))],
+          ['Plan digest', `<code>${escapeHtml(input.approval.plan_digest)}</code>`],
+          ['Approver', escapeHtml(input.approval.author)],
+          ['Decision', `<code>${escapeHtml(input.approval.decision)}</code>`],
+          ['Note', input.approval.note !== undefined ? escapeHtml(input.approval.note) : '—'],
+          ['Recorded at', escapeHtml(input.approval.recorded_at)],
+        ],
+        '',
+        'retention-gc-reclamation-approval',
+      )}`
+    : '<h3>Latest approval decision</h3><p class="muted">No approval decision recorded.</p>';
   return `<section class="panel" id="retention-gc-job-reclamation-preview-panel">
     <h2>GC reclamation preview <code>${escapeHtml(jobId)}</code></h2>
-    <p class="muted">Read-only reclamation preview computed from the GC job's retention-root plans, plan blockers, CAS reference/WORM guard blockers, grace-period state, and deterministic plan digest. Physical reclamation remains API-only; no reclaim, retry, or deletion controls are exposed.</p>
+    <p class="muted">Read-only reclamation preview computed from the GC job's retention-root plans, plan blockers, CAS reference/WORM guard blockers, grace-period state, approval posture, and deterministic plan digest. Recording approval decisions and physical reclamation remain API-only; no approval, reclaim, retry, or deletion controls are exposed.</p>
     <p class="detail-urn">GC job URN <code>${escapeHtml(input.gc_job.urn)}</code> ${copyButton(
       input.gc_job.urn,
     )}</p>
     ${renderTable(['Field', 'Value'], summaryRows, '', 'retention-gc-reclamation-summary')}
+    ${approvalSection}
     ${candidateSection}
     ${renderTimeAwareGcBlockers(input.blockers, 'retention-gc-reclamation-blockers')}
     ${guardSection}

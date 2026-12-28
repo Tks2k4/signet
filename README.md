@@ -162,8 +162,8 @@ For the readiness battery and safe-to-use read surfaces, see
   mutable ref pointer moves and versioned workspace lifecycle transitions with
   append-only `POINTER_HISTORY` and versioned history reads, plus immutable GC
   job execution history, explicit plan-only replanning, guarded physical blob
-  reclamation, and read-only reclamation preview/history parity), and
-  per-artifact WORM reporting.
+  reclamation with optional two-person approval, and read-only reclamation
+  preview/history parity), and per-artifact WORM reporting.
 - Canonical management API with generated OpenAPI 3.1 spec and Swagger UI
   (`GET /v1/openapi.json`, `GET /v1/docs`).
 - Read-only AI-facing MCP gateway (`service/mcp`) with `registry.*` tools,

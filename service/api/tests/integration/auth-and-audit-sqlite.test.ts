@@ -179,6 +179,7 @@ describe('api write auth and audit', () => {
         job_id: 'gc-audit-job',
         author: 'jane',
         retention_root_urns: [gcRoot.value.urn],
+        reclamation_approval_required: true,
       });
       await deps.timeAwareCore.executeGcJob({ job_id: 'gc-audit-job', author: 'jane' });
       const replannedGcJob = await app.request(
@@ -240,6 +241,61 @@ describe('api write auth and audit', () => {
         expected_plan_digest: reclaimPreview.plan_digest,
         confirm_job_id: 'gc-audit-job',
       };
+      const approvalBody = {
+        author: 'bob',
+        decision: 'approved',
+        expected_execution_version: 2,
+        expected_plan_digest: reclaimPreview.plan_digest,
+        note: 'approved by bob',
+      };
+      const invalidGcApproval = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ ...approvalBody, unexpected: true }),
+        },
+      );
+      expect(invalidGcApproval.status).toBe(400);
+      const selfGcApproval = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ ...approvalBody, author: 'jane' }),
+        },
+      );
+      expect(selfGcApproval.status).toBe(409);
+      const approvedGcJob = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(approvalBody),
+        },
+      );
+      expect(approvedGcJob.status).toBe(200);
+      const replayedGcApproval = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(approvalBody),
+        },
+      );
+      expect(replayedGcApproval.status).toBe(200);
       const reclaimedGcJob = await app.request(
         '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
         {
@@ -354,6 +410,30 @@ describe('api write auth and audit', () => {
             policy_effect: 'deny',
             policy_reason: 'GC_RECLAMATION_CONFIRMATION_REQUIRED',
             path: '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'deny',
+            policy_reason: 'validation_error',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'deny',
+            policy_reason: 'GC_JOB_RECLAMATION_CONFLICT',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'recorded',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'idempotent',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-approvals',
           }),
         ]),
       );

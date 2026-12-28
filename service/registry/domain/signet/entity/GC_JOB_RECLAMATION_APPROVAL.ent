@@ -1,0 +1,10 @@
+name: GC_JOB_RECLAMATION_APPROVAL
+doc: Immutable GC job reclamation approval decision record.
+urn_template: "urn:sg:gc-job-reclamation-approval:{encoded_job_id}:v{version}"
+key_fields:
+  - job_id
+  - approval_version
+aspects:
+  - GcJobReclamationApprovalProperties
+  - Ownership
+  - Tags

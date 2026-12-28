@@ -11,6 +11,7 @@ import {
   artifactManifestUrn,
   commitUrn,
   gcJobExecutionUrn,
+  gcJobReclamationApprovalUrn,
   gcJobReclamationUrn,
   gcJobUrn,
   pointerHistoryUrn,
@@ -34,12 +35,17 @@ import type {
   TimeAwareArtifactManifestDetails,
   TimeAwareGcJobDetails,
   TimeAwareGcJobExecutions,
+  TimeAwareGcJobReclamationApprovalInput,
+  TimeAwareGcJobReclamationApprovalResult,
+  TimeAwareGcJobReclamationApprovals,
   TimeAwareGcJobReclamationInput,
   TimeAwareGcJobReclamationPreview,
   TimeAwareGcJobReclamationResult,
   TimeAwareGcJobReclamations,
   TimeAwareGcJobReplanInput,
   TimeAwareGcJobReplanResult,
+  TimeAwareGcReclamationApprovalDecision,
+  TimeAwareGcReclamationApprovalSummary,
   TimeAwareGcReclamationCandidate,
   TimeAwareGcReclamationGuardBlocker,
   TimeAwareCommitInput,
@@ -1271,6 +1277,15 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         'grace_period_days must be a non-negative integer.',
       );
     }
+    if (
+      input.reclamation_approval_required !== undefined &&
+      typeof input.reclamation_approval_required !== 'boolean'
+    ) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_CREATE_CONFLICT',
+        'reclamation_approval_required must be a boolean.',
+      );
+    }
     const canonicalUrn = gcJobUrn(input.job_id);
     const existing = await this.findGcJobNodeById(input.job_id);
     const props = {
@@ -1280,6 +1295,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       created_at: nowIso(),
       ...(input.grace_period_days !== undefined
         ? { grace_period_days: input.grace_period_days }
+        : {}),
+      ...(input.reclamation_approval_required !== undefined
+        ? { reclamation_approval_required: input.reclamation_approval_required }
         : {}),
     };
     if (existing) {
@@ -1460,6 +1478,249 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     };
   }
 
+  async getGcJobReclamationApprovals(input: {
+    gc_job_urn: string;
+  }): Promise<TimeAwareGcJobReclamationApprovals | null> {
+    const gc_job = await this.findGcJobNodeByUrn(input.gc_job_urn);
+    if (!gc_job || gc_job.entity_type !== 'GC_JOB') return null;
+    const conflictCode = 'GC_JOB_RECLAMATION_CONFLICT';
+    const approvalVersion = readGcJobReclamationApprovalVersion(gc_job.properties);
+    if (approvalVersion === null) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval state is invalid.',
+      );
+    }
+    const validated = await this.validateGcJobReclamationApprovalChain(
+      gc_job,
+      approvalVersion,
+      conflictCode,
+    );
+    return {
+      gc_job: toSummary(stripGcJobInternalProperties(gc_job)),
+      approval_version: approvalVersion,
+      approvals: validated ? validated.nodes.map((node) => toSummary(node)) : [],
+    };
+  }
+
+  async submitGcJobReclamationApproval(
+    input: TimeAwareGcJobReclamationApprovalInput,
+  ): Promise<TimeAwareGcJobReclamationApprovalResult> {
+    const conflictCode = 'GC_JOB_RECLAMATION_CONFLICT';
+    if (
+      typeof input.author !== 'string' ||
+      input.author.length === 0 ||
+      input.author.length > 200 ||
+      hasLoneSurrogate(input.author)
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'author must be between 1 and 200 well-formed characters.',
+      );
+    }
+    if (input.decision !== 'approved' && input.decision !== 'rejected') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        "decision must be 'approved' or 'rejected'.",
+      );
+    }
+    if (
+      !Number.isSafeInteger(input.expected_execution_version) ||
+      input.expected_execution_version < 0 ||
+      input.expected_execution_version > MAX_GC_JOB_EXECUTION_VERSION
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'expected_execution_version must be a non-negative integer below the execution version limit.',
+      );
+    }
+    if (!SHA256_PATTERN.test(input.expected_plan_digest)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'expected_plan_digest must be a lowercase SHA-256 digest.',
+      );
+    }
+    if (
+      input.note !== undefined &&
+      (typeof input.note !== 'string' ||
+        input.note.length === 0 ||
+        input.note.length > 1000 ||
+        hasLoneSurrogate(input.note))
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'note must be between 1 and 1000 well-formed characters.',
+      );
+    }
+    const initial = await this.findGcJobNodeById(input.job_id);
+    if (!initial || initial.entity_type !== 'GC_JOB') {
+      throw new TimeAwareRegistryError('GC_JOB_NOT_FOUND', `GC job not found: ${input.job_id}`);
+    }
+    const jobId = requireGcJobIdentity(initial, input.job_id, conflictCode);
+
+    if (hasGcPendingReclamationApproval(initial.properties)) {
+      const pending = parseGcPendingReclamationApproval(initial, conflictCode);
+      if (!gcPendingReclamationApprovalMatchesInput(pending, input)) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          'GC job pending reclamation approval does not match this request.',
+        );
+      }
+      return await this.executePendingGcJobReclamationApproval({
+        jobUrn: initial.urn,
+        jobId,
+        pendingProperties: initial.properties,
+        pending,
+        conflictCode,
+      });
+    }
+
+    if (initial.properties['status'] === 'reclaimed') {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAIMED_CONFLICT',
+        'GC job has already been reclaimed.',
+      );
+    }
+    if (initial.properties['status'] === 'reclaiming') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation is in progress.',
+      );
+    }
+    if (initial.properties['status'] !== 'completed') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job must be completed before approval (status ${String(initial.properties['status'])}).`,
+      );
+    }
+    const approvalRequired = readGcJobReclamationApprovalRequired(initial.properties);
+    if (approvalRequired === null) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval requirement is invalid.',
+      );
+    }
+    if (!approvalRequired) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job does not require reclamation approval.',
+      );
+    }
+    const jobAuthor = initial.properties['author'];
+    if (
+      typeof jobAuthor !== 'string' ||
+      jobAuthor.length === 0 ||
+      jobAuthor.length > 200 ||
+      hasLoneSurrogate(jobAuthor)
+    ) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job author is invalid.');
+    }
+    if (input.author === jobAuthor) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'Approver must differ from the GC job author.',
+      );
+    }
+
+    const preview = await this.computeGcJobReclamationPreview(initial, conflictCode);
+    if (preview.execution_version !== input.expected_execution_version) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job execution version conflict: expected ${input.expected_execution_version}, found ${preview.execution_version}.`,
+      );
+    }
+    if (preview.plan_digest !== input.expected_plan_digest) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation plan digest is stale; preview again before recording approval.',
+      );
+    }
+    if (!preview.reclaimable) {
+      throw new TimeAwareRegistryError(
+        'GC_RECLAMATION_BLOCKED',
+        `GC job reclamation approval requires an eligible plan: ${describeGcReclamationBlockReason(preview)}.`,
+      );
+    }
+
+    const currentVersion = readGcJobReclamationApprovalVersion(initial.properties);
+    if (currentVersion === null) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval state is invalid.',
+      );
+    }
+    const validated = await this.validateGcJobReclamationApprovalChain(
+      initial,
+      currentVersion,
+      conflictCode,
+    );
+    if (
+      validated &&
+      gcApprovalRecordMatchesDecision(validated.latestRecord, input)
+    ) {
+      return {
+        value: toSummary(stripGcJobInternalProperties(initial)),
+        changed: false,
+        approval_version: currentVersion,
+        approval_entry: toSummary(validated.latestNode),
+      };
+    }
+    if (currentVersion >= MAX_GC_JOB_RECLAMATION_APPROVAL_VERSION) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval version limit reached.',
+      );
+    }
+    const recordedAt = nowIso();
+    const pending: GcPendingReclamationApproval = {
+      approval_version: currentVersion + 1,
+      execution_version: input.expected_execution_version,
+      plan_digest: input.expected_plan_digest,
+      author: input.author,
+      decision: input.decision,
+      ...(input.note !== undefined ? { note: input.note } : {}),
+      recorded_at: recordedAt,
+    };
+    const pendingProperties = {
+      ...initial.properties,
+      [GC_JOB_PENDING_RECLAMATION_APPROVAL_KEY]: pending,
+    };
+    const cas = await this.deps.graph.replaceNodeIfUnchanged(
+      { urn: initial.urn, entity_type: 'GC_JOB', properties: pendingProperties },
+      { entity_type: 'GC_JOB', properties: initial.properties },
+    );
+    if (!cas.updated) {
+      const current = cas.node ?? (await this.deps.graph.getNode(initial.urn));
+      if (
+        current &&
+        current.entity_type === 'GC_JOB' &&
+        hasGcPendingReclamationApproval(current.properties)
+      ) {
+        const other = parseGcPendingReclamationApproval(current, conflictCode);
+        if (gcPendingReclamationApprovalMatchesInput(other, input)) {
+          return await this.executePendingGcJobReclamationApproval({
+            jobUrn: initial.urn,
+            jobId,
+            pendingProperties: current.properties,
+            pending: other,
+            conflictCode,
+          });
+        }
+      }
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job changed concurrently while claiming reclamation approval.',
+      );
+    }
+    return await this.executePendingGcJobReclamationApproval({
+      jobUrn: initial.urn,
+      jobId,
+      pendingProperties,
+      pending,
+      conflictCode,
+    });
+  }
+
   async reclaimGcJob(input: TimeAwareGcJobReclamationInput): Promise<TimeAwareGcJobReclamationResult> {
     const conflictCode = 'GC_JOB_RECLAMATION_CONFLICT';
     if (
@@ -1597,6 +1858,28 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         conflictCode,
         'GC job reclamation plan digest is stale; preview again before reclaiming.',
       );
+    }
+    if (preview.approval_required) {
+      if (!preview.approval || !preview.approval_satisfied) {
+        const detail = !preview.approval
+          ? 'reclamation approval is required but no approval decision has been recorded'
+          : preview.approval.decision !== 'approved'
+            ? 'reclamation approval was rejected'
+            : preview.approval.execution_version !== preview.execution_version ||
+                preview.approval.plan_digest !== preview.plan_digest
+              ? 'reclamation approval is stale; preview and approve again'
+              : 'reclamation approver must differ from the GC job author';
+        throw new TimeAwareRegistryError(
+          'GC_RECLAMATION_APPROVAL_REQUIRED',
+          `GC job cannot be reclaimed: ${detail}.`,
+        );
+      }
+      if (preview.approval.author === input.author) {
+        throw new TimeAwareRegistryError(
+          'GC_RECLAMATION_APPROVAL_REQUIRED',
+          'GC job cannot be reclaimed: reclamation author must differ from the approver.',
+        );
+      }
     }
     const currentReclamationVersion = readGcJobReclamationVersion(initial.properties);
     if (currentReclamationVersion === null) {
@@ -1795,6 +2078,12 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     }
     requireGcJobIdentity(initial, input.job_id, conflictCode);
     const urn = initial.urn;
+    if (hasGcPendingReclamationApproval(initial.properties)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval is pending.',
+      );
+    }
     if (initial.properties['status'] === 'reclaimed') {
       throw new TimeAwareRegistryError(
         'GC_JOB_RECLAIMED_CONFLICT',
@@ -2243,6 +2532,31 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
     await this.validateGcJobReclamationChain(job, reclamationVersion, conflictCode);
+    if (hasGcPendingReclamationApproval(job.properties)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval is pending.',
+      );
+    }
+    const approvalVersion = readGcJobReclamationApprovalVersion(job.properties);
+    if (approvalVersion === null) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval state is invalid.',
+      );
+    }
+    const approvalChain = await this.validateGcJobReclamationApprovalChain(
+      job,
+      approvalVersion,
+      conflictCode,
+    );
+    const approvalRequired = readGcJobReclamationApprovalRequired(job.properties);
+    if (approvalRequired === null) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval requirement is invalid.',
+      );
+    }
     const graphCompositionConfigured = this.deps.additional_reclamation_graphs !== undefined;
     const rootEdges = await this.deps.graph.listEdgesFrom(job.urn, 'sg:analyzesRetentionRoot');
     const rootUrns = [...new Set(rootEdges.map((edge) => edge.to_urn))].sort();
@@ -2394,6 +2708,18 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       (total, candidate) => total + candidate.size_bytes,
       0,
     );
+    const approval = approvalChain
+      ? approvalSummaryFromRecord(approvalChain.latestRecord)
+      : null;
+    const jobAuthor = job.properties['author'];
+    const approvalSatisfied =
+      !approvalRequired ||
+      (approval !== null &&
+        approval.decision === 'approved' &&
+        approval.execution_version === executionVersion &&
+        approval.plan_digest === planDigest &&
+        typeof jobAuthor === 'string' &&
+        approval.author !== jobAuthor);
     return {
       gc_job: toSummary(stripGcJobInternalProperties(job)),
       execution_version: executionVersion,
@@ -2405,6 +2731,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         blockers.length === 0 &&
         guardBlockers.length === 0 &&
         gracePeriodElapsed,
+      approval_required: approvalRequired,
+      approval_satisfied: approvalSatisfied,
+      approval,
       candidate_blobs: candidateBlobs,
       candidate_count: candidateBlobs.length,
       candidate_bytes: candidateBytes,
@@ -2497,6 +2826,173 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
     return { nodes, latestNode, latestRecord };
+  }
+
+  private async validateGcJobReclamationApprovalChain(
+    job: GraphNode,
+    throughVersion: number,
+    conflictCode: string,
+  ): Promise<{
+    nodes: GraphNode[];
+    latestNode: GraphNode;
+    latestRecord: GcReclamationApprovalRecordSnapshot;
+  } | null> {
+    const jobId = requireGcJobIdentity(job, undefined, conflictCode);
+    if (readGcJobReclamationApprovalVersion(job.properties) !== throughVersion) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval state is invalid.',
+      );
+    }
+    const latestUrn = job.properties['latest_reclamation_approval_urn'];
+    if (throughVersion === 0) {
+      if (latestUrn !== undefined) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          'GC job latest reclamation approval pointer is inconsistent.',
+        );
+      }
+      return null;
+    }
+    const nodes: GraphNode[] = [];
+    let latestNode: GraphNode | null = null;
+    let latestRecord: GcReclamationApprovalRecordSnapshot | null = null;
+    for (let version = 1; version <= throughVersion; version += 1) {
+      const urn = gcJobReclamationApprovalUrn(jobId, version);
+      const node = await this.deps.graph.getNode(urn);
+      const record = node
+        ? parseGcJobReclamationApprovalRecord(node, { jobId, jobUrn: job.urn, version })
+        : null;
+      if (!node || !record) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job reclamation approval version ${version} is missing or invalid.`,
+        );
+      }
+      nodes.push(node);
+      latestNode = node;
+      latestRecord = record;
+    }
+    if (!latestNode || !latestRecord) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval chain is missing.',
+      );
+    }
+    if (latestUrn !== gcJobReclamationApprovalUrn(jobId, throughVersion)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job latest reclamation approval pointer is inconsistent.',
+      );
+    }
+    return { nodes, latestNode, latestRecord };
+  }
+
+  private async executePendingGcJobReclamationApproval(input: {
+    jobUrn: string;
+    jobId: string;
+    pendingProperties: Record<string, unknown>;
+    pending: GcPendingReclamationApproval;
+    conflictCode: string;
+  }): Promise<TimeAwareGcJobReclamationApprovalResult> {
+    const { jobUrn, jobId, pendingProperties, pending, conflictCode } = input;
+    const recordUrn = gcJobReclamationApprovalUrn(jobId, pending.approval_version);
+    const recordProperties: GcReclamationApprovalRecordSnapshot = {
+      job_id: jobId,
+      job_urn: jobUrn,
+      ...pending,
+    };
+    let recordNode = await this.deps.graph.getNode(recordUrn);
+    let record = recordNode
+      ? parseGcJobReclamationApprovalRecord(recordNode, {
+          jobId,
+          jobUrn,
+          version: pending.approval_version,
+        })
+      : null;
+    if (recordNode) {
+      if (!record || !gcApprovalRecordMatchesPending(record, pending)) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job reclamation approval version ${pending.approval_version} conflicts with the pending claim.`,
+        );
+      }
+    } else {
+      const allocation = await this.deps.graph.insertNodeIfAbsent({
+        urn: recordUrn,
+        entity_type: 'GC_JOB_RECLAMATION_APPROVAL',
+        properties: recordProperties,
+      });
+      if (allocation.created) {
+        recordNode = allocation.node;
+        record = recordProperties;
+      } else {
+        recordNode = allocation.node ?? (await this.deps.graph.getNode(recordUrn));
+        record = recordNode
+          ? parseGcJobReclamationApprovalRecord(recordNode, {
+              jobId,
+              jobUrn,
+              version: pending.approval_version,
+            })
+          : null;
+        if (!record || !recordNode || !gcApprovalRecordMatchesPending(record, pending)) {
+          throw new TimeAwareRegistryError(
+            conflictCode,
+            `GC job reclamation approval version ${pending.approval_version} conflicts with an existing record.`,
+          );
+        }
+      }
+    }
+    if (!record || !recordNode) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval record is missing.',
+      );
+    }
+    const finalProperties = {
+      ...omitGcJobInternalProperties(pendingProperties),
+      reclamation_approval_version: pending.approval_version,
+      latest_reclamation_approval_urn: recordUrn,
+    };
+    const cas = await this.deps.graph.replaceNodeIfUnchanged(
+      { urn: jobUrn, entity_type: 'GC_JOB', properties: finalProperties },
+      { entity_type: 'GC_JOB', properties: pendingProperties },
+    );
+    if (cas.updated) {
+      return {
+        value: toSummary({ urn: jobUrn, entity_type: 'GC_JOB', properties: finalProperties }),
+        changed: true,
+        approval_version: pending.approval_version,
+        approval_entry: toSummary({
+          urn: recordUrn,
+          entity_type: 'GC_JOB_RECLAMATION_APPROVAL',
+          properties: record,
+        }),
+      };
+    }
+    const current = cas.node ?? (await this.deps.graph.getNode(jobUrn));
+    if (
+      current &&
+      current.entity_type === 'GC_JOB' &&
+      !hasGcPendingReclamationApproval(current.properties) &&
+      readGcJobReclamationApprovalVersion(current.properties) === pending.approval_version &&
+      current.properties['latest_reclamation_approval_urn'] === recordUrn
+    ) {
+      return {
+        value: toSummary(stripGcJobInternalProperties(current)),
+        changed: false,
+        approval_version: pending.approval_version,
+        approval_entry: toSummary({
+          urn: recordUrn,
+          entity_type: 'GC_JOB_RECLAMATION_APPROVAL',
+          properties: record,
+        }),
+      };
+    }
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job changed concurrently while finalizing reclamation approval.',
+    );
   }
 
   private async findLatestGcReclamationRecord(
@@ -3754,7 +4250,8 @@ function stripGcJobInternalProperties(node: GraphNode): GraphNode {
   if (
     node.entity_type !== 'GC_JOB' ||
     (!hasGcPendingExecutionSnapshot(node.properties) &&
-      !hasGcPendingReclamation(node.properties))
+      !hasGcPendingReclamation(node.properties) &&
+      !hasGcPendingReclamationApproval(node.properties))
   ) {
     return node;
   }
@@ -3768,7 +4265,8 @@ function stripGcJobInternalProperties(node: GraphNode): GraphNode {
 function stripGcJobInternalSummary(summary: TimeAwareSummary): TimeAwareSummary {
   if (
     !hasGcPendingExecutionSnapshot(summary.properties) &&
-    !hasGcPendingReclamation(summary.properties)
+    !hasGcPendingReclamation(summary.properties) &&
+    !hasGcPendingReclamationApproval(summary.properties)
   ) {
     return summary;
   }
@@ -3782,8 +4280,27 @@ function omitGcJobInternalProperties(
   properties: Record<string, unknown>,
 ): Record<string, unknown> {
   const withoutExecution = omitPendingGcExecutionSnapshot(properties);
-  const { [GC_JOB_PENDING_RECLAMATION_KEY]: _reclamation, ...rest } = withoutExecution;
+  const {
+    [GC_JOB_PENDING_RECLAMATION_KEY]: _reclamation,
+    [GC_JOB_PENDING_RECLAMATION_APPROVAL_KEY]: _approval,
+    ...rest
+  } = withoutExecution;
   return rest;
+}
+
+function describeGcReclamationBlockReason(
+  preview: TimeAwareGcJobReclamationPreview,
+): string {
+  if (!preview.grace_period_elapsed) {
+    return `grace period of ${preview.grace_period_days} day(s) has not elapsed`;
+  }
+  if (preview.blockers.length > 0) {
+    return `GC plan has ${preview.blockers.length} blocker(s)`;
+  }
+  if (preview.guard_blockers.length > 0) {
+    return `reclamation safety guard blocked ${preview.guard_blockers.length} candidate(s)`;
+  }
+  return 'GC plan is not eligible for reclamation';
 }
 
 function isGcJobExecutionBearingStatus(value: unknown): boolean {
@@ -3827,8 +4344,63 @@ type GcReclamationRecordSnapshot = {
   results: GcReclamationResultEntry[];
 };
 
+type GcPendingReclamationApproval = {
+  approval_version: number;
+  execution_version: number;
+  plan_digest: string;
+  author: string;
+  decision: TimeAwareGcReclamationApprovalDecision;
+  note?: string;
+  recorded_at: string;
+};
+
+type GcReclamationApprovalRecordSnapshot = TimeAwareGcReclamationApprovalSummary & {
+  job_id: string;
+  job_urn: string;
+};
+
 const GC_JOB_PENDING_RECLAMATION_KEY = 'pending_reclamation';
+const GC_JOB_PENDING_RECLAMATION_APPROVAL_KEY = 'pending_reclamation_approval';
 const MAX_GC_JOB_RECLAMATION_VERSION = 10_000;
+const MAX_GC_JOB_RECLAMATION_APPROVAL_VERSION = 10_000;
+const GC_JOB_RECLAMATION_APPROVAL_RECORD_KEYS = [
+  'approval_version',
+  'author',
+  'decision',
+  'execution_version',
+  'job_id',
+  'job_urn',
+  'plan_digest',
+  'recorded_at',
+].join(',');
+const GC_JOB_RECLAMATION_APPROVAL_RECORD_WITH_NOTE_KEYS = [
+  'approval_version',
+  'author',
+  'decision',
+  'execution_version',
+  'job_id',
+  'job_urn',
+  'note',
+  'plan_digest',
+  'recorded_at',
+].join(',');
+const GC_PENDING_RECLAMATION_APPROVAL_BASE_KEYS = [
+  'approval_version',
+  'author',
+  'decision',
+  'execution_version',
+  'plan_digest',
+  'recorded_at',
+].join(',');
+const GC_PENDING_RECLAMATION_APPROVAL_WITH_NOTE_KEYS = [
+  'approval_version',
+  'author',
+  'decision',
+  'execution_version',
+  'note',
+  'plan_digest',
+  'recorded_at',
+].join(',');
 const GC_JOB_RECLAMATION_RECORD_KEYS = [
   'author',
   'candidate_count',
@@ -4090,6 +4662,210 @@ function parseGcJobReclamationRecord(
     candidates,
     results,
   };
+}
+
+function hasGcPendingReclamationApproval(properties: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(
+    properties,
+    GC_JOB_PENDING_RECLAMATION_APPROVAL_KEY,
+  );
+}
+
+function readGcJobReclamationApprovalVersion(
+  properties: Record<string, unknown>,
+): number | null {
+  const raw = properties['reclamation_approval_version'];
+  if (raw === undefined) return 0;
+  return Number.isSafeInteger(raw) &&
+    (raw as number) >= 0 &&
+    (raw as number) <= MAX_GC_JOB_RECLAMATION_APPROVAL_VERSION
+    ? (raw as number)
+    : null;
+}
+
+function readGcJobReclamationApprovalRequired(
+  properties: Record<string, unknown>,
+): boolean | null {
+  const raw = properties['reclamation_approval_required'];
+  if (raw === undefined) return false;
+  return typeof raw === 'boolean' ? raw : null;
+}
+
+function parseGcReclamationApprovalFields(
+  raw: Record<string, unknown>,
+): GcPendingReclamationApproval | null {
+  const approvalVersion = raw['approval_version'];
+  const executionVersion = raw['execution_version'];
+  const planDigest = raw['plan_digest'];
+  const author = raw['author'];
+  const decision = raw['decision'];
+  const recordedAt = raw['recorded_at'];
+  const note = raw['note'];
+  if (
+    typeof approvalVersion !== 'number' ||
+    !Number.isSafeInteger(approvalVersion) ||
+    approvalVersion < 1 ||
+    approvalVersion > MAX_GC_JOB_RECLAMATION_APPROVAL_VERSION ||
+    !isNonNegativeSafeInteger(executionVersion) ||
+    executionVersion > MAX_GC_JOB_EXECUTION_VERSION ||
+    typeof planDigest !== 'string' ||
+    !SHA256_PATTERN.test(planDigest) ||
+    typeof author !== 'string' ||
+    author.length === 0 ||
+    author.length > 200 ||
+    hasLoneSurrogate(author) ||
+    (decision !== 'approved' && decision !== 'rejected') ||
+    (note !== undefined &&
+      (typeof note !== 'string' ||
+        note.length === 0 ||
+        note.length > 1000 ||
+        hasLoneSurrogate(note))) ||
+    !isIsoTimestampString(recordedAt)
+  ) {
+    return null;
+  }
+  return {
+    approval_version: approvalVersion,
+    execution_version: executionVersion,
+    plan_digest: planDigest,
+    author,
+    decision,
+    ...(note !== undefined ? { note } : {}),
+    recorded_at: recordedAt,
+  };
+}
+
+function parseGcPendingReclamationApproval(
+  job: GraphNode,
+  conflictCode: string,
+): GcPendingReclamationApproval {
+  requireGcJobIdentity(job, undefined, conflictCode);
+  if (job.properties['status'] !== 'completed') {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job pending reclamation approval requires completed status.',
+    );
+  }
+  const raw = job.properties[GC_JOB_PENDING_RECLAMATION_APPROVAL_KEY];
+  if (!isPlainRecord(raw)) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job pending reclamation approval state is invalid.',
+    );
+  }
+  const keys = Object.keys(raw).sort().join(',');
+  if (
+    keys !== GC_PENDING_RECLAMATION_APPROVAL_BASE_KEYS &&
+    keys !== GC_PENDING_RECLAMATION_APPROVAL_WITH_NOTE_KEYS
+  ) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job pending reclamation approval state is invalid.',
+    );
+  }
+  const parsed = parseGcReclamationApprovalFields(raw);
+  if (!parsed) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job pending reclamation approval state is invalid.',
+    );
+  }
+  const currentVersion = readGcJobReclamationApprovalVersion(job.properties);
+  const currentExecutionVersion = readGcJobCommittedExecutionVersion(job.properties);
+  if (
+    currentVersion === null ||
+    currentExecutionVersion === null ||
+    parsed.approval_version !== currentVersion + 1 ||
+    parsed.execution_version !== currentExecutionVersion
+  ) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job pending reclamation approval does not match current job versions.',
+    );
+  }
+  return parsed;
+}
+
+function parseGcJobReclamationApprovalRecord(
+  node: GraphNode,
+  expected: { jobId: string; jobUrn: string; version: number },
+): GcReclamationApprovalRecordSnapshot | null {
+  if (node.entity_type !== 'GC_JOB_RECLAMATION_APPROVAL') return null;
+  if (node.urn !== gcJobReclamationApprovalUrn(expected.jobId, expected.version)) return null;
+  const properties = node.properties;
+  const keys = Object.keys(properties).sort().join(',');
+  if (
+    keys !== GC_JOB_RECLAMATION_APPROVAL_RECORD_KEYS &&
+    keys !== GC_JOB_RECLAMATION_APPROVAL_RECORD_WITH_NOTE_KEYS
+  ) {
+    return null;
+  }
+  if (
+    properties['job_id'] !== expected.jobId ||
+    properties['job_urn'] !== expected.jobUrn ||
+    properties['approval_version'] !== expected.version
+  ) {
+    return null;
+  }
+  const parsed = parseGcReclamationApprovalFields(properties);
+  if (!parsed || parsed.approval_version !== expected.version) return null;
+  return { job_id: expected.jobId, job_urn: expected.jobUrn, ...parsed };
+}
+
+function approvalSummaryFromRecord(
+  record: GcReclamationApprovalRecordSnapshot,
+): TimeAwareGcReclamationApprovalSummary {
+  return {
+    approval_version: record.approval_version,
+    execution_version: record.execution_version,
+    plan_digest: record.plan_digest,
+    author: record.author,
+    decision: record.decision,
+    ...(record.note !== undefined ? { note: record.note } : {}),
+    recorded_at: record.recorded_at,
+  };
+}
+
+function gcPendingReclamationApprovalMatchesInput(
+  pending: GcPendingReclamationApproval,
+  input: TimeAwareGcJobReclamationApprovalInput,
+): boolean {
+  return (
+    pending.approval_version > 0 &&
+    pending.execution_version === input.expected_execution_version &&
+    pending.plan_digest === input.expected_plan_digest &&
+    pending.author === input.author &&
+    pending.decision === input.decision &&
+    pending.note === input.note
+  );
+}
+
+function gcApprovalRecordMatchesDecision(
+  record: GcReclamationApprovalRecordSnapshot,
+  input: TimeAwareGcJobReclamationApprovalInput,
+): boolean {
+  return (
+    record.execution_version === input.expected_execution_version &&
+    record.plan_digest === input.expected_plan_digest &&
+    record.author === input.author &&
+    record.decision === input.decision &&
+    record.note === input.note
+  );
+}
+
+function gcApprovalRecordMatchesPending(
+  record: GcReclamationApprovalRecordSnapshot,
+  pending: GcPendingReclamationApproval,
+): boolean {
+  return (
+    record.approval_version === pending.approval_version &&
+    record.execution_version === pending.execution_version &&
+    record.plan_digest === pending.plan_digest &&
+    record.author === pending.author &&
+    record.decision === pending.decision &&
+    record.note === pending.note &&
+    record.recorded_at === pending.recorded_at
+  );
 }
 
 function hasLoneSurrogate(value: string): boolean {

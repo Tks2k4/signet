@@ -7,6 +7,7 @@ import { SqliteAuditPublisher } from '../infrastructure/audit/sqlite-audit-publi
 import { SqliteApiKeyStore } from '../infrastructure/auth/sqlite-api-key-store.js';
 import { buildLogger } from '../infrastructure/logging/pino.js';
 import { buildRegistryCore } from '../../../registry/application/build-registry-core.js';
+import { GraphWriteGate } from '../../../registry/application/services/graph-write-gate.js';
 import { parseTufBootstrapRoots } from '../../../registry/application/services/tuf-metadata-service.js';
 import { createD1RestClient } from '../../../registry/domain/signet/db/graph/freeform/registry/d1-rest-client.js';
 import type { D1ClientLike } from '../../../registry/domain/signet/db/graph/freeform/registry/d1-client.js';
@@ -135,8 +136,10 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
           });
         })())
       : undefined;
+  const reclamationWriteGate = new GraphWriteGate();
   const registryCore = buildRegistryCore({
     graph_backend: env.REGISTRY_GRAPH_BACKEND,
+    write_gate: reclamationWriteGate,
     ...(d1Client ? { d1_client: d1Client } : {}),
     ...(overrides.artifact_store ? { artifact_store: overrides.artifact_store } : {}),
     ...(env.REGISTRY_GRAPH_STATE_FILE ? { graph_state_file: env.REGISTRY_GRAPH_STATE_FILE } : {}),
@@ -228,6 +231,7 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
     }),
     cas: timeAwareCas,
     additional_reclamation_graphs: [registryCore.graph],
+    reclamation_write_gate: reclamationWriteGate,
   });
   const agentRegistry = new GraphAgentRegistry(registryCore.service);
   const skillRegistry = new GraphSkillRegistry(registryCore.service);
@@ -247,7 +251,7 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
     registryCore: registryCore.service,
     tuf: registryCore.tuf,
     tufClientState: registryCore.tufClientState,
-    timeAwareCas,
+    timeAwareCas: timeAwareCore.cas,
     timeAwareCore: timeAwareCore.service,
     agentRegistry,
     skillRegistry,

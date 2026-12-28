@@ -7,6 +7,11 @@ import type { D1ClientLike } from '../domain/signet/db/graph/freeform/registry/d
 import { D1GraphStore } from '../domain/signet/db/graph/freeform/registry/d1-graph-store.js';
 import type { GraphStore } from '../domain/signet/db/graph/freeform/registry/graph-store.js';
 import { InMemoryGraphStore } from '../domain/signet/db/graph/freeform/registry/graph-store.js';
+import type { GraphWriteGate } from './services/graph-write-gate.js';
+import {
+  wrapArtifactStoreWithWriteGate,
+  wrapGraphStoreWithWriteGate,
+} from './services/graph-write-gate.js';
 import { JsonFileGraphStore } from '../domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
 import { SparqlGraphStore } from '../domain/signet/db/graph/freeform/registry/sparql-graph-store.js';
 import { DefaultRegistryService } from './services/default-registry-service.js';
@@ -90,11 +95,23 @@ export type RegistryCoreConfig = {
     bootstrap_root_sha256?: Readonly<Record<string, string>>;
     require_pqc?: boolean;
   };
+  /**
+   * Optional shared write barrier; when configured, every registry graph
+   * mutation and CAS put serializes with guarded reclamation deletes that
+   * hold the matching gate.
+   */
+  write_gate?: GraphWriteGate;
 };
 
 export function buildRegistryCore(cfg: RegistryCoreConfig) {
-  const graph = buildGraphStore(cfg);
-  const cas = buildArtifactStore(cfg);
+  const rawGraph = buildGraphStore(cfg);
+  const rawCas = buildArtifactStore(cfg);
+  const graph = cfg.write_gate
+    ? wrapGraphStoreWithWriteGate(rawGraph, cfg.write_gate)
+    : rawGraph;
+  const cas = cfg.write_gate
+    ? wrapArtifactStoreWithWriteGate(rawCas, cfg.write_gate)
+    : rawCas;
   const transparencyAppendUrl = cfg.transparency_append_url;
   const transparencyAppendLogId = cfg.transparency_append_log_id;
   const transparencyAuthHeaders: Record<string, string> = cfg.transparency_append_token

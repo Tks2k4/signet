@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { readGraphSubgraph } from '../../../../service/registry/application/services/graph-subgraph.js';
+import { GraphWriteGate } from '../../../../service/registry/application/services/graph-write-gate.js';
 import { buildTimeAwareCore } from '../../../../service/registry/application/time-aware/build-time-aware-core.js';
 import { FsCasArtifactStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import { InMemoryGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/graph-store.js';
@@ -5116,6 +5117,89 @@ describe('time-aware registry core', () => {
       expect((await cas.getBySha256(blobA.sha256))?.digest_verified).toBe(true);
       expect((await cas.getBySha256(blobB.sha256))?.digest_verified).toBe(true);
       expect((await cas.getBySha256(blobC.sha256))?.digest_verified).toBe(true);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('serializes guarded reclamation deletion against concurrent core writes when a shared write gate is configured', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-gate-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const fsCas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      let releaseDelete!: () => void;
+      let markDeleteStarted!: () => void;
+      const deleteStarted = new Promise<void>((resolve) => {
+        markDeleteStarted = resolve;
+      });
+      const deleteGate = new Promise<void>((resolve) => {
+        releaseDelete = resolve;
+      });
+      const delayedCas: ArtifactStore = {
+        put: (input) => fsCas.put(input),
+        getBySha256: (target) => fsCas.getBySha256(target),
+        deleteBySha256: async (target) => {
+          markDeleteStarted();
+          await deleteGate;
+          return await fsCas.deleteBySha256!(target);
+        },
+      };
+      const gate = new GraphWriteGate();
+      const core = buildTimeAwareCore({
+        graph,
+        cas: delayedCas,
+        additional_reclamation_graphs: [],
+        reclamation_write_gate: gate,
+      }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-gate-reclaim',
+        root_kind: 'release',
+      });
+      const blob = await fsCas.put({ bytes: Buffer.from('gate reclaim blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(blob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await core.createGcJob({
+        job_id: 'gate-reclaim-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'gate-reclaim-gc', author: 'alice' });
+      const preview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('gate-reclaim-gc'),
+      });
+      const reclaim = core.reclaimGcJob({
+        job_id: 'gate-reclaim-gc',
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: preview!.plan_digest,
+        confirm_job_id: 'gate-reclaim-gc',
+      });
+      await deleteStarted;
+      let manifestDone = false;
+      const manifest = core
+        .createArtifactManifest({
+          manifest_id: 'manifest-during-gate',
+          author: 'carol',
+          artifact_blobs: [{ content: 'new content during reclamation', encoding: 'utf8' }],
+        })
+        .then((result) => {
+          manifestDone = true;
+          return result;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(manifestDone).toBe(false);
+      await expect(graph.getNode('urn:sg:artifact-manifest:manifest-during-gate')).resolves.toBeNull();
+      releaseDelete();
+      await expect(reclaim).resolves.toMatchObject({
+        value: { properties: { status: 'reclaimed' } },
+      });
+      await expect(manifest).resolves.toMatchObject({ created: true });
+      expect(manifestDone).toBe(true);
+      await expect(fsCas.getBySha256(blob.sha256)).resolves.toBeNull();
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

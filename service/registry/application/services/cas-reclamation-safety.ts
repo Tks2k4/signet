@@ -16,6 +16,7 @@ import {
   artifactBlobUrn,
   artifactUrn,
 } from '../../domain/signet/db/graph/freeform/registry/urn.js';
+import type { GraphWriteGate } from './graph-write-gate.js';
 
 export type CasReferenceKind =
   | 'node_urn'
@@ -325,12 +326,26 @@ export async function assessCasReclamationSafety(input: {
  * Guarded single-object deletion used by reclamation flows. Refuses before
  * touching storage whenever any reference, WORM, or capability blocker is
  * present. The assessment is repeated immediately before deletion to catch
- * references/locks introduced while the first scan/probe was awaiting;
- * because graph and object storage are not transactional, callers must still
- * serialize concurrent graph writers or accept a bounded point-in-time race
- * between the final scan and the store delete.
+ * references/locks introduced while the first scan/probe was awaiting.
+ * When `write_gate` is supplied, the re-check and store delete run inside the
+ * gate's exclusive slot so wrapped in-process graph/CAS writes cannot overlap
+ * the critical section; callers without a shared gate retain the bounded
+ * point-in-time race between the final scan and the store delete.
  */
 export async function deleteCasObjectIfSafe(input: {
+  graph: CasGraphSource;
+  cas: ArtifactStore;
+  sha256: string;
+  now_ms?: number;
+  write_gate?: GraphWriteGate;
+}): Promise<GuardedCasDeleteResult> {
+  if (input.write_gate) {
+    return await input.write_gate.withExclusive(() => deleteCasObjectIfSafeUnlocked(input));
+  }
+  return await deleteCasObjectIfSafeUnlocked(input);
+}
+
+async function deleteCasObjectIfSafeUnlocked(input: {
   graph: CasGraphSource;
   cas: ArtifactStore;
   sha256: string;

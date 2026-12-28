@@ -5698,4 +5698,187 @@ describe('time-aware registry core', () => {
     }
   });
 
+  it('expires workspaces only after expires_at and excludes explicit expired workspaces from GC blockers', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-workspace-expiry-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+      const ref = await core.createRef({
+        ref_name: 'main',
+        commit_urn: c0.value.urn,
+        author: 'alice',
+      });
+      expect(ref.created).toBe(true);
+      const root = await core.createRetentionRoot({
+        root_id: 'root-expiry',
+        root_kind: 'release',
+        commit_urns: [c0.value.urn],
+      });
+
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'bad-expiry',
+          base_commit_urn: c0.value.urn,
+          owner: 'alice',
+          expires_at: 'not-a-date',
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_EXPIRY_INVALID' });
+      await expect(
+        core.createDraftWorkspaceFromRef({
+          workspace_id: 'bad-draft-expiry',
+          ref_name: 'main',
+          owner: 'alice',
+          expires_at: 'not-a-date',
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_EXPIRY_INVALID' });
+
+      const future = await core.createWorkspace({
+        workspace_id: 'future-expiry',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+        expires_at: '2999-01-01T00:00:00Z',
+      });
+      const past = await core.createWorkspace({
+        workspace_id: 'past-expiry',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+        expires_at: '2000-01-01T00:00:00Z',
+      });
+      const noExpiry = await core.createWorkspace({
+        workspace_id: 'no-expiry',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+      });
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'past-expiry',
+          base_commit_urn: c0.value.urn,
+          owner: 'alice',
+          expires_at: '2000-01-01T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({ created: false });
+
+      const activePlan = await core.previewGcPlan({
+        retention_root_urn: root.value.urn,
+      });
+      expect(
+        activePlan?.blockers
+          .filter((blocker) => blocker.blocker_kind === 'WORKSPACE')
+          .map((blocker) => blocker.blocker.urn),
+      ).toEqual(
+        expect.arrayContaining([future.value.urn, past.value.urn, noExpiry.value.urn]),
+      );
+
+      await expect(
+        core.transitionWorkspace({
+          workspace_id: 'future-expiry',
+          status: 'expired',
+          author: 'bob',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_EXPIRY_CONFLICT' });
+      await expect(
+        core.transitionWorkspace({
+          workspace_id: 'no-expiry',
+          status: 'expired',
+          author: 'bob',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_EXPIRY_CONFLICT' });
+
+      const malformedUrn = workspaceUrn('malformed-expiry');
+      await graph.upsertNode({
+        urn: malformedUrn,
+        entity_type: 'WORKSPACE',
+        properties: {
+          workspace_id: 'malformed-expiry',
+          owner: 'alice',
+          status: 'active',
+          pointer_version: 1,
+          expires_at: 'not-a-date',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: malformedUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:basedOnCommit',
+        properties: {},
+      });
+      await expect(
+        core.transitionWorkspace({
+          workspace_id: 'malformed-expiry',
+          status: 'expired',
+          author: 'bob',
+          expected_version: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_EXPIRY_CONFLICT' });
+
+      const expirePayload = {
+        workspace_id: 'past-expiry',
+        status: 'expired' as const,
+        author: 'bob',
+        expected_version: 1,
+        transaction_time: '2026-03-10T00:00:00Z',
+        valid_from: '2026-03-10T00:00:00Z',
+      };
+      const expired = await core.transitionWorkspace(expirePayload);
+      expect(expired.changed).toBe(true);
+      expect(expired.pointer_version).toBe(2);
+      expect(expired.value.properties).toMatchObject({
+        status: 'expired',
+        pointer_version: 2,
+        expires_at: '2000-01-01T00:00:00Z',
+        transaction_time: '2026-03-10T00:00:00Z',
+      });
+      expect(expired.history_entry.properties).toMatchObject({
+        pointer_kind: 'WORKSPACE',
+        pointer_name: 'past-expiry',
+        pointer_version: 2,
+        operation: 'transition',
+        previous_status: 'active',
+        status: 'expired',
+        author: 'bob',
+        transaction_time: '2026-03-10T00:00:00Z',
+      });
+      await expect(core.getWorkspaceHistory({ workspace_urn: past.value.urn })).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [
+          { properties: { pointer_version: 1, status: 'active' } },
+          { properties: { pointer_version: 2, status: 'expired' } },
+        ],
+      });
+      const replay = await core.transitionWorkspace(expirePayload);
+      expect(replay.changed).toBe(false);
+      expect(replay.pointer_version).toBe(2);
+      expect(replay.history_entry.urn).toBe(expired.history_entry.urn);
+      await expect(
+        core.transitionWorkspace({
+          workspace_id: 'past-expiry',
+          status: 'abandoned',
+          author: 'carol',
+          expected_version: 2,
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_LIFECYCLE_CONFLICT' });
+
+      const expiredPlan = await core.previewGcPlan({
+        retention_root_urn: root.value.urn,
+      });
+      expect(
+        expiredPlan?.blockers
+          .filter((blocker) => blocker.blocker_kind === 'WORKSPACE')
+          .map((blocker) => blocker.blocker.urn),
+      ).toEqual(expect.arrayContaining([future.value.urn, noExpiry.value.urn]));
+      expect(
+        expiredPlan?.blockers.some(
+          (blocker) =>
+            blocker.blocker_kind === 'WORKSPACE' && blocker.blocker.urn === past.value.urn,
+        ),
+      ).toBe(false);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
 });

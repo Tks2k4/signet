@@ -62,7 +62,7 @@ export type TimeAwareTagDetails = {
   target_commit_parents: TimeAwareSummary[];
 };
 
-export type TimeAwareWorkspaceStatus = 'active' | 'promoted' | 'abandoned';
+export type TimeAwareWorkspaceStatus = 'active' | 'promoted' | 'abandoned' | 'expired';
 
 export type TimeAwareWorkspaceDetails = {
   workspace: TimeAwareSummary;

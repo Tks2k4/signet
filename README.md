@@ -162,7 +162,8 @@ For the readiness battery and safe-to-use read surfaces, see
   API-only manifest-first authoring writes (manifests, commits, retention roots,
   refs, tags, workspaces with strict validation and idempotent replay),
   optimistic mutable ref pointer moves and versioned workspace lifecycle
-  transitions with append-only `POINTER_HISTORY` and versioned history reads, plus immutable GC
+  transitions (including validated `expires_at` and expiry-guarded terminal
+  `expired`) with append-only `POINTER_HISTORY` and versioned history reads, plus immutable GC
   job execution history, explicit plan-only replanning, guarded physical blob
   reclamation with optional two-person approval and an in-process write gate
   serializing reclamation deletion against wrapped graph/CAS writes, and

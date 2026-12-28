@@ -1738,6 +1738,8 @@ function toTimeAwareApiError(err: unknown): ApiError {
         return new ApiError(err.code, 409, err.message);
       case 'TIME_AWARE_TEMPORAL_INVALID':
         return new ApiError(err.code, 400, err.message);
+      case 'WORKSPACE_EXPIRY_INVALID':
+        return new ApiError(err.code, 400, err.message);
       case 'GC_RECLAMATION_CONFIRMATION_REQUIRED':
         return new ApiError(err.code, 400, err.message);
       case 'GC_RECLAMATION_BLOCKED':

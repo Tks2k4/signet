@@ -25,6 +25,7 @@ import {
   deleteCasObjectIfSafe,
   type CasReclamationBlocker,
 } from '../../services/cas-reclamation-safety.js';
+import type { GraphWriteGate } from '../../services/graph-write-gate.js';
 import { canonicalJsonString } from '../../services/canonical-json.js';
 import { TimeAwareRegistryError } from '../errors/time-aware-registry-error.js';
 import type {
@@ -81,6 +82,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       graph: GraphStore;
       cas: ArtifactStore;
       additional_reclamation_graphs?: readonly GraphStore[];
+      reclamation_write_gate?: GraphWriteGate;
     },
   ) {}
 
@@ -3107,6 +3109,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
             graph: this.reclamationGraphSources(),
             cas: this.deps.cas,
             sha256: candidate.sha256,
+            ...(this.deps.reclamation_write_gate
+              ? { write_gate: this.deps.reclamation_write_gate }
+              : {}),
           });
           if (attempt.deleted) {
             outcome = 'deleted';

@@ -11,6 +11,11 @@ import {
 } from '../../../registry/application/services/cas-reclamation-safety.js';
 import { buildTimeAwareCore } from '../../../registry/application/time-aware/build-time-aware-core.js';
 import {
+  GraphWriteGate,
+  wrapArtifactStoreWithWriteGate,
+  wrapGraphStoreWithWriteGate,
+} from '../../../registry/application/services/graph-write-gate.js';
+import {
   FsCasArtifactStore,
   type ArtifactStore,
 } from '../../../registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
@@ -695,4 +700,67 @@ describe('global CAS reference resolver', () => {
     expect(keptBlocked).toMatchObject({ deleted: false, status: 'blocked' });
     expect((await cas.getBySha256(directBlob.sha256))?.digest_verified).toBe(true);
   });
+  it('serializes guarded deletion against wrapped graph and CAS writes through a shared write gate', async () => {
+    const { graph, cas: baseCas, sha } = await makeFixture('write gate serialized');
+    const gate = new GraphWriteGate();
+    const wrappedGraph = wrapGraphStoreWithWriteGate(graph, gate);
+    let releaseDelete!: () => void;
+    let markDeleteStarted!: () => void;
+    const deleteStarted = new Promise<void>((resolve) => {
+      markDeleteStarted = resolve;
+    });
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    const delayedCas: ArtifactStore = {
+      put: (input) => baseCas.put(input),
+      getBySha256: (target) => baseCas.getBySha256(target),
+      deleteBySha256: async (target) => {
+        markDeleteStarted();
+        await deleteGate;
+        return await baseCas.deleteBySha256!(target);
+      },
+    };
+    const wrappedCas = wrapArtifactStoreWithWriteGate(delayedCas, gate);
+    const pendingDelete = deleteCasObjectIfSafe({
+      graph: wrappedGraph,
+      cas: wrappedCas,
+      sha256: sha,
+      write_gate: gate,
+    });
+    await deleteStarted;
+    let mutationDone = false;
+    let putDone = false;
+    const manifestUrn = artifactManifestUrn('manifest-gate-race');
+    const pendingMutation = wrappedGraph
+      .upsertNode({
+        urn: manifestUrn,
+        entity_type: 'ARTIFACT_MANIFEST',
+        properties: { manifest_id: 'manifest-gate-race' },
+      })
+      .then(() => {
+        mutationDone = true;
+      });
+    const pendingPut = wrappedCas
+      .put({ bytes: Buffer.from('held put', 'utf8') })
+      .then(() => {
+        putDone = true;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mutationDone).toBe(false);
+    expect(putDone).toBe(false);
+    await expect(wrappedGraph.getNode(manifestUrn)).resolves.toBeNull();
+    releaseDelete();
+    await expect(pendingDelete).resolves.toMatchObject({
+      deleted: true,
+      status: 'deleted',
+    });
+    await pendingMutation;
+    await pendingPut;
+    expect(mutationDone).toBe(true);
+    expect(putDone).toBe(true);
+    await expect(baseCas.getBySha256(sha)).resolves.toBeNull();
+  });
+
+
 });

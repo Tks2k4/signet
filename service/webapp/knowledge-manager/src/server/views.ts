@@ -5199,6 +5199,20 @@ function renderRetentionGcJobReclamationPreviewPanel(
     ['Reclamation version', escapeHtml(String(input.reclamation_version))],
     ['Reclaimable', input.reclaimable ? 'yes' : 'no'],
     ['Approval required', input.approval_required ? 'yes' : 'no'],
+    ['Approval mode', `<code>${escapeHtml(input.approval_mode)}</code>`],
+    ['Approval quorum', escapeHtml(String(input.approval_quorum))],
+    [
+      'Qualifying approvers',
+      input.approval_approvers.length > 0
+        ? input.approval_approvers.map((approver) => escapeHtml(approver)).join(', ')
+        : '—',
+    ],
+    [
+      'Approval policy',
+      input.approval_policy_id !== null
+        ? `<code>${escapeHtml(input.approval_policy_id)}</code>`
+        : '—',
+    ],
     ['Approval satisfied', input.approval_satisfied ? 'yes' : 'no'],
     ['Candidate blobs', escapeHtml(String(input.candidate_count))],
     ['Candidate bytes', escapeHtml(String(input.candidate_bytes))],

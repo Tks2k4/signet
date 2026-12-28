@@ -930,6 +930,12 @@ export function registerTimeAwareRoutes(
         ...(typeof parsed.data.reclamation_approval_required === 'boolean'
           ? { reclamation_approval_required: parsed.data.reclamation_approval_required }
           : {}),
+        ...(typeof parsed.data.reclamation_approval_quorum === 'number'
+          ? { reclamation_approval_quorum: parsed.data.reclamation_approval_quorum }
+          : {}),
+        ...(typeof parsed.data.reclamation_approval_policy_id === 'string'
+          ? { reclamation_approval_policy_id: parsed.data.reclamation_approval_policy_id }
+          : {}),
       });
 
       if (principal) {

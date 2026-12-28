@@ -286,6 +286,10 @@ const gcJobReclamationPreview = {
   plan_digest: 'a'.repeat(64),
   reclaimable: true,
   approval_required: true,
+  approval_mode: 'quorum' as const,
+  approval_quorum: 2,
+  approval_approvers: ['bob', 'carol'],
+  approval_policy_id: 'release-quorum',
   approval_satisfied: true,
   approval: {
     approval_version: 1,
@@ -769,6 +773,10 @@ describe('time-aware tool schemas', () => {
       { ...gcJobReclamationPreview, candidate_blobs: [{ urn: 'x', sha256: 'bad', size_bytes: 1 }] },
       { ...gcJobReclamationPreview, approval: { ...gcJobReclamationPreview.approval, decision: 'maybe' } },
       { ...gcJobReclamationPreview, approval_satisfied: 'yes' },
+      { ...gcJobReclamationPreview, approval_mode: 'sometimes' },
+      { ...gcJobReclamationPreview, approval_quorum: 11 },
+      { ...gcJobReclamationPreview, approval_approvers: [1] },
+      { ...gcJobReclamationPreview, approval_policy_id: '' },
       { ...gcJobReclamationPreview, guard_blockers: [{ sha256: 'bad', code: 'X', detail: 'd' }] },
       {
         ...gcJobReclamationPreview,

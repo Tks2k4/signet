@@ -666,7 +666,7 @@ export class ToolRegistry {
         name: ToolName.RegistryGetGcJobReclamationPreview,
         version: '1.0.0',
         description:
-          'Read-only time-aware GC job reclamation preview for job_id: deterministic candidate blobs (excluding tombstoned reclaimed blobs), candidate byte totals, plan blockers, CAS reference/WORM guard blockers across composed graphs, grace-period state, reclaimable flag, optional two-person approval posture (approval_required, approval_satisfied, and latest recorded approval decision summary), and SHA-256 plan digest. Missing jobs return GC_JOB_NOT_FOUND; corrupted state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, approval recording, reclamation execution, or deletion.',
+          'Read-only time-aware GC job reclamation preview for job_id: deterministic candidate blobs (excluding tombstoned reclaimed blobs), candidate byte totals, plan blockers, CAS reference/WORM guard blockers across composed graphs, grace-period state, reclaimable flag, optional approval posture (approval_required, approval_mode none/latest/quorum, approval_quorum, qualifying approval_approvers, approval_policy_id, approval_satisfied, and latest recorded approval decision summary), and SHA-256 plan digest. Missing jobs return GC_JOB_NOT_FOUND; corrupted state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, approval recording, reclamation execution, or deletion.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetGcJobReclamationPreviewInputSchema,
         outputSchema: RegistryGetGcJobReclamationPreviewOutputSchema,

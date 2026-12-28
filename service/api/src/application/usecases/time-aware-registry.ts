@@ -166,6 +166,8 @@ export class TimeAwareRegistryUseCase {
     retention_root_urns: string[];
     grace_period_days?: number;
     reclamation_approval_required?: boolean;
+    reclamation_approval_quorum?: number;
+    reclamation_approval_policy_id?: string;
   }) {
     return await this.registry.createGcJob({
       job_id: input.job_id,
@@ -174,6 +176,12 @@ export class TimeAwareRegistryUseCase {
       ...(typeof input.grace_period_days === 'number' ? { grace_period_days: input.grace_period_days } : {}),
       ...(typeof input.reclamation_approval_required === 'boolean'
         ? { reclamation_approval_required: input.reclamation_approval_required }
+        : {}),
+      ...(typeof input.reclamation_approval_quorum === 'number'
+        ? { reclamation_approval_quorum: input.reclamation_approval_quorum }
+        : {}),
+      ...(typeof input.reclamation_approval_policy_id === 'string'
+        ? { reclamation_approval_policy_id: input.reclamation_approval_policy_id }
         : {}),
     });
   }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { normalizeNamespaceIds } from '../../../../registry/domain/signet/db/graph/freeform/registry/namespaces.js';
 import { parseTufBootstrapRoots } from '../../../../registry/application/services/tuf-metadata-service.js';
+import { parseGcReclamationApprovalPolicies } from '../../../../registry/application/time-aware/gc-reclamation-approval-policy.js';
 
 const EnvSchema = z.object({
   NODE_ENV: z.string().optional(),
@@ -109,6 +110,10 @@ const EnvSchema = z.object({
     .enum(['true', 'false'])
     .optional()
     .transform((value) => value !== 'false'),
+  // Named GC reclamation approval quorum policies as a JSON object:
+  // {"<policy-id>": {"quorum": 2, "description": "optional"}}. Jobs can bind
+  // a policy id to snapshot its quorum into immutable job properties.
+  GC_RECLAMATION_APPROVAL_POLICIES: z.string().default('{}'),
   KEYLESS_TRUSTED_ROOTS: z.string().optional(),
   KEYLESS_ALLOWED_ISSUERS: z.string().optional(),
   KEYLESS_ALLOWED_SUBJECTS: z.string().optional(),
@@ -209,6 +214,15 @@ const EnvSchema = z.object({
     }
   } catch (err) {
     ctx.addIssue({ code: 'custom', message: err instanceof Error ? err.message : 'Invalid TUF_ROOT_BOOTSTRAP.' });
+  }
+  try {
+    parseGcReclamationApprovalPolicies(env.GC_RECLAMATION_APPROVAL_POLICIES);
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      message:
+        err instanceof Error ? err.message : 'Invalid GC_RECLAMATION_APPROVAL_POLICIES.',
+    });
   }
   if (env.LLM_VALIDATOR_PROVIDER !== 'http' && !env.LLM_VALIDATOR_URL) {
     ctx.addIssue({

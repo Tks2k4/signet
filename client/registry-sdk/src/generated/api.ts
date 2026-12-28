@@ -19031,6 +19031,8 @@ export interface paths {
                         retention_root_ids: string[];
                         grace_period_days?: number;
                         reclamation_approval_required?: boolean;
+                        reclamation_approval_quorum?: number;
+                        reclamation_approval_policy_id?: string;
                     };
                 };
             };
@@ -19354,6 +19356,11 @@ export interface paths {
                             plan_digest: string;
                             reclaimable: boolean;
                             approval_required: boolean;
+                            /** @enum {string} */
+                            approval_mode: "none" | "latest" | "quorum";
+                            approval_quorum: number;
+                            approval_approvers: string[];
+                            approval_policy_id: string | null;
                             approval_satisfied: boolean;
                             approval: {
                                 approval_version: number;

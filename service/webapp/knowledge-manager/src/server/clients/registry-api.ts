@@ -1038,6 +1038,10 @@ export type TimeAwareGcJobReclamationPreview = {
   plan_digest: string;
   reclaimable: boolean;
   approval_required: boolean;
+  approval_mode: 'none' | 'latest' | 'quorum';
+  approval_quorum: number;
+  approval_approvers: string[];
+  approval_policy_id: string | null;
   approval_satisfied: boolean;
   approval: TimeAwareGcReclamationApprovalSummary | null;
   candidate_blobs: TimeAwareGcReclamationCandidate[];

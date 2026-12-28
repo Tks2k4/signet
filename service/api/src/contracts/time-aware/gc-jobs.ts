@@ -28,6 +28,15 @@ export const CreateGcJobInputSchema = z.object({
   retention_root_ids: z.array(z.string().min(1).max(500)).min(1).max(100),
   grace_period_days: z.number().int().min(0).optional(),
   reclamation_approval_required: z.boolean().optional(),
+  reclamation_approval_quorum: z.number().int().min(1).max(10).optional(),
+  reclamation_approval_policy_id: z
+    .string()
+    .min(1)
+    .max(100)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/, {
+      message: 'reclamation_approval_policy_id has an invalid format.',
+    })
+    .optional(),
 });
 
 export const ExecuteGcJobInputSchema = z.object({

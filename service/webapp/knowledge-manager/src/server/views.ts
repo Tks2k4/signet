@@ -4059,6 +4059,25 @@ function renderPolicyPackageDetail(
 ): string {
   const version = selectedPolicy.policy_version || requestedVersion;
   const gates = selectedPolicy.gates;
+  const reclamationApproval = selectedPolicy.reclamation_approval ?? null;
+  const reclamationApprovalSection = reclamationApproval
+    ? `<div class="kv">
+        ${kvRow('Quorum', escapeHtml(String(reclamationApproval.quorum)))}
+        ${kvRow(
+          'Signed approvals required',
+          escapeHtml(String(reclamationApproval.require_signed_approvals)),
+        )}
+        ${kvRow(
+          'Allowed approver key refs',
+          reclamationApproval.allowed_approver_key_refs &&
+            reclamationApproval.allowed_approver_key_refs.length > 0
+            ? reclamationApproval.allowed_approver_key_refs
+                .map((keyRef) => `<code>${escapeHtml(keyRef)}</code>`)
+                .join(', ')
+            : '<span class="muted">—</span>',
+        )}
+      </div>`
+    : '<p class="muted">No GC reclamation approval rule declared.</p>';
   const gatesSection =
     gates === null
       ? '<p class="muted">Lifecycle gates could not be normalized from this package.</p>'
@@ -4103,6 +4122,8 @@ function renderPolicyPackageDetail(
     </div>
     <h3>Lifecycle gates</h3>
     ${gatesSection}
+    <h3>GC reclamation approval rule</h3>
+    ${reclamationApprovalSection}
     ${renderPackageDocument('Shapes document', selectedPolicy.shapes, 'No shapes document recorded.')}
     <p class="button-row">
       <a role="button" class="secondary" href="${escapeHtml(clearHref)}">Clear selection</a>
@@ -5213,6 +5234,27 @@ function renderRetentionGcJobReclamationPreviewPanel(
         ? `<code>${escapeHtml(input.approval_policy_id)}</code>`
         : '—',
     ],
+    [
+      'Approval policy version',
+      input.approval_policy_version !== null
+        ? `<code>${escapeHtml(input.approval_policy_version)}</code>`
+        : '—',
+    ],
+    [
+      'Approval policy digest',
+      input.approval_policy_sha256 !== null
+        ? renderDigestValue(input.approval_policy_sha256)
+        : '—',
+    ],
+    ['Approval signatures required', input.approval_require_signatures ? 'yes' : 'no'],
+    [
+      'Allowed approval signer keys',
+      input.approval_allowed_key_refs.length > 0
+        ? input.approval_allowed_key_refs
+            .map((keyRef) => `<code>${escapeHtml(keyRef)}</code>`)
+            .join(', ')
+        : '—',
+    ],
     ['Approval satisfied', input.approval_satisfied ? 'yes' : 'no'],
     ['Candidate blobs', escapeHtml(String(input.candidate_count))],
     ['Candidate bytes', escapeHtml(String(input.candidate_bytes))],
@@ -5230,6 +5272,26 @@ function renderRetentionGcJobReclamationPreviewPanel(
           ['Approver', escapeHtml(input.approval.author)],
           ['Decision', `<code>${escapeHtml(input.approval.decision)}</code>`],
           ['Note', input.approval.note !== undefined ? escapeHtml(input.approval.note) : '—'],
+          ...(input.approval.signature
+            ? ([
+                [
+                  'Signature key',
+                  `<code>${escapeHtml(input.approval.signature.key_ref)}</code>`,
+                ],
+                [
+                  'Signature algorithm',
+                  `<code>${escapeHtml(input.approval.signature.algorithm)}</code>`,
+                ],
+                [
+                  'Signature payload SHA-256',
+                  renderDigestValue(input.approval.signature.payload_sha256),
+                ],
+                [
+                  'Signature verified',
+                  input.approval.signature.verified ? 'yes' : 'no',
+                ],
+              ] as Array<[string, string]>)
+            : []),
           ['Recorded at', escapeHtml(input.approval.recorded_at)],
         ],
         '',

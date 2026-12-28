@@ -220,11 +220,76 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
     // uses the runtime's standard fetch implementation.
     ...(overrides.webhook_fetch_impl ? { webhook_fetch_impl: overrides.webhook_fetch_impl } : {}),
   });
+  const resolveReclamationApprovalPolicy = async (policyVersion: string) => {
+    const policy = await registryCore.service.getPolicyPackage({
+      policy_version: policyVersion,
+    });
+    if (!policy || policy.policy_version !== policyVersion || !policy.reclamation_approval) {
+      return null;
+    }
+    return {
+      policy_version: policy.policy_version,
+      policy_sha256: policy.sha256,
+      quorum: policy.reclamation_approval.quorum,
+      require_signed_approvals:
+        policy.reclamation_approval.require_signed_approvals,
+      ...(policy.reclamation_approval.allowed_approver_key_refs
+        ? {
+            allowed_approver_key_refs: [
+              ...policy.reclamation_approval.allowed_approver_key_refs,
+            ],
+          }
+        : {}),
+    };
+  };
+  const resolveReclamationApprovalKey = async (input: {
+    key_ref: string;
+    at: string;
+    require_current: boolean;
+  }) => {
+    const trusted = await registryCore.service.getTrustedPublicKey({
+      key_ref: input.key_ref,
+    });
+    if (!trusted) return null;
+    const properties = trusted.public_key.properties;
+    const status =
+      typeof properties['trust_status'] === 'string'
+        ? properties['trust_status']
+        : '';
+    const withinWindow = (when: string) => {
+      const validFrom = properties['valid_from'];
+      const validTo = properties['valid_to'];
+      if (typeof validFrom === 'string' && when < validFrom) return false;
+      if (typeof validTo === 'string' && when >= validTo) return false;
+      return true;
+    };
+    const now = new Date().toISOString();
+    if (input.require_current) {
+      if (status !== 'trusted' || !withinWindow(now)) return null;
+    } else if (status === 'trusted') {
+      if (!withinWindow(now) && !withinWindow(input.at)) return null;
+    } else if (status === 'superseded') {
+      if (!withinWindow(input.at)) return null;
+    } else {
+      return null;
+    }
+    const algorithm =
+      typeof properties['algorithm'] === 'string' ? properties['algorithm'] : '';
+    const artifact = trusted.artifacts[0];
+    if (!algorithm || !artifact) return null;
+    const keyArtifact = await registryCore.service.getArtifact({
+      artifact_urn: artifact.artifact_urn,
+    });
+    if (!keyArtifact || !keyArtifact.digest_verified) return null;
+    return { algorithm, public_key_pem: keyArtifact.content };
+  };
   const timeAwareCas = new FsCasArtifactStore(path.resolve(env.TIME_AWARE_OBJECTS_DIR));
   const timeAwareCore = buildTimeAwareCore({
     reclamation_approval_policies: parseGcReclamationApprovalPolicies(
       env.GC_RECLAMATION_APPROVAL_POLICIES,
     ),
+    reclamation_approval_policy_resolver: resolveReclamationApprovalPolicy,
+    reclamation_approval_key_resolver: resolveReclamationApprovalKey,
     graph: buildGraphStore({
       backend: env.TIME_AWARE_GRAPH_BACKEND,
       ...(env.TIME_AWARE_GRAPH_STATE_FILE ? { state_file: env.TIME_AWARE_GRAPH_STATE_FILE } : {}),

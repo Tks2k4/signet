@@ -3757,6 +3757,11 @@ export interface paths {
                                     require_pqc_signature: boolean;
                                     required_ontology_version: string | null;
                                 } | null;
+                                reclamation_approval: {
+                                    quorum: number;
+                                    require_signed_approvals: boolean;
+                                    allowed_approver_key_refs?: string[];
+                                } | null;
                             }[];
                         };
                     };
@@ -3794,6 +3799,11 @@ export interface paths {
                         /** @enum {string} */
                         shapes_format?: "shacl-turtle";
                         description?: string;
+                        reclamation_approval?: {
+                            quorum: number;
+                            require_signed_approvals?: boolean;
+                            allowed_approver_key_refs?: string[];
+                        };
                         require_human_review?: boolean;
                         require_validation?: boolean;
                         require_signature?: boolean;
@@ -3931,6 +3941,11 @@ export interface paths {
                                 require_sbom: boolean;
                                 require_pqc_signature: boolean;
                                 required_ontology_version: string | null;
+                            } | null;
+                            reclamation_approval: {
+                                quorum: number;
+                                require_signed_approvals: boolean;
+                                allowed_approver_key_refs?: string[];
                             } | null;
                         };
                     };
@@ -19708,6 +19723,8 @@ export interface paths {
                         reclamation_approval_required?: boolean;
                         reclamation_approval_quorum?: number;
                         reclamation_approval_policy_id?: string;
+                        reclamation_approval_policy_version?: string;
+                        reclamation_approval_require_signatures?: boolean;
                     };
                 };
             };
@@ -20036,6 +20053,10 @@ export interface paths {
                             approval_quorum: number;
                             approval_approvers: string[];
                             approval_policy_id: string | null;
+                            approval_policy_version: string | null;
+                            approval_policy_sha256: string | null;
+                            approval_require_signatures: boolean;
+                            approval_allowed_key_refs: string[];
                             approval_satisfied: boolean;
                             approval: {
                                 approval_version: number;
@@ -20045,6 +20066,13 @@ export interface paths {
                                 /** @enum {string} */
                                 decision: "approved" | "rejected";
                                 note?: string;
+                                signature?: {
+                                    key_ref: string;
+                                    algorithm: string;
+                                    signature: string;
+                                    payload_sha256: string;
+                                    verified: boolean;
+                                };
                                 recorded_at: string;
                             } | null;
                             candidate_blobs: {
@@ -20584,6 +20612,11 @@ export interface paths {
                         expected_execution_version: number;
                         expected_plan_digest: string;
                         note?: string;
+                        signature?: {
+                            key_ref: string;
+                            algorithm: string;
+                            signature: string;
+                        };
                     };
                 };
             };

@@ -27,11 +27,16 @@ import {
 } from '../../services/cas-reclamation-safety.js';
 import type { GraphWriteGate } from '../../services/graph-write-gate.js';
 import { canonicalJsonString } from '../../services/canonical-json.js';
+import { parseGcReclamationApprovalRule } from '../../services/gc-reclamation-approval-rule.js';
+import { verifyDetachedSignatureBytes } from '../../services/signature-verification.js';
 import { TimeAwareRegistryError } from '../errors/time-aware-registry-error.js';
 import {
   GC_RECLAMATION_APPROVAL_POLICY_ID_PATTERN,
   MAX_GC_RECLAMATION_APPROVAL_QUORUM,
+  gcReclamationApprovalSignaturePayload,
+  type GcReclamationApprovalKeyResolver,
   type GcReclamationApprovalPolicies,
+  type GcReclamationApprovalPolicyPackageResolver,
 } from '../gc-reclamation-approval-policy.js';
 import type {
   CreateResult,
@@ -89,6 +94,8 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       cas: ArtifactStore;
       additional_reclamation_graphs?: readonly GraphStore[];
       reclamation_approval_policies?: GcReclamationApprovalPolicies;
+      reclamation_approval_policy_resolver?: GcReclamationApprovalPolicyPackageResolver;
+      reclamation_approval_key_resolver?: GcReclamationApprovalKeyResolver;
       reclamation_write_gate?: GraphWriteGate;
     },
   ) {}
@@ -1405,9 +1412,101 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         'reclamation_approval_required must be a boolean.',
       );
     }
+    if (
+      input.reclamation_approval_require_signatures !== undefined &&
+      typeof input.reclamation_approval_require_signatures !== 'boolean'
+    ) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_CREATE_CONFLICT',
+        'reclamation_approval_require_signatures must be a boolean.',
+      );
+    }
     let approvalRequired = input.reclamation_approval_required;
     let approvalQuorum = input.reclamation_approval_quorum;
+    let approvalRequireSignatures = input.reclamation_approval_require_signatures;
+    let approvalAllowedKeyRefs: string[] | undefined;
+    let approvalPolicySha256: string | undefined;
     const approvalPolicyId = input.reclamation_approval_policy_id;
+    const approvalPolicyVersion = input.reclamation_approval_policy_version;
+    if (approvalPolicyVersion !== undefined) {
+      if (
+        typeof approvalPolicyVersion !== 'string' ||
+        approvalPolicyVersion.length === 0 ||
+        approvalPolicyVersion.length > 200 ||
+        hasLoneSurrogate(approvalPolicyVersion)
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          'reclamation_approval_policy_version must be 1-200 well-formed characters.',
+        );
+      }
+      if (approvalPolicyId !== undefined) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          'reclamation_approval_policy_version cannot be combined with reclamation_approval_policy_id.',
+        );
+      }
+      if (approvalQuorum !== undefined) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          'reclamation_approval_policy_version cannot be combined with reclamation_approval_quorum.',
+        );
+      }
+      if (approvalRequired === false) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          'reclamation_approval_policy_version cannot be combined with reclamation_approval_required=false.',
+        );
+      }
+      const resolver = this.deps.reclamation_approval_policy_resolver;
+      if (!resolver) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          'Policy-package reclamation approval rules are not configured.',
+        );
+      }
+      const resolved = await resolver(approvalPolicyVersion);
+      if (
+        !resolved ||
+        resolved.policy_version !== approvalPolicyVersion ||
+        typeof resolved.policy_sha256 !== 'string' ||
+        !SHA256_PATTERN.test(resolved.policy_sha256) ||
+        typeof resolved.require_signed_approvals !== 'boolean'
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          `Unknown or invalid reclamation approval policy package: ${approvalPolicyVersion}.`,
+        );
+      }
+      let normalizedRule;
+      try {
+        normalizedRule = parseGcReclamationApprovalRule({
+          quorum: resolved.quorum,
+          require_signed_approvals: resolved.require_signed_approvals,
+          ...(resolved.allowed_approver_key_refs !== undefined
+            ? { allowed_approver_key_refs: resolved.allowed_approver_key_refs }
+            : {}),
+        });
+      } catch {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          `Invalid reclamation approval rule in policy package: ${approvalPolicyVersion}.`,
+        );
+      }
+      if (input.reclamation_approval_require_signatures === false && normalizedRule.require_signed_approvals) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_CREATE_CONFLICT',
+          'reclamation_approval_require_signatures=false conflicts with the policy package signature requirement.',
+        );
+      }
+      approvalRequired = true;
+      approvalQuorum = normalizedRule.quorum;
+      approvalRequireSignatures =
+        normalizedRule.require_signed_approvals ||
+        input.reclamation_approval_require_signatures === true;
+      approvalAllowedKeyRefs = normalizedRule.allowed_approver_key_refs;
+      approvalPolicySha256 = resolved.policy_sha256;
+    }
     if (approvalPolicyId !== undefined) {
       if (
         typeof approvalPolicyId !== 'string' ||
@@ -1459,6 +1558,12 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         );
       }
     }
+    if (approvalRequireSignatures === true && approvalRequired !== true) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_CREATE_CONFLICT',
+        'reclamation_approval_require_signatures requires reclamation_approval_required=true or a reclamation approval policy.',
+      );
+    }
     const canonicalUrn = gcJobUrn(input.job_id);
     const existing = await this.findGcJobNodeById(input.job_id);
     const props = {
@@ -1477,6 +1582,18 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         : {}),
       ...(approvalPolicyId !== undefined
         ? { reclamation_approval_policy_id: approvalPolicyId }
+        : {}),
+      ...(approvalPolicyVersion !== undefined
+        ? { reclamation_approval_policy_version: approvalPolicyVersion }
+        : {}),
+      ...(approvalPolicySha256 !== undefined
+        ? { reclamation_approval_policy_sha256: approvalPolicySha256 }
+        : {}),
+      ...(approvalRequireSignatures === true
+        ? { reclamation_approval_require_signatures: true }
+        : {}),
+      ...(approvalAllowedKeyRefs !== undefined
+        ? { reclamation_approval_allowed_key_refs: approvalAllowedKeyRefs }
         : {}),
     };
     if (existing) {
@@ -1731,6 +1848,15 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         'note must be between 1 and 1000 well-formed characters.',
       );
     }
+    if (
+      input.signature !== undefined &&
+      !isValidGcApprovalSignatureInput(input.signature)
+    ) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+        'Approval signature must provide key_ref, algorithm, and signature within bounds.',
+      );
+    }
     const initial = await this.findGcJobNodeById(input.job_id);
     if (!initial || initial.entity_type !== 'GC_JOB') {
       throw new TimeAwareRegistryError('GC_JOB_NOT_FOUND', `GC job not found: ${input.job_id}`);
@@ -1861,6 +1987,11 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         'GC job reclamation approval version limit reached.',
       );
     }
+    const approvalSignature = await this.prepareGcReclamationApprovalSignature(
+      input,
+      approvalConfig,
+      validated?.records ?? [],
+    );
     const recordedAt = nowIso();
     const pending: GcPendingReclamationApproval = {
       approval_version: currentVersion + 1,
@@ -1869,6 +2000,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       author: input.author,
       decision: input.decision,
       ...(input.note !== undefined ? { note: input.note } : {}),
+      ...(approvalSignature ? { signature: approvalSignature } : {}),
       recorded_at: recordedAt,
     };
     const pendingProperties = {
@@ -1909,6 +2041,96 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       pending,
       conflictCode,
     });
+  }
+
+  private async prepareGcReclamationApprovalSignature(
+    input: TimeAwareGcJobReclamationApprovalInput,
+    config: GcReclamationApprovalConfig,
+    records: GcReclamationApprovalRecordSnapshot[],
+  ): Promise<GcReclamationApprovalSignatureSnapshot | undefined> {
+    if (!input.signature) {
+      if (config.requireSignatures) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_REQUIRED',
+          'GC job reclamation approval requires signed approval evidence.',
+        );
+      }
+      return undefined;
+    }
+    const signature = input.signature;
+    if (
+      config.allowedKeyRefs.length > 0 &&
+      !config.allowedKeyRefs.includes(signature.key_ref)
+    ) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+        'Approval signature key is not allowed by the reclamation approval policy.',
+      );
+    }
+    const resolver = this.deps.reclamation_approval_key_resolver;
+    if (!resolver) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+        'Trusted public-key resolution is unavailable for reclamation approval signatures.',
+      );
+    }
+    let material;
+    try {
+      material = await resolver({
+        key_ref: signature.key_ref,
+        at: nowIso(),
+        require_current: true,
+      });
+    } catch {
+      material = null;
+    }
+    if (!material || material.algorithm !== signature.algorithm) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+        'Approval signature key does not resolve to a currently trusted public key.',
+      );
+    }
+    const payload = gcReclamationApprovalSignaturePayload({
+      job_id: input.job_id,
+      author: input.author,
+      decision: input.decision,
+      expected_execution_version: input.expected_execution_version,
+      expected_plan_digest: input.expected_plan_digest,
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    });
+    const payloadSha = sha256Hex(Buffer.from(payload, 'utf8'));
+    if (
+      !verifyDetachedSignatureBytes({
+        algorithm: signature.algorithm,
+        public_key_pem: material.public_key_pem,
+        message: payload,
+        signature: signature.signature,
+      })
+    ) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+        'Approval signature failed cryptographic verification over the canonical approval payload.',
+      );
+    }
+    for (const record of records) {
+      if (
+        record.execution_version === input.expected_execution_version &&
+        record.plan_digest === input.expected_plan_digest &&
+        record.author !== input.author &&
+        record.signature?.key_ref === signature.key_ref
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_CONFLICT',
+          'Approval signature key is already bound to another approver for this reclamation plan.',
+        );
+      }
+    }
+    return {
+      key_ref: signature.key_ref,
+      algorithm: signature.algorithm,
+      signature: signature.signature,
+      payload_sha256: payloadSha,
+    };
   }
 
   async reclaimGcJob(input: TimeAwareGcJobReclamationInput): Promise<TimeAwareGcJobReclamationResult> {
@@ -2062,7 +2284,10 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
               : preview.approval.execution_version !== preview.execution_version ||
                   preview.approval.plan_digest !== preview.plan_digest
                 ? 'reclamation approval is stale; preview and approve again'
-                : 'reclamation approver must differ from the GC job author';
+                : preview.approval_require_signatures &&
+                    preview.approval.signature?.verified !== true
+                  ? 'reclamation approval requires verified signature evidence'
+                  : 'reclamation approver must differ from the GC job author';
         }
         throw new TimeAwareRegistryError(
           'GC_RECLAMATION_APPROVAL_REQUIRED',
@@ -2903,8 +3128,15 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       (total, candidate) => total + candidate.size_bytes,
       0,
     );
-    const approval = approvalChain
-      ? approvalSummaryFromRecord(approvalChain.latestRecord)
+    const latestApprovalRecord = approvalChain?.latestRecord ?? null;
+    const latestSignatureVerified = latestApprovalRecord?.signature
+      ? await this.verifyGcReclamationApprovalRecordSignature(
+          latestApprovalRecord,
+          approvalConfig,
+        )
+      : false;
+    const approval = latestApprovalRecord
+      ? approvalSummaryFromRecord(latestApprovalRecord, latestSignatureVerified)
       : null;
     const jobAuthor = job.properties['author'];
     const jobAuthorValid =
@@ -2920,7 +3152,8 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         approval.execution_version === executionVersion &&
         approval.plan_digest === planDigest &&
         jobAuthorValid &&
-        approval.author !== jobAuthor
+        approval.author !== jobAuthor &&
+        (!approvalConfig.requireSignatures || latestSignatureVerified)
       ) {
         approvalApprovers = [approval.author];
       }
@@ -2935,14 +3168,36 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         }
         perAuthor.set(record.author, record);
       }
-      approvalApprovers = [...perAuthor.values()]
+      const candidates: Array<{ author: string; keyRef: string | null }> = [];
+      for (const record of perAuthor.values()) {
+        if (
+          record.decision !== 'approved' ||
+          !jobAuthorValid ||
+          record.author === jobAuthor
+        ) {
+          continue;
+        }
+        if (approvalConfig.requireSignatures) {
+          if (!record.signature) continue;
+          if (!(await this.verifyGcReclamationApprovalRecordSignature(record, approvalConfig))) {
+            continue;
+          }
+          candidates.push({ author: record.author, keyRef: record.signature.key_ref });
+        } else {
+          candidates.push({ author: record.author, keyRef: null });
+        }
+      }
+      const keyCounts = new Map<string, number>();
+      for (const candidate of candidates) {
+        if (candidate.keyRef === null) continue;
+        keyCounts.set(candidate.keyRef, (keyCounts.get(candidate.keyRef) ?? 0) + 1);
+      }
+      approvalApprovers = candidates
         .filter(
-          (record) =>
-            record.decision === 'approved' &&
-            jobAuthorValid &&
-            record.author !== jobAuthor,
+          (candidate) =>
+            candidate.keyRef === null || keyCounts.get(candidate.keyRef) === 1,
         )
-        .map((record) => record.author)
+        .map((candidate) => candidate.author)
         .sort();
     }
     const approvalSatisfied =
@@ -2964,6 +3219,10 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       approval_quorum: approvalConfig.quorum,
       approval_approvers: approvalApprovers,
       approval_policy_id: approvalConfig.policyId,
+      approval_policy_version: approvalConfig.policyVersion,
+      approval_policy_sha256: approvalConfig.policySha256,
+      approval_require_signatures: approvalConfig.requireSignatures,
+      approval_allowed_key_refs: approvalConfig.allowedKeyRefs,
       approval_satisfied: approvalSatisfied,
       approval,
       candidate_blobs: candidateBlobs,
@@ -2974,6 +3233,49 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       grace_period_days: gracePeriodDays,
       grace_period_elapsed: gracePeriodElapsed,
     };
+  }
+
+  private async verifyGcReclamationApprovalRecordSignature(
+    record: GcReclamationApprovalRecordSnapshot,
+    config: GcReclamationApprovalConfig,
+  ): Promise<boolean> {
+    const signature = record.signature;
+    if (!signature) return false;
+    if (
+      config.allowedKeyRefs.length > 0 &&
+      !config.allowedKeyRefs.includes(signature.key_ref)
+    ) {
+      return false;
+    }
+    const resolver = this.deps.reclamation_approval_key_resolver;
+    if (!resolver) return false;
+    const payload = gcReclamationApprovalSignaturePayload({
+      job_id: record.job_id,
+      author: record.author,
+      decision: record.decision,
+      expected_execution_version: record.execution_version,
+      expected_plan_digest: record.plan_digest,
+      ...(record.note !== undefined ? { note: record.note } : {}),
+    });
+    const payloadSha = sha256Hex(Buffer.from(payload, 'utf8'));
+    if (payloadSha !== signature.payload_sha256) return false;
+    let material;
+    try {
+      material = await resolver({
+        key_ref: signature.key_ref,
+        at: record.recorded_at,
+        require_current: false,
+      });
+    } catch {
+      material = null;
+    }
+    if (!material || material.algorithm !== signature.algorithm) return false;
+    return verifyDetachedSignatureBytes({
+      algorithm: signature.algorithm,
+      public_key_pem: material.public_key_pem,
+      message: payload,
+      signature: signature.signature,
+    });
   }
 
   private async validateGcJobReclamationChain(
@@ -4597,6 +4899,13 @@ type GcReclamationRecordSnapshot = {
   results: GcReclamationResultEntry[];
 };
 
+type GcReclamationApprovalSignatureSnapshot = {
+  key_ref: string;
+  algorithm: string;
+  signature: string;
+  payload_sha256: string;
+};
+
 type GcPendingReclamationApproval = {
   approval_version: number;
   execution_version: number;
@@ -4604,56 +4913,52 @@ type GcPendingReclamationApproval = {
   author: string;
   decision: TimeAwareGcReclamationApprovalDecision;
   note?: string;
+  signature?: GcReclamationApprovalSignatureSnapshot;
   recorded_at: string;
 };
 
-type GcReclamationApprovalRecordSnapshot = TimeAwareGcReclamationApprovalSummary & {
+type GcReclamationApprovalRecordSnapshot = Omit<
+  TimeAwareGcReclamationApprovalSummary,
+  'signature'
+> & {
   job_id: string;
   job_urn: string;
+  signature?: GcReclamationApprovalSignatureSnapshot;
 };
 
 const GC_JOB_PENDING_RECLAMATION_KEY = 'pending_reclamation';
 const GC_JOB_PENDING_RECLAMATION_APPROVAL_KEY = 'pending_reclamation_approval';
 const MAX_GC_JOB_RECLAMATION_VERSION = 10_000;
 const MAX_GC_JOB_RECLAMATION_APPROVAL_VERSION = 10_000;
-const GC_JOB_RECLAMATION_APPROVAL_RECORD_KEYS = [
+const GC_PENDING_APPROVAL_MANDATORY_KEYS = [
   'approval_version',
   'author',
   'decision',
   'execution_version',
+  'plan_digest',
+  'recorded_at',
+] as const;
+const GC_RECORD_APPROVAL_MANDATORY_KEYS = [
+  ...GC_PENDING_APPROVAL_MANDATORY_KEYS,
   'job_id',
   'job_urn',
-  'plan_digest',
-  'recorded_at',
-].join(',');
-const GC_JOB_RECLAMATION_APPROVAL_RECORD_WITH_NOTE_KEYS = [
-  'approval_version',
-  'author',
-  'decision',
-  'execution_version',
-  'job_id',
-  'job_urn',
-  'note',
-  'plan_digest',
-  'recorded_at',
-].join(',');
-const GC_PENDING_RECLAMATION_APPROVAL_BASE_KEYS = [
-  'approval_version',
-  'author',
-  'decision',
-  'execution_version',
-  'plan_digest',
-  'recorded_at',
-].join(',');
-const GC_PENDING_RECLAMATION_APPROVAL_WITH_NOTE_KEYS = [
-  'approval_version',
-  'author',
-  'decision',
-  'execution_version',
-  'note',
-  'plan_digest',
-  'recorded_at',
-].join(',');
+] as const;
+const GC_APPROVAL_OPTIONAL_KEYS = new Set(['note', 'signature']);
+
+function gcApprovalPropertyKeysValid(
+  properties: Record<string, unknown>,
+  mandatory: readonly string[],
+): boolean {
+  for (const key of mandatory) {
+    if (!Object.prototype.hasOwnProperty.call(properties, key)) return false;
+  }
+  for (const key of Object.keys(properties)) {
+    if (!mandatory.includes(key) && !GC_APPROVAL_OPTIONAL_KEYS.has(key)) {
+      return false;
+    }
+  }
+  return true;
+}
 const GC_JOB_RECLAMATION_RECORD_KEYS = [
   'author',
   'candidate_count',
@@ -4922,6 +5227,10 @@ type GcReclamationApprovalConfig = {
   mode: TimeAwareGcReclamationApprovalMode;
   quorum: number;
   policyId: string | null;
+  policyVersion: string | null;
+  policySha256: string | null;
+  requireSignatures: boolean;
+  allowedKeyRefs: string[];
 };
 
 function readGcReclamationApprovalConfig(
@@ -4965,25 +5274,146 @@ function readGcReclamationApprovalConfig(
     }
     policyId = rawPolicyId;
   }
+  const rawPolicyVersion = properties['reclamation_approval_policy_version'];
+  let policyVersion: string | null = null;
+  if (rawPolicyVersion !== undefined) {
+    if (
+      typeof rawPolicyVersion !== 'string' ||
+      rawPolicyVersion.length === 0 ||
+      rawPolicyVersion.length > 200 ||
+      hasLoneSurrogate(rawPolicyVersion)
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval policy version is invalid.',
+      );
+    }
+    policyVersion = rawPolicyVersion;
+  }
+  const rawPolicySha = properties['reclamation_approval_policy_sha256'];
+  let policySha256: string | null = null;
+  if (rawPolicySha !== undefined) {
+    if (typeof rawPolicySha !== 'string' || !SHA256_PATTERN.test(rawPolicySha)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval policy sha256 is invalid.',
+      );
+    }
+    policySha256 = rawPolicySha;
+  }
+  const rawRequireSignatures = properties['reclamation_approval_require_signatures'];
+  if (rawRequireSignatures !== undefined && typeof rawRequireSignatures !== 'boolean') {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job reclamation approval signature requirement is invalid.',
+    );
+  }
+  const requireSignatures = rawRequireSignatures === true;
+  const rawAllowed = properties['reclamation_approval_allowed_key_refs'];
+  let allowedKeyRefs: string[] = [];
+  if (rawAllowed !== undefined) {
+    if (!Array.isArray(rawAllowed) || rawAllowed.length === 0 || rawAllowed.length > 64) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval allowed key refs are invalid.',
+      );
+    }
+    const seen = new Set<string>();
+    for (const item of rawAllowed) {
+      if (
+        typeof item !== 'string' ||
+        item.length === 0 ||
+        item.length > 500 ||
+        hasLoneSurrogate(item) ||
+        seen.has(item)
+      ) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          'GC job reclamation approval allowed key refs are invalid.',
+        );
+      }
+      seen.add(item);
+    }
+    allowedKeyRefs = [...seen].sort();
+  }
   if (!required) {
-    if (quorum !== null || policyId !== null) {
+    if (
+      quorum !== null ||
+      policyId !== null ||
+      policyVersion !== null ||
+      policySha256 !== null ||
+      requireSignatures ||
+      rawAllowed !== undefined
+    ) {
       throw new TimeAwareRegistryError(
         conflictCode,
         'GC job reclamation approval configuration is inconsistent.',
       );
     }
-    return { required: false, mode: 'none', quorum: 0, policyId: null };
+    return {
+      required: false,
+      mode: 'none',
+      quorum: 0,
+      policyId: null,
+      policyVersion: null,
+      policySha256: null,
+      requireSignatures: false,
+      allowedKeyRefs: [],
+    };
+  }
+  if (policyId !== null && policyVersion !== null) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job reclamation approval cannot bind both a deployment policy id and a policy package version.',
+    );
+  }
+  if (policyVersion !== null) {
+    if (policySha256 === null || quorum === null) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation approval policy package is missing its snapshot.',
+      );
+    }
+  } else if (policySha256 !== null) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job reclamation approval policy sha256 is inconsistent.',
+    );
+  }
+  if (allowedKeyRefs.length > 0 && !requireSignatures) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job reclamation approval allowed key refs require signature enforcement.',
+    );
   }
   if (quorum !== null) {
-    return { required: true, mode: 'quorum', quorum, policyId };
+    return {
+      required: true,
+      mode: 'quorum',
+      quorum,
+      policyId,
+      policyVersion,
+      policySha256,
+      requireSignatures,
+      allowedKeyRefs,
+    };
   }
-  if (policyId !== null) {
+  if (policyId !== null || policyVersion !== null) {
     throw new TimeAwareRegistryError(
       conflictCode,
       'GC job reclamation approval policy is missing its quorum snapshot.',
     );
   }
-  return { required: true, mode: 'latest', quorum: 1, policyId: null };
+  return {
+    required: true,
+    mode: 'latest',
+    quorum: 1,
+    policyId: null,
+    policyVersion: null,
+    policySha256: null,
+    requireSignatures,
+    allowedKeyRefs: [],
+  };
 }
 
 function hasGcPendingReclamationApproval(properties: Record<string, unknown>): boolean {
@@ -5013,6 +5443,41 @@ function readGcJobReclamationApprovalRequired(
   return typeof raw === 'boolean' ? raw : null;
 }
 
+function parseGcReclamationApprovalSignatureSnapshot(
+  raw: unknown,
+): GcReclamationApprovalSignatureSnapshot | null {
+  if (!isPlainRecord(raw)) return null;
+  if (
+    Object.keys(raw).sort().join(',') !==
+    'algorithm,key_ref,payload_sha256,signature'
+  ) {
+    return null;
+  }
+  const key_ref = raw['key_ref'];
+  const algorithm = raw['algorithm'];
+  const signature = raw['signature'];
+  const payload_sha256 = raw['payload_sha256'];
+  if (
+    typeof key_ref !== 'string' ||
+    key_ref.length === 0 ||
+    key_ref.length > 500 ||
+    hasLoneSurrogate(key_ref) ||
+    typeof algorithm !== 'string' ||
+    algorithm.length === 0 ||
+    algorithm.length > 100 ||
+    hasLoneSurrogate(algorithm) ||
+    typeof signature !== 'string' ||
+    signature.length === 0 ||
+    signature.length > 20_000 ||
+    hasLoneSurrogate(signature) ||
+    typeof payload_sha256 !== 'string' ||
+    !SHA256_PATTERN.test(payload_sha256)
+  ) {
+    return null;
+  }
+  return { key_ref, algorithm, signature, payload_sha256 };
+}
+
 function parseGcReclamationApprovalFields(
   raw: Record<string, unknown>,
 ): GcPendingReclamationApproval | null {
@@ -5023,6 +5488,13 @@ function parseGcReclamationApprovalFields(
   const decision = raw['decision'];
   const recordedAt = raw['recorded_at'];
   const note = raw['note'];
+  const rawSignature = raw['signature'];
+  let signature: GcReclamationApprovalSignatureSnapshot | undefined;
+  if (rawSignature !== undefined) {
+    const parsedSignature = parseGcReclamationApprovalSignatureSnapshot(rawSignature);
+    if (!parsedSignature) return null;
+    signature = parsedSignature;
+  }
   if (
     typeof approvalVersion !== 'number' ||
     !Number.isSafeInteger(approvalVersion) ||
@@ -5053,6 +5525,7 @@ function parseGcReclamationApprovalFields(
     author,
     decision,
     ...(note !== undefined ? { note } : {}),
+    ...(signature !== undefined ? { signature } : {}),
     recorded_at: recordedAt,
   };
 }
@@ -5075,11 +5548,7 @@ function parseGcPendingReclamationApproval(
       'GC job pending reclamation approval state is invalid.',
     );
   }
-  const keys = Object.keys(raw).sort().join(',');
-  if (
-    keys !== GC_PENDING_RECLAMATION_APPROVAL_BASE_KEYS &&
-    keys !== GC_PENDING_RECLAMATION_APPROVAL_WITH_NOTE_KEYS
-  ) {
+  if (!gcApprovalPropertyKeysValid(raw, GC_PENDING_APPROVAL_MANDATORY_KEYS)) {
     throw new TimeAwareRegistryError(
       conflictCode,
       'GC job pending reclamation approval state is invalid.',
@@ -5115,11 +5584,7 @@ function parseGcJobReclamationApprovalRecord(
   if (node.entity_type !== 'GC_JOB_RECLAMATION_APPROVAL') return null;
   if (node.urn !== gcJobReclamationApprovalUrn(expected.jobId, expected.version)) return null;
   const properties = node.properties;
-  const keys = Object.keys(properties).sort().join(',');
-  if (
-    keys !== GC_JOB_RECLAMATION_APPROVAL_RECORD_KEYS &&
-    keys !== GC_JOB_RECLAMATION_APPROVAL_RECORD_WITH_NOTE_KEYS
-  ) {
+  if (!gcApprovalPropertyKeysValid(properties, GC_RECORD_APPROVAL_MANDATORY_KEYS)) {
     return null;
   }
   if (
@@ -5136,6 +5601,7 @@ function parseGcJobReclamationApprovalRecord(
 
 function approvalSummaryFromRecord(
   record: GcReclamationApprovalRecordSnapshot,
+  signatureVerified = false,
 ): TimeAwareGcReclamationApprovalSummary {
   return {
     approval_version: record.approval_version,
@@ -5144,8 +5610,43 @@ function approvalSummaryFromRecord(
     author: record.author,
     decision: record.decision,
     ...(record.note !== undefined ? { note: record.note } : {}),
+    ...(record.signature
+      ? {
+          signature: {
+            ...record.signature,
+            verified: signatureVerified,
+          },
+        }
+      : {}),
     recorded_at: record.recorded_at,
   };
+}
+
+function gcApprovalSignatureInputMatchesSnapshot(
+  snapshot: GcReclamationApprovalSignatureSnapshot | undefined,
+  input: TimeAwareGcJobReclamationApprovalInput['signature'],
+): boolean {
+  if (!snapshot && !input) return true;
+  if (!snapshot || !input) return false;
+  return (
+    snapshot.key_ref === input.key_ref &&
+    snapshot.algorithm === input.algorithm &&
+    snapshot.signature === input.signature
+  );
+}
+
+function gcApprovalSignatureSnapshotsEqual(
+  left: GcReclamationApprovalSignatureSnapshot | undefined,
+  right: GcReclamationApprovalSignatureSnapshot | undefined,
+): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return (
+    left.key_ref === right.key_ref &&
+    left.algorithm === right.algorithm &&
+    left.signature === right.signature &&
+    left.payload_sha256 === right.payload_sha256
+  );
 }
 
 function gcPendingReclamationApprovalMatchesInput(
@@ -5158,7 +5659,8 @@ function gcPendingReclamationApprovalMatchesInput(
     pending.plan_digest === input.expected_plan_digest &&
     pending.author === input.author &&
     pending.decision === input.decision &&
-    pending.note === input.note
+    pending.note === input.note &&
+    gcApprovalSignatureInputMatchesSnapshot(pending.signature, input.signature)
   );
 }
 
@@ -5171,7 +5673,8 @@ function gcApprovalRecordMatchesDecision(
     record.plan_digest === input.expected_plan_digest &&
     record.author === input.author &&
     record.decision === input.decision &&
-    record.note === input.note
+    record.note === input.note &&
+    gcApprovalSignatureInputMatchesSnapshot(record.signature, input.signature)
   );
 }
 
@@ -5186,7 +5689,36 @@ function gcApprovalRecordMatchesPending(
     record.author === pending.author &&
     record.decision === pending.decision &&
     record.note === pending.note &&
+    gcApprovalSignatureSnapshotsEqual(record.signature, pending.signature) &&
     record.recorded_at === pending.recorded_at
+  );
+}
+
+function isValidGcApprovalSignatureInput(
+  signature: TimeAwareGcJobReclamationApprovalInput['signature'],
+): boolean {
+  if (!isPlainRecord(signature)) return false;
+  if (
+    Object.keys(signature).sort().join(',') !== 'algorithm,key_ref,signature'
+  ) {
+    return false;
+  }
+  const keyRef = signature['key_ref'];
+  const algorithm = signature['algorithm'];
+  const value = signature['signature'];
+  return (
+    typeof keyRef === 'string' &&
+    keyRef.length > 0 &&
+    keyRef.length <= 500 &&
+    !hasLoneSurrogate(keyRef) &&
+    typeof algorithm === 'string' &&
+    algorithm.length > 0 &&
+    algorithm.length <= 100 &&
+    !hasLoneSurrogate(algorithm) &&
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 20_000 &&
+    !hasLoneSurrogate(value)
   );
 }
 

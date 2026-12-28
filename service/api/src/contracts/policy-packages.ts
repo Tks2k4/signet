@@ -2,6 +2,38 @@ import { z } from 'zod';
 
 export const PolicyShapesFormatSchema = z.enum(['legacy-json-v1', 'shacl-turtle']);
 
+export const ReclamationApprovalRuleInputSchema = z
+  .object({
+    quorum: z.number().int().min(1).max(10),
+    require_signed_approvals: z.boolean().optional(),
+    allowed_approver_key_refs: z.array(z.string().min(1).max(500)).min(1).max(64).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.allowed_approver_key_refs) {
+      if (new Set(value.allowed_approver_key_refs).size !== value.allowed_approver_key_refs.length) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['allowed_approver_key_refs'],
+          message: 'allowed_approver_key_refs must not contain duplicates.',
+        });
+      }
+      if (value.require_signed_approvals !== true) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['allowed_approver_key_refs'],
+          message: 'allowed_approver_key_refs requires require_signed_approvals=true.',
+        });
+      }
+    }
+  });
+
+export const ReclamationApprovalRuleDetailsSchema = z.object({
+  quorum: z.number().int().min(1).max(10),
+  require_signed_approvals: z.boolean(),
+  allowed_approver_key_refs: z.array(z.string().min(1).max(500)).optional(),
+});
+
 const CreateGateFieldsSchema = {
   require_human_review: z.boolean().optional(),
   require_validation: z.boolean().optional(),
@@ -25,6 +57,7 @@ export const CreatePolicyPackageInputSchema = z
      */
     shapes_format: z.literal('shacl-turtle').optional(),
     description: z.string().min(1).max(2_000).optional(),
+    reclamation_approval: ReclamationApprovalRuleInputSchema.optional(),
     ...CreateGateFieldsSchema,
   })
   .superRefine((value, ctx) => {
@@ -69,6 +102,7 @@ export const PolicyPackageDetailsSchema = z.object({
   shapes_format: PolicyShapesFormatSchema,
   shapes: z.unknown(),
   gates: PolicyPackageGatesSchema.nullable(),
+  reclamation_approval: ReclamationApprovalRuleDetailsSchema.nullable(),
 });
 
 export const ListPolicyPackagesOutputSchema = z.object({

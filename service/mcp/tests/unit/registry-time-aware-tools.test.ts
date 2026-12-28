@@ -290,6 +290,10 @@ const gcJobReclamationPreview = {
   approval_quorum: 2,
   approval_approvers: ['bob', 'carol'],
   approval_policy_id: 'release-quorum',
+  approval_policy_version: null,
+  approval_policy_sha256: null,
+  approval_require_signatures: false,
+  approval_allowed_key_refs: [],
   approval_satisfied: true,
   approval: {
     approval_version: 1,
@@ -777,6 +781,23 @@ describe('time-aware tool schemas', () => {
       { ...gcJobReclamationPreview, approval_quorum: 11 },
       { ...gcJobReclamationPreview, approval_approvers: [1] },
       { ...gcJobReclamationPreview, approval_policy_id: '' },
+      { ...gcJobReclamationPreview, approval_policy_version: '' },
+      { ...gcJobReclamationPreview, approval_policy_sha256: 'bad' },
+      { ...gcJobReclamationPreview, approval_require_signatures: 'yes' },
+      { ...gcJobReclamationPreview, approval_allowed_key_refs: [1] },
+      {
+        ...gcJobReclamationPreview,
+        approval: {
+          ...gcJobReclamationPreview.approval,
+          signature: {
+            key_ref: '',
+            algorithm: 'ed25519',
+            signature: 'base64:AAAA',
+            payload_sha256: 'a'.repeat(64),
+            verified: true,
+          },
+        },
+      },
       { ...gcJobReclamationPreview, guard_blockers: [{ sha256: 'bad', code: 'X', detail: 'd' }] },
       {
         ...gcJobReclamationPreview,

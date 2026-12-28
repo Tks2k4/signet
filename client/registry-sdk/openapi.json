@@ -9566,6 +9566,32 @@
                               "require_pqc_signature",
                               "required_ontology_version"
                             ]
+                          },
+                          "reclamation_approval": {
+                            "type": "object",
+                            "nullable": true,
+                            "properties": {
+                              "quorum": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 10
+                              },
+                              "require_signed_approvals": {
+                                "type": "boolean"
+                              },
+                              "allowed_approver_key_refs": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 500
+                                }
+                              }
+                            },
+                            "required": [
+                              "quorum",
+                              "require_signed_approvals"
+                            ]
                           }
                         },
                         "required": [
@@ -9575,7 +9601,8 @@
                           "created_by",
                           "created_at",
                           "shapes_format",
-                          "gates"
+                          "gates",
+                          "reclamation_approval"
                         ]
                       }
                     }
@@ -9649,6 +9676,33 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 2000
+                  },
+                  "reclamation_approval": {
+                    "type": "object",
+                    "properties": {
+                      "quorum": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10
+                      },
+                      "require_signed_approvals": {
+                        "type": "boolean"
+                      },
+                      "allowed_approver_key_refs": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "minItems": 1,
+                        "maxItems": 64
+                      }
+                    },
+                    "required": [
+                      "quorum"
+                    ],
+                    "additionalProperties": false
                   },
                   "require_human_review": {
                     "type": "boolean"
@@ -9917,6 +9971,32 @@
                         "require_pqc_signature",
                         "required_ontology_version"
                       ]
+                    },
+                    "reclamation_approval": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "quorum": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 10
+                        },
+                        "require_signed_approvals": {
+                          "type": "boolean"
+                        },
+                        "allowed_approver_key_refs": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                          }
+                        }
+                      },
+                      "required": [
+                        "quorum",
+                        "require_signed_approvals"
+                      ]
                     }
                   },
                   "required": [
@@ -9926,7 +10006,8 @@
                     "created_by",
                     "created_at",
                     "shapes_format",
-                    "gates"
+                    "gates",
+                    "reclamation_approval"
                   ]
                 }
               }
@@ -47084,6 +47165,14 @@
                     "minLength": 1,
                     "maxLength": 100,
                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+                  },
+                  "reclamation_approval_policy_version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "reclamation_approval_require_signatures": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -47703,6 +47792,28 @@
                       "minLength": 1,
                       "maxLength": 100
                     },
+                    "approval_policy_version": {
+                      "type": "string",
+                      "nullable": true,
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "approval_policy_sha256": {
+                      "type": "string",
+                      "nullable": true,
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "approval_require_signatures": {
+                      "type": "boolean"
+                    },
+                    "approval_allowed_key_refs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      }
+                    },
                     "approval_satisfied": {
                       "type": "boolean"
                     },
@@ -47739,6 +47850,40 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 1000
+                        },
+                        "signature": {
+                          "type": "object",
+                          "properties": {
+                            "key_ref": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 500
+                            },
+                            "algorithm": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 100
+                            },
+                            "signature": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 20000
+                            },
+                            "payload_sha256": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            },
+                            "verified": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "key_ref",
+                            "algorithm",
+                            "signature",
+                            "payload_sha256",
+                            "verified"
+                          ]
                         },
                         "recorded_at": {
                           "type": "string"
@@ -47892,6 +48037,10 @@
                     "approval_quorum",
                     "approval_approvers",
                     "approval_policy_id",
+                    "approval_policy_version",
+                    "approval_policy_sha256",
+                    "approval_require_signatures",
+                    "approval_allowed_key_refs",
                     "approval_satisfied",
                     "approval",
                     "candidate_blobs",
@@ -48851,6 +49000,32 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1000
+                  },
+                  "signature": {
+                    "type": "object",
+                    "properties": {
+                      "key_ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "algorithm": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                      },
+                      "signature": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 20000
+                      }
+                    },
+                    "required": [
+                      "key_ref",
+                      "algorithm",
+                      "signature"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [

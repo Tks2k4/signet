@@ -1,4 +1,7 @@
-export const MAX_GC_RECLAMATION_APPROVAL_QUORUM = 10;
+import { canonicalJsonString } from '../services/canonical-json.js';
+import { MAX_GC_RECLAMATION_APPROVAL_QUORUM } from '../services/gc-reclamation-approval-rule.js';
+
+export { MAX_GC_RECLAMATION_APPROVAL_QUORUM };
 export const GC_RECLAMATION_APPROVAL_POLICY_ID_PATTERN =
   /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 
@@ -84,4 +87,56 @@ export function parseGcReclamationApprovalPolicies(
     };
   }
   return policies;
+}
+
+export type GcReclamationApprovalPolicyPackage = {
+  policy_version: string;
+  policy_sha256: string;
+  quorum: number;
+  require_signed_approvals: boolean;
+  allowed_approver_key_refs?: string[];
+};
+
+export type GcReclamationApprovalPolicyPackageResolver = (
+  policyVersion: string,
+) => Promise<GcReclamationApprovalPolicyPackage | null>;
+
+export type GcReclamationApprovalKeyResolutionInput = {
+  key_ref: string;
+  at: string;
+  require_current: boolean;
+};
+
+export type GcReclamationApprovalKeyMaterial = {
+  algorithm: string;
+  public_key_pem: string;
+};
+
+export type GcReclamationApprovalKeyResolver = (
+  input: GcReclamationApprovalKeyResolutionInput,
+) => Promise<GcReclamationApprovalKeyMaterial | null>;
+
+/**
+ * Canonical bytes signed for GC reclamation approval evidence. Clients sign
+ * the UTF-8 canonical JSON of this object (JCS) with a trusted key; the
+ * server verifies it at submission and re-verifies it when gating previews
+ * and reclamation.
+ */
+export function gcReclamationApprovalSignaturePayload(input: {
+  job_id: string;
+  author: string;
+  decision: 'approved' | 'rejected';
+  expected_execution_version: number;
+  expected_plan_digest: string;
+  note?: string;
+}): string {
+  return canonicalJsonString({
+    type: 'signet.gc-reclamation-approval.v1',
+    job_id: input.job_id,
+    author: input.author,
+    decision: input.decision,
+    expected_execution_version: input.expected_execution_version,
+    expected_plan_digest: input.expected_plan_digest,
+    ...(input.note !== undefined ? { note: input.note } : {}),
+  });
 }

@@ -1798,6 +1798,24 @@ export type CreatePolicyPackageInput = {
   require_pqc_signature?: boolean;
   /** Certification gate requiring this exact ontology package version. */
   required_ontology_version?: string;
+  /**
+   * Optional GC reclamation approval rule stored as policy-package envelope
+   * metadata (for both legacy JSON and authored Turtle policies). Jobs can
+   * bind this policy version to snapshot the quorum/signature requirements.
+   */
+  reclamation_approval?: RegistryPolicyReclamationApprovalRuleInput;
+};
+
+export type RegistryPolicyReclamationApprovalRuleInput = {
+  quorum: number;
+  require_signed_approvals?: boolean;
+  allowed_approver_key_refs?: string[];
+};
+
+export type RegistryPolicyReclamationApprovalRule = {
+  quorum: number;
+  require_signed_approvals: boolean;
+  allowed_approver_key_refs?: string[];
 };
 
 // Policy simulation (build plan 3.3b): dry-run a registered policy package
@@ -1889,6 +1907,8 @@ export type RegistryPolicyPackageDetails = {
   shapes: unknown;
   /** Normalized gates parsed from the digest-verified CAS envelope; null when unreadable. */
   gates: RegistryPolicyPackageGates | null;
+  /** Normalized GC reclamation approval rule from the digest-verified envelope; null when absent/unreadable. */
+  reclamation_approval: RegistryPolicyReclamationApprovalRule | null;
 };
 
 export type OntologyPackageFormat = 'legacy-json-v1' | 'owl-turtle';

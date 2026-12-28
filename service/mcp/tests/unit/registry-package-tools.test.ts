@@ -76,6 +76,7 @@ const policyPackage = {
     require_pqc_signature: false,
     required_ontology_version: null,
   },
+  reclamation_approval: null,
 };
 
 const simulation = {
@@ -246,7 +247,18 @@ describe('governance package tool schemas', () => {
     ).toBe(true);
     expect(
       RegistryListPolicyPackagesOutputSchema.safeParse({
-        policy_packages: [policyPackage, { ...policyPackage, gates: null }],
+        policy_packages: [
+          policyPackage,
+          { ...policyPackage, gates: null },
+          {
+            ...policyPackage,
+            reclamation_approval: {
+              quorum: 2,
+              require_signed_approvals: true,
+              allowed_approver_key_refs: ['kms://gc/bob'],
+            },
+          },
+        ],
       }).success,
     ).toBe(true);
     expect(
@@ -266,6 +278,8 @@ describe('governance package tool schemas', () => {
       { ...policyPackage, gates: { ...policyPackage.gates, required_ontology_version: undefined } },
       { ...policyPackage, sha256: undefined },
       { ...policyPackage, policy_version: 1 },
+      { ...policyPackage, reclamation_approval: { quorum: 0, require_signed_approvals: true } },
+      { ...policyPackage, reclamation_approval: { quorum: 1, require_signed_approvals: 'yes' } },
     ]) {
       expect(RegistryGetPolicyPackageOutputSchema.safeParse(payload).success).toBe(false);
     }

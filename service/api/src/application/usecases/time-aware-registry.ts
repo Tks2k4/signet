@@ -246,6 +246,7 @@ export class TimeAwareRegistryUseCase {
       expected_execution_version: input.expected_execution_version,
       expected_plan_digest: input.expected_plan_digest,
       ...(input.note !== undefined ? { note: input.note } : {}),
+      ...(input.signature !== undefined ? { signature: input.signature } : {}),
     });
   }
 
@@ -267,6 +268,8 @@ export class TimeAwareRegistryUseCase {
     reclamation_approval_required?: boolean;
     reclamation_approval_quorum?: number;
     reclamation_approval_policy_id?: string;
+    reclamation_approval_policy_version?: string;
+    reclamation_approval_require_signatures?: boolean;
   }) {
     return await this.registry.createGcJob({
       job_id: input.job_id,
@@ -281,6 +284,15 @@ export class TimeAwareRegistryUseCase {
         : {}),
       ...(typeof input.reclamation_approval_policy_id === 'string'
         ? { reclamation_approval_policy_id: input.reclamation_approval_policy_id }
+        : {}),
+      ...(typeof input.reclamation_approval_policy_version === 'string'
+        ? { reclamation_approval_policy_version: input.reclamation_approval_policy_version }
+        : {}),
+      ...(typeof input.reclamation_approval_require_signatures === 'boolean'
+        ? {
+            reclamation_approval_require_signatures:
+              input.reclamation_approval_require_signatures,
+          }
         : {}),
     });
   }

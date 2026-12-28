@@ -1021,6 +1021,14 @@ export type TimeAwareGcReclamationGuardBlocker = {
   detail: string;
 };
 
+export type TimeAwareGcReclamationApprovalSignature = {
+  key_ref: string;
+  algorithm: string;
+  signature: string;
+  payload_sha256: string;
+  verified: boolean;
+};
+
 export type TimeAwareGcReclamationApprovalSummary = {
   approval_version: number;
   execution_version: number;
@@ -1028,6 +1036,7 @@ export type TimeAwareGcReclamationApprovalSummary = {
   author: string;
   decision: 'approved' | 'rejected';
   note?: string;
+  signature?: TimeAwareGcReclamationApprovalSignature;
   recorded_at: string;
 };
 
@@ -1042,6 +1051,10 @@ export type TimeAwareGcJobReclamationPreview = {
   approval_quorum: number;
   approval_approvers: string[];
   approval_policy_id: string | null;
+  approval_policy_version: string | null;
+  approval_policy_sha256: string | null;
+  approval_require_signatures: boolean;
+  approval_allowed_key_refs: string[];
   approval_satisfied: boolean;
   approval: TimeAwareGcReclamationApprovalSummary | null;
   candidate_blobs: TimeAwareGcReclamationCandidate[];
@@ -1391,6 +1404,12 @@ export type PolicyPackageGates = {
   required_ontology_version: string | null;
 };
 
+export type PolicyReclamationApprovalRule = {
+  quorum: number;
+  require_signed_approvals: boolean;
+  allowed_approver_key_refs?: string[];
+};
+
 export type PolicyPackageDetails = {
   artifact_urn: string;
   sha256: string;
@@ -1401,6 +1420,7 @@ export type PolicyPackageDetails = {
   shapes_format: 'legacy-json-v1' | 'shacl-turtle';
   shapes: unknown;
   gates: PolicyPackageGates | null;
+  reclamation_approval?: PolicyReclamationApprovalRule | null;
 };
 
 // Publication gate hints (build plan 3.3c): the read-only mirror of the

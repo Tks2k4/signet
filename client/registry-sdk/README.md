@@ -99,15 +99,17 @@ const log = await client.getTransparencyLog('registry-governance-dev');
 - `listGcJobs()`
 - `getGcJob(jobId)` — GC job summary and linked retention roots
 - `listGcJobExecutions(jobId)` — GC job summary plus version-sorted immutable plan-only execution history
+- `getGcJobReclamationPreview(jobId)` — read-only guarded reclamation preview (candidates, blockers, guard blockers, grace state, plan digest)
+- `listGcJobReclamations(jobId)` — version-sorted immutable GC reclamation attempt history
 
 These wrap the anonymous read-only `/v1/time-aware/*` management reads
 (temporal filters over commit and pointer metadata, navigation details,
 version-sorted ref and workspace lifecycle history, manifest/GC job details,
-GC job execution history, retention-root analysis, GC plan preview, and GC job
-summaries). List filters
+GC job execution history, GC reclamation preview and attempt history,
+retention-root analysis, GC plan preview, and GC job summaries). List filters
 require both pointer metadata and target/base commit visibility; detail reads
 return 404 outside visibility. They never create commits, workspaces, or GC
-jobs and never execute GC.
+jobs and never execute or reclaim GC.
 
 ### Discovery
 - `search({ query, type?, mode?, sort?, connector?, namespace_id?, limit? })` — keyword substring or deterministic semantic search; semantic results include bounded ontology-expansion evidence when the skill's active version binds a skill-area ontology

@@ -97,6 +97,14 @@ import {
   RegistryListGcJobExecutionsInputSchema,
   RegistryListGcJobExecutionsOutputSchema,
 } from '../../src/contracts/tools/registry-list-gc-job-executions.js';
+import {
+  RegistryGetGcJobReclamationPreviewInputSchema,
+  RegistryGetGcJobReclamationPreviewOutputSchema,
+} from '../../src/contracts/tools/registry-get-gc-job-reclamation-preview.js';
+import {
+  RegistryListGcJobReclamationsInputSchema,
+  RegistryListGcJobReclamationsOutputSchema,
+} from '../../src/contracts/tools/registry-list-gc-job-reclamations.js';
 import { ErrorCode } from '../../src/domain/errors/error-codes.js';
 import { ToolRegistry } from '../../src/domain/tools/tool-registry.js';
 import { InMemoryRegistryConnector } from '../../src/infrastructure/registry/inmemory-registry-connector.js';
@@ -258,6 +266,65 @@ const gcJobExecutions = {
       candidate_blob_count: 0,
       protected_blob_count: 1,
       blocker_count: 1,
+    }),
+  ],
+};
+
+const gcJobReclamationPreview = {
+  gc_job: summary(JOB, {
+    job_id: 'job-1',
+    status: 'completed',
+    execution_version: 1,
+    reclamation_version: 0,
+  }),
+  execution_version: 1,
+  reclamation_version: 0,
+  plan_digest: 'a'.repeat(64),
+  reclaimable: true,
+  candidate_blobs: [
+    {
+      urn: `urn:sg:artifact-blob:sha256:${'b'.repeat(64)}`,
+      sha256: 'b'.repeat(64),
+      size_bytes: 12,
+    },
+  ],
+  candidate_count: 1,
+  candidate_bytes: 12,
+  blockers: gcPlan.blockers,
+  guard_blockers: [
+    {
+      sha256: 'c'.repeat(64),
+      code: 'REFERENCED',
+      detail: 'Referenced by 1 graph record(s).',
+    },
+  ],
+  grace_period_days: 0,
+  grace_period_elapsed: true,
+};
+
+const gcJobReclamations = {
+  gc_job: summary(JOB, {
+    job_id: 'job-1',
+    status: 'reclaimed',
+    execution_version: 1,
+    reclamation_version: 1,
+  }),
+  reclamation_version: 1,
+  reclamations: [
+    summary('urn:sg:gc-job-reclamation:job-1:v1', {
+      job_id: 'job-1',
+      job_urn: JOB,
+      reclamation_version: 1,
+      source_execution_version: 1,
+      plan_digest: 'a'.repeat(64),
+      author: 'bob',
+      recorded_at: '2026-03-10T00:00:00Z',
+      status: 'succeeded',
+      candidate_count: 1,
+      deleted_count: 1,
+      not_found_count: 0,
+      failed_count: 0,
+      reclaimed_bytes: 12,
     }),
   ],
 };
@@ -521,10 +588,14 @@ describe('time-aware tool schemas', () => {
     for (const payload of [{ job_id: 'job-1' }, { job_id: 'x'.repeat(500) }]) {
       expect(RegistryGetGcJobInputSchema.safeParse(payload).success).toBe(true);
       expect(RegistryListGcJobExecutionsInputSchema.safeParse(payload).success).toBe(true);
+      expect(RegistryGetGcJobReclamationPreviewInputSchema.safeParse(payload).success).toBe(true);
+      expect(RegistryListGcJobReclamationsInputSchema.safeParse(payload).success).toBe(true);
     }
     for (const payload of [{}, { job_id: '' }, { job_id: 'x'.repeat(501) }]) {
       expect(RegistryGetGcJobInputSchema.safeParse(payload).success).toBe(false);
       expect(RegistryListGcJobExecutionsInputSchema.safeParse(payload).success).toBe(false);
+      expect(RegistryGetGcJobReclamationPreviewInputSchema.safeParse(payload).success).toBe(false);
+      expect(RegistryListGcJobReclamationsInputSchema.safeParse(payload).success).toBe(false);
     }
   });
 
@@ -567,6 +638,12 @@ describe('time-aware tool schemas', () => {
       }).success,
     ).toBe(true);
     expect(RegistryListGcJobExecutionsOutputSchema.safeParse(gcJobExecutions).success).toBe(true);
+    expect(
+      RegistryGetGcJobReclamationPreviewOutputSchema.safeParse(gcJobReclamationPreview).success,
+    ).toBe(true);
+    expect(RegistryListGcJobReclamationsOutputSchema.safeParse(gcJobReclamations).success).toBe(
+      true,
+    );
 
     for (const payload of [
       null,
@@ -637,6 +714,30 @@ describe('time-aware tool schemas', () => {
         executions: [{ urn: 1, properties: {} }],
       }).success,
     ).toBe(false);
+    for (const payload of [
+      { ...gcJobReclamationPreview, plan_digest: 'not-a-digest' },
+      { ...gcJobReclamationPreview, grace_period_days: -1 },
+      { ...gcJobReclamationPreview, candidate_blobs: [{ urn: 'x', sha256: 'bad', size_bytes: 1 }] },
+      { ...gcJobReclamationPreview, guard_blockers: [{ sha256: 'bad', code: 'X', detail: 'd' }] },
+      {
+        ...gcJobReclamationPreview,
+        blockers: [{ ...gcPlan.blockers[0], blocker_kind: 'OTHER' }],
+      },
+    ]) {
+      expect(RegistryGetGcJobReclamationPreviewOutputSchema.safeParse(payload).success).toBe(false);
+    }
+    expect(
+      RegistryListGcJobReclamationsOutputSchema.safeParse({
+        ...gcJobReclamations,
+        reclamation_version: -1,
+      }).success,
+    ).toBe(false);
+    expect(
+      RegistryListGcJobReclamationsOutputSchema.safeParse({
+        ...gcJobReclamations,
+        reclamations: [{ urn: 1, properties: {} }],
+      }).success,
+    ).toBe(false);
   });
 
   it('emits JSON Schema for every input and output contract', () => {
@@ -677,6 +778,10 @@ describe('time-aware tool schemas', () => {
       RegistryGetGcJobOutputSchema,
       RegistryListGcJobExecutionsInputSchema,
       RegistryListGcJobExecutionsOutputSchema,
+      RegistryGetGcJobReclamationPreviewInputSchema,
+      RegistryGetGcJobReclamationPreviewOutputSchema,
+      RegistryListGcJobReclamationsInputSchema,
+      RegistryListGcJobReclamationsOutputSchema,
     ]) {
       expect(z.toJSONSchema(schema)).toBeTypeOf('object');
     }
@@ -712,7 +817,7 @@ describe('time-aware read core factory', () => {
 });
 
 describe('time-aware tool registry metadata', () => {
-  it('registers eighteen READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
+  it('registers twenty READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
     const registry = ToolRegistry.buildDefault();
     const names = registry.list().map((entry) => entry.name);
     const graphSubgraph = names.indexOf('registry.get_graph_subgraph');
@@ -735,6 +840,8 @@ describe('time-aware tool registry metadata', () => {
       'registry.list_gc_jobs',
       'registry.get_gc_job',
       'registry.list_gc_job_executions',
+      'registry.get_gc_job_reclamation_preview',
+      'registry.list_gc_job_reclamations',
     ] as const;
     expected.forEach((name, index) => {
       expect(names.indexOf(name)).toBe(graphSubgraph + 1 + index);
@@ -746,7 +853,7 @@ describe('time-aware tool registry metadata', () => {
       expect(description, name).toContain('read-only');
       expect(description, name).toContain('no writes');
     });
-    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 19);
+    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 21);
     expect(registry.get('registry.get_commit')?.description).toContain('COMMIT_NOT_FOUND');
     expect(registry.get('registry.get_ref')?.description).toContain('REF_NOT_FOUND');
     expect(registry.get('registry.list_ref_history')?.description).toContain('REF_NOT_FOUND');
@@ -769,6 +876,12 @@ describe('time-aware tool registry metadata', () => {
     expect(registry.get('registry.get_gc_job')?.description).toContain('GC_JOB_NOT_FOUND');
     expect(registry.get('registry.list_gc_job_executions')?.description).toContain(
       'GC_JOB_NOT_FOUND',
+    );
+    expect(registry.get('registry.get_gc_job_reclamation_preview')?.description).toContain(
+      'GC_JOB_RECLAMATION_CONFLICT',
+    );
+    expect(registry.get('registry.list_gc_job_reclamations')?.description).toContain(
+      'GC_JOB_RECLAMATION_CONFLICT',
     );
   });
 });
@@ -811,6 +924,8 @@ describe('RegistryServiceConnector time-aware reads', () => {
         retention_roots: [summary(ROOT_1)],
       })),
       getGcJobExecutions: vi.fn(async () => gcJobExecutions),
+      getGcJobReclamationPreview: vi.fn(async () => gcJobReclamationPreview),
+      getGcJobReclamations: vi.fn(async () => gcJobReclamations),
     };
     const connector = makeServiceConnector(timeAware);
 
@@ -940,6 +1055,14 @@ describe('RegistryServiceConnector time-aware reads', () => {
       connector.listGcJobExecutions({ job_id: 'job-1' }, ctx),
     ).resolves.toEqual(gcJobExecutions);
     expect(timeAware.getGcJobExecutions).toHaveBeenCalledWith({ gc_job_urn: JOB });
+    await expect(
+      connector.getGcJobReclamationPreview({ job_id: 'job-1' }, ctx),
+    ).resolves.toEqual(gcJobReclamationPreview);
+    expect(timeAware.getGcJobReclamationPreview).toHaveBeenCalledWith({ gc_job_urn: JOB });
+    await expect(
+      connector.listGcJobReclamations({ job_id: 'job-1' }, ctx),
+    ).resolves.toEqual(gcJobReclamations);
+    expect(timeAware.getGcJobReclamations).toHaveBeenCalledWith({ gc_job_urn: JOB });
   });
 
   it('maps missing time-aware entities to explicit 404 errors', async () => {
@@ -955,6 +1078,8 @@ describe('RegistryServiceConnector time-aware reads', () => {
       previewGcPlan: vi.fn(async () => null),
       getGcJobDetails: vi.fn(async () => null),
       getGcJobExecutions: vi.fn(async () => null),
+      getGcJobReclamationPreview: vi.fn(async () => null),
+      getGcJobReclamations: vi.fn(async () => null),
     });
 
     for (const [call, code, message] of [
@@ -1013,6 +1138,16 @@ describe('RegistryServiceConnector time-aware reads', () => {
         ErrorCode.GcJobNotFound,
         'GC job not found.',
       ],
+      [
+        () => connector.getGcJobReclamationPreview({ job_id: 'missing' }, ctx),
+        ErrorCode.GcJobNotFound,
+        'GC job not found.',
+      ],
+      [
+        () => connector.listGcJobReclamations({ job_id: 'missing' }, ctx),
+        ErrorCode.GcJobNotFound,
+        'GC job not found.',
+      ],
     ] as const) {
       await expect(call()).rejects.toMatchObject({ code, httpStatus: 404, safeMessage: message });
     }
@@ -1046,6 +1181,29 @@ describe('RegistryServiceConnector time-aware reads', () => {
       httpStatus: 409,
       safeMessage: 'GC job execution state is inconsistent.',
     });
+  });
+
+  it('maps GC reclamation state corruption to GC_JOB_RECLAMATION_CONFLICT', async () => {
+    const conflict = async () => {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_CONFLICT',
+        'GC job reclamation state is inconsistent.',
+      );
+    };
+    const connector = makeServiceConnector({
+      getGcJobReclamationPreview: vi.fn(conflict),
+      getGcJobReclamations: vi.fn(conflict),
+    });
+    for (const call of [
+      () => connector.getGcJobReclamationPreview({ job_id: 'job-1' }, ctx),
+      () => connector.listGcJobReclamations({ job_id: 'job-1' }, ctx),
+    ]) {
+      await expect(call()).rejects.toMatchObject({
+        code: ErrorCode.GcJobReclamationConflict,
+        httpStatus: 409,
+        safeMessage: 'GC job reclamation state is inconsistent.',
+      });
+    }
   });
 });
 
@@ -1167,6 +1325,25 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
       execution_version: 0,
       executions: [],
     });
+    const reclaimPreview = RegistryGetGcJobReclamationPreviewOutputSchema.parse(
+      await connector.getGcJobReclamationPreview({ job_id: 'job-1' }, ctx),
+    );
+    expect(reclaimPreview).toMatchObject({
+      gc_job: { urn: JOB },
+      execution_version: 0,
+      reclamation_version: 0,
+      reclaimable: false,
+      candidate_count: 0,
+      candidate_bytes: 0,
+    });
+    expect(reclaimPreview.plan_digest).toMatch(/^[0-9a-f]{64}$/);
+    await expect(
+      connector.listGcJobReclamations({ job_id: 'job-1' }, ctx),
+    ).resolves.toMatchObject({
+      gc_job: { urn: JOB },
+      reclamation_version: 0,
+      reclamations: [],
+    });
 
     const analyzed = RegistryAnalyzeRetentionRootOutputSchema.parse(
       await connector.analyzeRetentionRoot({ root_id: 'root-1' }, ctx),
@@ -1229,6 +1406,14 @@ describe('InMemoryRegistryConnector time-aware reads', () => {
         () => connector.listGcJobExecutions({ job_id: 'missing' }, ctx),
         ErrorCode.GcJobNotFound,
       ],
+      [
+        () => connector.getGcJobReclamationPreview({ job_id: 'missing' }, ctx),
+        ErrorCode.GcJobNotFound,
+      ],
+      [
+        () => connector.listGcJobReclamations({ job_id: 'missing' }, ctx),
+        ErrorCode.GcJobNotFound,
+      ],
     ] as const) {
       await expect(call()).rejects.toMatchObject({ code, httpStatus: 404 });
     }
@@ -1270,6 +1455,8 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     listGcJobs: vi.fn(),
     getGcJob: vi.fn(),
     listGcJobExecutions: vi.fn(),
+    getGcJobReclamationPreview: vi.fn(),
+    listGcJobReclamations: vi.fn(),
     listTasks: vi.fn(),
     getTask: vi.fn(),
     verifyPublication: vi.fn(),
@@ -1457,6 +1644,18 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       raw_input: { job_id: 'job-1' },
       result: gcJobExecutions,
     },
+    {
+      tool_name: 'registry.get_gc_job_reclamation_preview',
+      connector_key: 'getGcJobReclamationPreview' as const,
+      raw_input: { job_id: 'job-1' },
+      result: gcJobReclamationPreview,
+    },
+    {
+      tool_name: 'registry.list_gc_job_reclamations',
+      connector_key: 'listGcJobReclamations' as const,
+      raw_input: { job_id: 'job-1' },
+      result: gcJobReclamations,
+    },
   ];
 
   for (const testCase of cases) {
@@ -1512,6 +1711,12 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       ['registry.list_gc_job_executions', {}],
       ['registry.list_gc_job_executions', { job_id: '' }],
       ['registry.list_gc_job_executions', { job_id: 'x'.repeat(501) }],
+      ['registry.get_gc_job_reclamation_preview', {}],
+      ['registry.get_gc_job_reclamation_preview', { job_id: '' }],
+      ['registry.get_gc_job_reclamation_preview', { job_id: 'x'.repeat(501) }],
+      ['registry.list_gc_job_reclamations', {}],
+      ['registry.list_gc_job_reclamations', { job_id: '' }],
+      ['registry.list_gc_job_reclamations', { job_id: 'x'.repeat(501) }],
     ] as const) {
       const { useCase, policy, connector, audit } = makeExecuteUseCase();
       await expect(

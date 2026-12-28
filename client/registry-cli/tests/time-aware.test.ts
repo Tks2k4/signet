@@ -197,6 +197,20 @@ describe('time-aware CLI parsing', () => {
       action: 'gc-jobs-executions',
       args: { 'job-id': 'job/1' },
     });
+    expect(
+      parseArgs(['time-aware', 'gc-jobs', 'reclamation-preview', '--job-id', 'job/1']),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'gc-jobs-reclamation-preview',
+      args: { 'job-id': 'job/1' },
+    });
+    expect(
+      parseArgs(['time-aware', 'gc-jobs', 'reclamations', '--job-id', 'job/1']),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'gc-jobs-reclamations',
+      args: { 'job-id': 'job/1' },
+    });
   });
 
   it('rejects malformed time-aware command shapes', () => {
@@ -255,6 +269,8 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
     await client.listGcJobs();
     await client.getGcJob('job/1');
     await client.listGcJobExecutions('job/1');
+    await client.getGcJobReclamationPreview('job/1');
+    await client.listGcJobReclamations('job/1');
 
     expect(calls.map((call) => call.url)).toEqual([
       'https://api.example.test/v1/time-aware/commits',
@@ -276,6 +292,8 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       'https://api.example.test/v1/time-aware/gc-jobs',
       'https://api.example.test/v1/time-aware/gc-jobs/job%2F1',
       'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/executions',
+      'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/reclamation-preview',
+      'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/reclamations',
     ]);
     for (const call of calls) {
       expect(call.method).toBe('GET');
@@ -455,6 +473,35 @@ describe('runTimeAwareCommand', () => {
         gc_job: { urn: 'urn:sg:gc-job:job%2F1', properties: {} },
         execution_version: 1,
         executions: [],
+      },
+    },
+    {
+      action: 'gc-jobs-reclamation-preview',
+      args: { 'job-id': 'job/1' },
+      url: 'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/reclamation-preview',
+      payload: {
+        gc_job: { urn: 'urn:sg:gc-job:job%2F1', properties: {} },
+        execution_version: 1,
+        reclamation_version: 0,
+        plan_digest: 'a'.repeat(64),
+        reclaimable: true,
+        candidate_blobs: [],
+        candidate_count: 0,
+        candidate_bytes: 0,
+        blockers: [],
+        guard_blockers: [],
+        grace_period_days: 0,
+        grace_period_elapsed: true,
+      },
+    },
+    {
+      action: 'gc-jobs-reclamations',
+      args: { 'job-id': 'job/1' },
+      url: 'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/reclamations',
+      payload: {
+        gc_job: { urn: 'urn:sg:gc-job:job%2F1', properties: {} },
+        reclamation_version: 1,
+        reclamations: [],
       },
     },
   ];
@@ -652,6 +699,24 @@ describe('runTimeAwareCommand', () => {
       args: {},
       message: /missing required --job-id/,
     },
+    {
+      action: 'gc-jobs-reclamation-preview',
+      name: 'missing job id for reclamation preview',
+      args: {},
+      message: /missing required --job-id/,
+    },
+    {
+      action: 'gc-jobs-reclamation-preview',
+      name: 'overlong job id for reclamation preview',
+      args: { 'job-id': 'x'.repeat(501) },
+      message: /--job-id must be 1-500 characters/,
+    },
+    {
+      action: 'gc-jobs-reclamations',
+      name: 'missing job id for reclamations',
+      args: {},
+      message: /missing required --job-id/,
+    },
   ];
 
   for (const testCase of invalidCases) {
@@ -670,7 +735,7 @@ describe('runTimeAwareCommand', () => {
   }
 
   it('exports usage strings for every action', () => {
-    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(18);
+    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(20);
     expect(TIME_AWARE_USAGE['commits-list']).toBe(
       'registry-operator time-aware commits list [--valid-at <iso>] [--transaction-as-of <iso>]',
     );
@@ -697,6 +762,12 @@ describe('runTimeAwareCommand', () => {
     );
     expect(TIME_AWARE_USAGE['gc-jobs-executions']).toBe(
       'registry-operator time-aware gc-jobs executions --job-id <id>',
+    );
+    expect(TIME_AWARE_USAGE['gc-jobs-reclamation-preview']).toBe(
+      'registry-operator time-aware gc-jobs reclamation-preview --job-id <id>',
+    );
+    expect(TIME_AWARE_USAGE['gc-jobs-reclamations']).toBe(
+      'registry-operator time-aware gc-jobs reclamations --job-id <id>',
     );
     for (const usage of Object.values(TIME_AWARE_USAGE)) {
       expect(usage.startsWith('registry-operator time-aware ')).toBe(true);

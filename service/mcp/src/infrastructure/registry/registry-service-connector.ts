@@ -152,6 +152,14 @@ import type {
   RegistryListGcJobExecutionsOutput,
 } from '../../contracts/tools/registry-list-gc-job-executions.js';
 import type {
+  RegistryGetGcJobReclamationPreviewInput,
+  RegistryGetGcJobReclamationPreviewOutput,
+} from '../../contracts/tools/registry-get-gc-job-reclamation-preview.js';
+import type {
+  RegistryListGcJobReclamationsInput,
+  RegistryListGcJobReclamationsOutput,
+} from '../../contracts/tools/registry-list-gc-job-reclamations.js';
+import type {
   RegistrySearchInput,
   RegistrySearchOutput,
 } from '../../contracts/tools/registry-search.js';
@@ -782,6 +790,50 @@ export class RegistryServiceConnector implements RegistryConnector {
       if (err instanceof TimeAwareRegistryError && err.code === 'GC_JOB_EXECUTION_CONFLICT') {
         throw new DomainError({
           code: ErrorCode.GcJobExecutionConflict,
+          httpStatus: 409,
+          safeMessage: err.message,
+        });
+      }
+      throw err;
+    }
+  }
+
+  async getGcJobReclamationPreview(
+    input: RegistryGetGcJobReclamationPreviewInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryGetGcJobReclamationPreviewOutput> {
+    try {
+      const got = await this.requireTimeAware().getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn(input.job_id),
+      });
+      if (!got) throw gcJobNotFoundError();
+      return got;
+    } catch (err) {
+      if (err instanceof TimeAwareRegistryError && err.code === 'GC_JOB_RECLAMATION_CONFLICT') {
+        throw new DomainError({
+          code: ErrorCode.GcJobReclamationConflict,
+          httpStatus: 409,
+          safeMessage: err.message,
+        });
+      }
+      throw err;
+    }
+  }
+
+  async listGcJobReclamations(
+    input: RegistryListGcJobReclamationsInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryListGcJobReclamationsOutput> {
+    try {
+      const got = await this.requireTimeAware().getGcJobReclamations({
+        gc_job_urn: gcJobUrn(input.job_id),
+      });
+      if (!got) throw gcJobNotFoundError();
+      return got;
+    } catch (err) {
+      if (err instanceof TimeAwareRegistryError && err.code === 'GC_JOB_RECLAMATION_CONFLICT') {
+        throw new DomainError({
+          code: ErrorCode.GcJobReclamationConflict,
           httpStatus: 409,
           safeMessage: err.message,
         });

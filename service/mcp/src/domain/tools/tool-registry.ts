@@ -107,6 +107,14 @@ import {
   RegistryListGcJobExecutionsOutputSchema,
 } from '../../contracts/tools/registry-list-gc-job-executions.js';
 import {
+  RegistryGetGcJobReclamationPreviewInputSchema,
+  RegistryGetGcJobReclamationPreviewOutputSchema,
+} from '../../contracts/tools/registry-get-gc-job-reclamation-preview.js';
+import {
+  RegistryListGcJobReclamationsInputSchema,
+  RegistryListGcJobReclamationsOutputSchema,
+} from '../../contracts/tools/registry-list-gc-job-reclamations.js';
+import {
   RegistryVerifyPublicationInputSchema,
   RegistryVerifyPublicationOutputSchema,
 } from '../../contracts/tools/registry-verify-publication.js';
@@ -649,6 +657,24 @@ export class ToolRegistry {
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListGcJobExecutionsInputSchema,
         outputSchema: RegistryListGcJobExecutionsOutputSchema,
+      },
+      {
+        name: ToolName.RegistryGetGcJobReclamationPreview,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware GC job reclamation preview for job_id: deterministic candidate blobs (excluding tombstoned reclaimed blobs), candidate byte totals, plan blockers, CAS reference/WORM guard blockers across composed graphs, grace-period state, reclaimable flag, and SHA-256 plan digest. Missing jobs return GC_JOB_NOT_FOUND; corrupted state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, reclamation execution, or deletion.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryGetGcJobReclamationPreviewInputSchema,
+        outputSchema: RegistryGetGcJobReclamationPreviewOutputSchema,
+      },
+      {
+        name: ToolName.RegistryListGcJobReclamations,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware GC job reclamation attempt history for job_id: current GC job summary plus reclamation_version and version-ascending immutable GC_JOB_RECLAMATION attempt records (plan digest, source execution version, author, candidate/result outcomes, counts, bytes, status). Missing jobs return GC_JOB_NOT_FOUND; corrupted history fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, reclamation execution, or deletion.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryListGcJobReclamationsInputSchema,
+        outputSchema: RegistryListGcJobReclamationsOutputSchema,
       },
       {
         name: ToolName.RegistryListTasks,

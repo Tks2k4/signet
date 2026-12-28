@@ -582,12 +582,14 @@ What you get:
   `list_retention_roots()`,
   `analyze_retention_root(root_id, valid_at=..., transaction_as_of=...)`,
   `preview_gc_plan(root_id, valid_at=..., transaction_as_of=...)`,
-  `list_gc_jobs()`, `get_gc_job(job_id)`, and
-  `list_gc_job_executions(job_id)`. These wrap the anonymous
+  `list_gc_jobs()`, `get_gc_job(job_id)`,
+  `list_gc_job_executions(job_id)`,
+  `get_gc_job_reclamation_preview(job_id)`, and
+  `list_gc_job_reclamations(job_id)`. These wrap the anonymous
   `/v1/time-aware/*` reads
   (pointer list/detail filters honor `transaction_time`/`valid_from`/`valid_to`
   metadata alongside target/base commit visibility) and never create
-  commits/workspaces/GC jobs or execute/replan GC.
+  commits/workspaces/GC jobs or execute/replan/reclaim GC.
 - `list_public_keys(limit=..., offset=...)` / `get_public_key(key_ref)` —
   read-only trusted public-key record reads (optional pagination with
   client-side validation for limit 1..500 and non-negative offset; detail

@@ -588,6 +588,12 @@ function makeRegistryApiClient(): RegistryApiClient {
     listGcJobExecutions: async (jobId) => {
       throw new Error(`listGcJobExecutions(${jobId}) not stubbed`);
     },
+    getGcJobReclamationPreview: async (jobId) => {
+      throw new Error(`getGcJobReclamationPreview(${jobId}) not stubbed`);
+    },
+    listGcJobReclamations: async (jobId) => {
+      throw new Error(`listGcJobReclamations(${jobId}) not stubbed`);
+    },
     getArtifactRetention: async (sha256) => ({
       sha256,
       present: true,

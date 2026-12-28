@@ -19,7 +19,9 @@ export type TimeAwareAction =
   | 'retention-roots-gc-plan'
   | 'gc-jobs-list'
   | 'gc-jobs-get'
-  | 'gc-jobs-executions';
+  | 'gc-jobs-executions'
+  | 'gc-jobs-reclamation-preview'
+  | 'gc-jobs-reclamations';
 
 export type TimeAwareCliArgs = Record<string, string | boolean | string[] | undefined>;
 
@@ -35,7 +37,7 @@ const RESOURCE_ACTIONS: Record<string, readonly string[]> = {
   workspaces: ['list', 'get', 'history'],
   manifests: ['list', 'get'],
   'retention-roots': ['list', 'analysis', 'gc-plan'],
-  'gc-jobs': ['list', 'get', 'executions'],
+  'gc-jobs': ['list', 'get', 'executions', 'reclamation-preview', 'reclamations'],
 };
 
 export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
@@ -70,6 +72,10 @@ export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
   'gc-jobs-get': 'registry-operator time-aware gc-jobs get --job-id <id>',
   'gc-jobs-executions':
     'registry-operator time-aware gc-jobs executions --job-id <id>',
+  'gc-jobs-reclamation-preview':
+    'registry-operator time-aware gc-jobs reclamation-preview --job-id <id>',
+  'gc-jobs-reclamations':
+    'registry-operator time-aware gc-jobs reclamations --job-id <id>',
 };
 
 export function resolveTimeAwareAction(
@@ -245,6 +251,16 @@ export async function runTimeAwareCommand(
     case 'gc-jobs-executions': {
       const jobId = requireStringArg(args, 'job-id', usage);
       result = await api.listGcJobExecutions(jobId);
+      break;
+    }
+    case 'gc-jobs-reclamation-preview': {
+      const jobId = requireStringArg(args, 'job-id', usage);
+      result = await api.getGcJobReclamationPreview(jobId);
+      break;
+    }
+    case 'gc-jobs-reclamations': {
+      const jobId = requireStringArg(args, 'job-id', usage);
+      result = await api.listGcJobReclamations(jobId);
       break;
     }
   }

@@ -169,7 +169,9 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
       require_pqc: env.TUF_REQUIRE_PQC,
     },
   });
-  const timeAwareCore = buildTimeAwareReadCore(env);
+  const timeAwareCore = buildTimeAwareReadCore(env, {
+    additional_reclamation_graphs: [registryCore.graph],
+  });
   const registryConnector = new RegistryServiceConnector(
     registryCore.service,
     new RegistryReadGate(registryCore.service, {

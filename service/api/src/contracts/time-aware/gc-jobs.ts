@@ -27,6 +27,7 @@ export const CreateGcJobInputSchema = z.object({
   author: z.string().min(1).max(200),
   retention_root_ids: z.array(z.string().min(1).max(500)).min(1).max(100),
   grace_period_days: z.number().int().min(0).optional(),
+  reclamation_approval_required: z.boolean().optional(),
 });
 
 export const ExecuteGcJobInputSchema = z.object({
@@ -80,9 +81,45 @@ export const ReclaimGcJobOutputSchema = z.object({
   reclamation_entry: TimeAwareSummarySchema,
 });
 
+export const SubmitGcJobReclamationApprovalInputSchema = z
+  .object({
+    author: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((value) => !hasLoneSurrogate(value), {
+        message: 'author must be well-formed Unicode.',
+      }),
+    decision: z.enum(['approved', 'rejected']),
+    expected_execution_version: z.number().int().min(0).max(10_000),
+    expected_plan_digest: z.string().regex(/^[0-9a-f]{64}$/),
+    note: z
+      .string()
+      .min(1)
+      .max(1000)
+      .refine((value) => !hasLoneSurrogate(value), {
+        message: 'note must be well-formed Unicode.',
+      })
+      .optional(),
+  })
+  .strict();
+
+export const SubmitGcJobReclamationApprovalOutputSchema = z.object({
+  gc_job: TimeAwareSummarySchema,
+  approval_version: z.number().int().positive(),
+  changed: z.boolean(),
+  approval_entry: TimeAwareSummarySchema,
+});
+
 export type CreateGcJobInput = z.infer<typeof CreateGcJobInputSchema>;
 export type ExecuteGcJobInput = z.infer<typeof ExecuteGcJobInputSchema>;
 export type ReplanGcJobInput = z.infer<typeof ReplanGcJobInputSchema>;
 export type ReplanGcJobOutput = z.infer<typeof ReplanGcJobOutputSchema>;
 export type ReclaimGcJobInput = z.infer<typeof ReclaimGcJobInputSchema>;
 export type ReclaimGcJobOutput = z.infer<typeof ReclaimGcJobOutputSchema>;
+export type SubmitGcJobReclamationApprovalInput = z.infer<
+  typeof SubmitGcJobReclamationApprovalInputSchema
+>;
+export type SubmitGcJobReclamationApprovalOutput = z.infer<
+  typeof SubmitGcJobReclamationApprovalOutputSchema
+>;

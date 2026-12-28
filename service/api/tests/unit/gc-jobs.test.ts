@@ -8,13 +8,18 @@ import { buildApp } from '../../src/app/server.js';
 import { loadEnv } from '../../src/infrastructure/config/env.js';
 import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
 import { artifactBlobUrn } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/urn.js';
-import { TimeAwareGcJobExecutionsSchema } from '../../src/contracts/time-aware/common.js';
+import {
+  TimeAwareGcJobExecutionsSchema,
+  TimeAwareGcJobReclamationApprovalsSchema,
+} from '../../src/contracts/time-aware/common.js';
 import {
   CreateGcJobInputSchema,
   ReclaimGcJobInputSchema,
   ReclaimGcJobOutputSchema,
   ReplanGcJobInputSchema,
   ReplanGcJobOutputSchema,
+  SubmitGcJobReclamationApprovalInputSchema,
+  SubmitGcJobReclamationApprovalOutputSchema,
 } from '../../src/contracts/time-aware/gc-jobs.js';
 
 async function buildTestApp() {
@@ -448,6 +453,22 @@ describe('durable GC job seam', () => {
         retention_root_ids: ['root-1'],
       }).success,
     ).toBe(false);
+    expect(
+      CreateGcJobInputSchema.safeParse({
+        job_id: 'job-approval',
+        author: 'pablo',
+        retention_root_ids: ['root-1'],
+        reclamation_approval_required: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      CreateGcJobInputSchema.safeParse({
+        job_id: 'job-approval',
+        author: 'pablo',
+        retention_root_ids: ['root-1'],
+        reclamation_approval_required: 'yes',
+      }).success,
+    ).toBe(false);
     const planDigest = 'a'.repeat(64);
     expect(
       ReclaimGcJobInputSchema.safeParse({
@@ -494,6 +515,99 @@ describe('durable GC job seam', () => {
         reclamation_version: 1,
         changed: true,
         reclamation_entry: { urn: 'urn:sg:gc-job-reclamation:job-1:v1', properties: {} },
+      }).success,
+    ).toBe(true);
+    expect(
+      SubmitGcJobReclamationApprovalInputSchema.safeParse({
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        note: 'ticket-123',
+      }).success,
+    ).toBe(true);
+    expect(
+      SubmitGcJobReclamationApprovalInputSchema.safeParse({
+        author: 'carol',
+        decision: 'rejected',
+        expected_execution_version: 0,
+        expected_plan_digest: planDigest,
+      }).success,
+    ).toBe(true);
+    for (const payload of [
+      {
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        unexpected: true,
+      },
+      {
+        author: 'carol',
+        decision: 'maybe',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+      },
+      {
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 10_001,
+        expected_plan_digest: planDigest,
+      },
+      {
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: 'not-a-digest',
+      },
+      {
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        note: '',
+      },
+      {
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        note: 'x'.repeat(1001),
+      },
+      {
+        author: 'bad\ud800',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+      },
+      {
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        note: 'bad\ud800note',
+      },
+    ]) {
+      expect(SubmitGcJobReclamationApprovalInputSchema.safeParse(payload).success).toBe(false);
+    }
+    expect(
+      SubmitGcJobReclamationApprovalOutputSchema.safeParse({
+        gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
+        approval_version: 1,
+        changed: true,
+        approval_entry: {
+          urn: 'urn:sg:gc-job-reclamation-approval:job-1:v1',
+          properties: {},
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      TimeAwareGcJobReclamationApprovalsSchema.safeParse({
+        gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
+        approval_version: 1,
+        approvals: [
+          { urn: 'urn:sg:gc-job-reclamation-approval:job-1:v1', properties: {} },
+        ],
       }).success,
     ).toBe(true);
     expect(
@@ -608,6 +722,242 @@ describe('durable GC job seam', () => {
     expect(res.status).toBe(400);
     await expect(res.json()).resolves.toMatchObject({
       error: { code: 'VALIDATION_ERROR' },
+    });
+  });
+
+
+  it('enforces optional two-person reclamation approval over HTTP with idempotency', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = { 'content-type': 'application/json', Authorization: `Bearer ${token}` };
+    await deps.timeAwareCore.createRetentionRoot({
+      root_id: 'root-http-approval',
+      root_kind: 'release',
+    });
+    const jobId = 'http-approval-gc';
+    const created = await app.request('/v1/time-aware/gc-jobs', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        job_id: jobId,
+        author: 'alice',
+        retention_root_ids: ['root-http-approval'],
+        reclamation_approval_required: true,
+      }),
+    });
+    expect(created.status).toBe(201);
+    await expect(created.json()).resolves.toMatchObject({
+      gc_job: { properties: { reclamation_approval_required: true } },
+    });
+    const executed = await app.request(`/v1/time-aware/gc-jobs/${jobId}/execute`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ author: 'alice' }),
+    });
+    expect(executed.status).toBe(200);
+    const previewRes = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`,
+    );
+    expect(previewRes.status).toBe(200);
+    const preview = (await previewRes.json()) as {
+      plan_digest: string;
+      approval_required: boolean;
+      approval_satisfied: boolean;
+      approval: unknown;
+    };
+    expect(preview).toMatchObject({
+      approval_required: true,
+      approval_satisfied: false,
+      approval: null,
+    });
+    const reclaimBody = {
+      author: 'alice',
+      expected_execution_version: 1,
+      expected_plan_digest: preview.plan_digest,
+      confirm_job_id: jobId,
+    };
+    const blockedReclaim = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(reclaimBody),
+    });
+    expect(blockedReclaim.status).toBe(409);
+    await expect(blockedReclaim.json()).resolves.toMatchObject({
+      error: { code: 'GC_RECLAMATION_APPROVAL_REQUIRED' },
+    });
+
+    const { token: readOnlyToken } = await deps.apiKeys.create({
+      owner_label: 'approval read only',
+      scopes: ['read'],
+    });
+    const approvalBody = {
+      author: 'bob',
+      decision: 'approved',
+      expected_execution_version: 1,
+      expected_plan_digest: preview.plan_digest,
+      note: 'ticket-123',
+    };
+    const readOnlyApproval = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${readOnlyToken}`,
+        },
+        body: JSON.stringify(approvalBody),
+      },
+    );
+    expect(readOnlyApproval.status).toBe(403);
+    const badApproval = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...approvalBody, decision: 'maybe' }),
+      },
+    );
+    expect(badApproval.status).toBe(400);
+    await expect(badApproval.json()).resolves.toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
+    const selfApproval = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...approvalBody, author: 'alice' }),
+      },
+    );
+    expect(selfApproval.status).toBe(409);
+    await expect(selfApproval.json()).resolves.toMatchObject({
+      error: { code: 'GC_JOB_RECLAMATION_CONFLICT' },
+    });
+
+    const approved = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+      { method: 'POST', headers, body: JSON.stringify(approvalBody) },
+    );
+    expect(approved.status).toBe(200);
+    await expect(approved.json()).resolves.toMatchObject({
+      approval_version: 1,
+      changed: true,
+      approval_entry: {
+        urn: `urn:sg:gc-job-reclamation-approval:${jobId}:v1`,
+        properties: {
+          approval_version: 1,
+          execution_version: 1,
+          plan_digest: preview.plan_digest,
+          author: 'bob',
+          decision: 'approved',
+          note: 'ticket-123',
+        },
+      },
+      gc_job: {
+        urn: `urn:sg:gc-job:${jobId}`,
+        properties: { reclamation_approval_version: 1 },
+      },
+    });
+    const replayed = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+      { method: 'POST', headers, body: JSON.stringify(approvalBody) },
+    );
+    expect(replayed.status).toBe(200);
+    await expect(replayed.json()).resolves.toMatchObject({
+      approval_version: 1,
+      changed: false,
+    });
+    const historyRes = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+    );
+    expect(historyRes.status).toBe(200);
+    await expect(historyRes.json()).resolves.toMatchObject({
+      gc_job: { urn: `urn:sg:gc-job:${jobId}` },
+      approval_version: 1,
+      approvals: [{ urn: `urn:sg:gc-job-reclamation-approval:${jobId}:v1` }],
+    });
+    const approvedPreviewRes = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`,
+    );
+    await expect(approvedPreviewRes.json()).resolves.toMatchObject({
+      approval_required: true,
+      approval_satisfied: true,
+      approval: {
+        approval_version: 1,
+        author: 'bob',
+        decision: 'approved',
+        note: 'ticket-123',
+      },
+    });
+    const rejected = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          ...approvalBody,
+          author: 'carol',
+          decision: 'rejected',
+          note: 'hold',
+        }),
+      },
+    );
+    expect(rejected.status).toBe(200);
+    await expect(rejected.json()).resolves.toMatchObject({
+      approval_version: 2,
+      changed: true,
+    });
+    const rejectedReclaim = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(reclaimBody),
+    });
+    expect(rejectedReclaim.status).toBe(409);
+    await expect(rejectedReclaim.json()).resolves.toMatchObject({
+      error: { code: 'GC_RECLAMATION_APPROVAL_REQUIRED' },
+    });
+    const reapproved = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`,
+      { method: 'POST', headers, body: JSON.stringify(approvalBody) },
+    );
+    expect(reapproved.status).toBe(200);
+    await expect(reapproved.json()).resolves.toMatchObject({
+      approval_version: 3,
+      changed: true,
+    });
+    const approverReclaim = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ...reclaimBody, author: 'bob' }),
+    });
+    expect(approverReclaim.status).toBe(409);
+    await expect(approverReclaim.json()).resolves.toMatchObject({
+      error: { code: 'GC_RECLAMATION_APPROVAL_REQUIRED' },
+    });
+    const reclaimed = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(reclaimBody),
+    });
+    expect(reclaimed.status).toBe(200);
+    await expect(reclaimed.json()).resolves.toMatchObject({
+      gc_job: { properties: { status: 'reclaimed' } },
+      changed: true,
+    });
+
+    const missingHistory = await app.request(
+      '/v1/time-aware/gc-jobs/missing/reclamation-approvals',
+    );
+    expect(missingHistory.status).toBe(404);
+    await expect(missingHistory.json()).resolves.toMatchObject({
+      error: { code: 'GC_JOB_NOT_FOUND' },
+    });
+    const missingApproval = await app.request(
+      '/v1/time-aware/gc-jobs/missing/reclamation-approvals',
+      { method: 'POST', headers, body: JSON.stringify(approvalBody) },
+    );
+    expect(missingApproval.status).toBe(404);
+    await expect(missingApproval.json()).resolves.toMatchObject({
+      error: { code: 'GC_JOB_NOT_FOUND' },
     });
   });
 

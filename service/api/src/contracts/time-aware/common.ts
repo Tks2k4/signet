@@ -106,12 +106,25 @@ export const TimeAwareGcReclamationGuardBlockerSchema = z.object({
   detail: z.string(),
 });
 
+export const TimeAwareGcReclamationApprovalSummarySchema = z.object({
+  approval_version: z.number().int().positive(),
+  execution_version: z.number().int().min(0),
+  plan_digest: z.string().regex(/^[0-9a-f]{64}$/),
+  author: z.string().min(1).max(200),
+  decision: z.enum(['approved', 'rejected']),
+  note: z.string().min(1).max(1000).optional(),
+  recorded_at: z.string(),
+});
+
 export const TimeAwareGcJobReclamationPreviewSchema = z.object({
   gc_job: TimeAwareSummarySchema,
   execution_version: z.number().int().min(0),
   reclamation_version: z.number().int().min(0),
   plan_digest: z.string().regex(/^[0-9a-f]{64}$/),
   reclaimable: z.boolean(),
+  approval_required: z.boolean(),
+  approval_satisfied: z.boolean(),
+  approval: TimeAwareGcReclamationApprovalSummarySchema.nullable(),
   candidate_blobs: z.array(TimeAwareGcReclamationCandidateSchema),
   candidate_count: z.number().int().min(0),
   candidate_bytes: z.number().int().min(0),
@@ -125,6 +138,12 @@ export const TimeAwareGcJobReclamationsSchema = z.object({
   gc_job: TimeAwareSummarySchema,
   reclamation_version: z.number().int().min(0),
   reclamations: z.array(TimeAwareSummarySchema),
+});
+
+export const TimeAwareGcJobReclamationApprovalsSchema = z.object({
+  gc_job: TimeAwareSummarySchema,
+  approval_version: z.number().int().min(0),
+  approvals: z.array(TimeAwareSummarySchema),
 });
 
 export const TimeAwareCommitFilterSchema = z.object({

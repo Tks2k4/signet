@@ -4,7 +4,10 @@ import type {
   TransitionWorkspaceInput,
 } from '../../contracts/time-aware/workspaces.js';
 import type { MoveRefInput } from '../../contracts/time-aware/refs.js';
-import type { ReclaimGcJobInput } from '../../contracts/time-aware/gc-jobs.js';
+import type {
+  ReclaimGcJobInput,
+  SubmitGcJobReclamationApprovalInput,
+} from '../../contracts/time-aware/gc-jobs.js';
 
 export class TimeAwareRegistryUseCase {
   constructor(private readonly registry: TimeAwareRegistry) {}
@@ -130,6 +133,23 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.getGcJobReclamations(input);
   }
 
+  async getGcJobReclamationApprovals(input: { gc_job_urn: string }) {
+    return await this.registry.getGcJobReclamationApprovals(input);
+  }
+
+  async submitGcJobReclamationApproval(
+    input: { job_id: string } & SubmitGcJobReclamationApprovalInput,
+  ) {
+    return await this.registry.submitGcJobReclamationApproval({
+      job_id: input.job_id,
+      author: input.author,
+      decision: input.decision,
+      expected_execution_version: input.expected_execution_version,
+      expected_plan_digest: input.expected_plan_digest,
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    });
+  }
+
   async reclaimGcJob(input: { job_id: string } & ReclaimGcJobInput) {
     return await this.registry.reclaimGcJob({
       job_id: input.job_id,
@@ -140,12 +160,21 @@ export class TimeAwareRegistryUseCase {
     });
   }
 
-  async createGcJob(input: { job_id: string; author: string; retention_root_urns: string[]; grace_period_days?: number }) {
+  async createGcJob(input: {
+    job_id: string;
+    author: string;
+    retention_root_urns: string[];
+    grace_period_days?: number;
+    reclamation_approval_required?: boolean;
+  }) {
     return await this.registry.createGcJob({
       job_id: input.job_id,
       author: input.author,
       retention_root_urns: input.retention_root_urns,
       ...(typeof input.grace_period_days === 'number' ? { grace_period_days: input.grace_period_days } : {}),
+      ...(typeof input.reclamation_approval_required === 'boolean'
+        ? { reclamation_approval_required: input.reclamation_approval_required }
+        : {}),
     });
   }
 

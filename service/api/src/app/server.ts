@@ -529,6 +529,8 @@ export function buildApp(deps: AppDependencies) {
         'GET /v1/time-aware/gc-jobs/:jobId/executions',
         'GET /v1/time-aware/gc-jobs/:jobId/reclamation-preview',
         'GET /v1/time-aware/gc-jobs/:jobId/reclamations',
+        'GET /v1/time-aware/gc-jobs/:jobId/reclamation-approvals',
+        'POST /v1/time-aware/gc-jobs/:jobId/reclamation-approvals',
         'POST /v1/time-aware/gc-jobs/:jobId/reclaim',
         'POST /v1/time-aware/gc-jobs/:jobId/replan',
         'GET /v1/graph/subgraph',

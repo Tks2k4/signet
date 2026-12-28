@@ -458,7 +458,7 @@ export async function deleteCasObjectIfSafe(input: {
 
 function projectInternalNodeProperties(node: GraphNode): Record<string, unknown> {
   if (node.entity_type !== 'GC_JOB') return node.properties;
-  const internalKeys = ['pending_execution_snapshot', 'pending_reclamation'];
+  const internalKeys = ['pending_execution_snapshot', 'pending_reclamation', 'pending_reclamation_approval'];
   if (!internalKeys.some((key) => Object.prototype.hasOwnProperty.call(node.properties, key))) {
     return node.properties;
   }

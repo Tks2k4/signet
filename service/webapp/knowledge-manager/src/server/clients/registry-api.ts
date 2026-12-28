@@ -1021,12 +1021,25 @@ export type TimeAwareGcReclamationGuardBlocker = {
   detail: string;
 };
 
+export type TimeAwareGcReclamationApprovalSummary = {
+  approval_version: number;
+  execution_version: number;
+  plan_digest: string;
+  author: string;
+  decision: 'approved' | 'rejected';
+  note?: string;
+  recorded_at: string;
+};
+
 export type TimeAwareGcJobReclamationPreview = {
   gc_job: TimeAwareSummary;
   execution_version: number;
   reclamation_version: number;
   plan_digest: string;
   reclaimable: boolean;
+  approval_required: boolean;
+  approval_satisfied: boolean;
+  approval: TimeAwareGcReclamationApprovalSummary | null;
   candidate_blobs: TimeAwareGcReclamationCandidate[];
   candidate_count: number;
   candidate_bytes: number;

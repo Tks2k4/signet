@@ -1960,6 +1960,9 @@ describe('Tool API routes', () => {
       execution_version: 1,
       reclamation_version: 0,
       reclaimable: false,
+      approval_required: false,
+      approval_satisfied: true,
+      approval: null,
       guard_blockers: expect.arrayContaining([expect.objectContaining({ code: 'REFERENCED' })]),
     });
     expect(reclaimPreviewBody.result.plan_digest).toMatch(/^[0-9a-f]{64}$/);

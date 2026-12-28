@@ -106,7 +106,7 @@ export async function readGraphSubgraph(
 }
 
 const INTERNAL_ENTITY_PROPERTY_KEYS: Record<string, ReadonlySet<string>> = {
-  GC_JOB: new Set(['pending_execution_snapshot', 'pending_reclamation']),
+  GC_JOB: new Set(['pending_execution_snapshot', 'pending_reclamation', 'pending_reclamation_approval']),
 };
 
 function projectGraphNodeProperties(

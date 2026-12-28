@@ -12,6 +12,7 @@ import type { ArtifactStore } from '../../../../service/registry/domain/signet/d
 import {
   artifactBlobUrn,
   gcJobExecutionUrn,
+  gcJobReclamationApprovalUrn,
   gcJobReclamationUrn,
   gcJobUrn,
   pointerHistoryUrn,
@@ -4522,6 +4523,599 @@ describe('time-aware registry core', () => {
       expect((await unconfiguredCas.getBySha256(unconfiguredBlob.sha256))?.digest_verified).toBe(
         true,
       );
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('enforces an optional two-person reclamation approval gate with immutable decisions', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-approval-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas, additional_reclamation_graphs: [] }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-approval',
+        root_kind: 'release',
+      });
+      const blob = await cas.put({ bytes: Buffer.from('approval gated blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(blob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await expect(
+        core.createGcJob({
+          job_id: 'bad-approval-flag',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+          reclamation_approval_required: 'yes' as unknown as boolean,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+      await core.createGcJob({
+        job_id: 'approval-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_required: true,
+      });
+      await core.executeGcJob({ job_id: 'approval-gc', author: 'alice' });
+      const jobUrn = gcJobUrn('approval-gc');
+      const before = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
+      expect(before).toMatchObject({
+        execution_version: 1,
+        reclaimable: true,
+        approval_required: true,
+        approval_satisfied: false,
+        approval: null,
+      });
+      const planDigest = before!.plan_digest;
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'approval-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+          confirm_job_id: 'approval-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+      expect((await cas.getBySha256(blob.sha256))?.digest_verified).toBe(true);
+
+      await expect(
+        core.submitGcJobReclamationApproval({
+          job_id: 'approval-gc',
+          author: 'alice',
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await expect(
+        core.submitGcJobReclamationApproval({
+          job_id: 'approval-gc',
+          author: 'bob',
+          decision: 'approved',
+          expected_execution_version: 2,
+          expected_plan_digest: planDigest,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await expect(
+        core.submitGcJobReclamationApproval({
+          job_id: 'approval-gc',
+          author: 'bob',
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: '0'.repeat(64),
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+
+      const approval = await core.submitGcJobReclamationApproval({
+        job_id: 'approval-gc',
+        author: 'bob',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        note: 'change ticket 123',
+      });
+      expect(approval).toMatchObject({
+        changed: true,
+        approval_version: 1,
+        approval_entry: {
+          urn: gcJobReclamationApprovalUrn('approval-gc', 1),
+          properties: {
+            job_id: 'approval-gc',
+            job_urn: jobUrn,
+            approval_version: 1,
+            execution_version: 1,
+            plan_digest: planDigest,
+            author: 'bob',
+            decision: 'approved',
+            note: 'change ticket 123',
+          },
+        },
+        value: {
+          properties: {
+            status: 'completed',
+            reclamation_approval_version: 1,
+            latest_reclamation_approval_urn: gcJobReclamationApprovalUrn('approval-gc', 1),
+          },
+        },
+      });
+      const replay = await core.submitGcJobReclamationApproval({
+        job_id: 'approval-gc',
+        author: 'bob',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        note: 'change ticket 123',
+      });
+      expect(replay.changed).toBe(false);
+      expect(replay.approval_version).toBe(1);
+      expect(replay.approval_entry.urn).toBe(gcJobReclamationApprovalUrn('approval-gc', 1));
+      const approvedPreview = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
+      expect(approvedPreview).toMatchObject({
+        approval_required: true,
+        approval_satisfied: true,
+        approval: {
+          approval_version: 1,
+          execution_version: 1,
+          plan_digest: planDigest,
+          author: 'bob',
+          decision: 'approved',
+          note: 'change ticket 123',
+        },
+      });
+
+      const rejected = await core.submitGcJobReclamationApproval({
+        job_id: 'approval-gc',
+        author: 'carol',
+        decision: 'rejected',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        note: 'hold for review',
+      });
+      expect(rejected).toMatchObject({ changed: true, approval_version: 2 });
+      const rejectedPreview = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
+      expect(rejectedPreview).toMatchObject({
+        approval_required: true,
+        approval_satisfied: false,
+        approval: {
+          approval_version: 2,
+          author: 'carol',
+          decision: 'rejected',
+          note: 'hold for review',
+        },
+      });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'approval-gc',
+          author: 'alice',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+          confirm_job_id: 'approval-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+
+      const reapproved = await core.submitGcJobReclamationApproval({
+        job_id: 'approval-gc',
+        author: 'bob',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+      });
+      expect(reapproved).toMatchObject({ changed: true, approval_version: 3 });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'approval-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+          confirm_job_id: 'approval-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+      const reclaimed = await core.reclaimGcJob({
+        job_id: 'approval-gc',
+        author: 'alice',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        confirm_job_id: 'approval-gc',
+      });
+      expect(reclaimed).toMatchObject({
+        changed: true,
+        value: { properties: { status: 'reclaimed' } },
+      });
+      expect(await cas.getBySha256(blob.sha256)).toBeNull();
+      const history = await core.getGcJobReclamationApprovals({ gc_job_urn: jobUrn });
+      expect(history?.approval_version).toBe(3);
+      expect(history?.approvals.map((entry) => entry.urn)).toEqual([
+        gcJobReclamationApprovalUrn('approval-gc', 1),
+        gcJobReclamationApprovalUrn('approval-gc', 2),
+        gcJobReclamationApprovalUrn('approval-gc', 3),
+      ]);
+      await expect(
+        core.submitGcJobReclamationApproval({
+          job_id: 'approval-gc',
+          author: 'bob',
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAIMED_CONFLICT' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps approval optional by default, blocks ineligible plan approvals, and invalidates stale approvals after replan', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-approval-stale-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas, additional_reclamation_graphs: [] }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-approval-edge',
+        root_kind: 'release',
+      });
+      const blob = await cas.put({ bytes: Buffer.from('stale approval blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(blob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await core.createGcJob({
+        job_id: 'no-approval-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'no-approval-gc', author: 'alice' });
+      const optionalPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('no-approval-gc'),
+      });
+      expect(optionalPreview).toMatchObject({
+        approval_required: false,
+        approval_satisfied: true,
+        approval: null,
+      });
+      await expect(
+        core.submitGcJobReclamationApproval({
+          job_id: 'no-approval-gc',
+          author: 'bob',
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: optionalPreview!.plan_digest,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+
+      await core.createGcJob({
+        job_id: 'grace-approval-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        grace_period_days: 2,
+        reclamation_approval_required: true,
+      });
+      await core.executeGcJob({ job_id: 'grace-approval-gc', author: 'alice' });
+      const gracePreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('grace-approval-gc'),
+      });
+      expect(gracePreview).toMatchObject({
+        reclaimable: false,
+        approval_required: true,
+      });
+      await expect(
+        core.submitGcJobReclamationApproval({
+          job_id: 'grace-approval-gc',
+          author: 'bob',
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: gracePreview!.plan_digest,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_BLOCKED' });
+
+      await core.createGcJob({
+        job_id: 'stale-approval-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_required: true,
+      });
+      await core.executeGcJob({ job_id: 'stale-approval-gc', author: 'alice' });
+      const firstPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('stale-approval-gc'),
+      });
+      await core.submitGcJobReclamationApproval({
+        job_id: 'stale-approval-gc',
+        author: 'bob',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: firstPreview!.plan_digest,
+      });
+      const replanned = await core.replanGcJob({
+        job_id: 'stale-approval-gc',
+        author: 'alice',
+        expected_version: 1,
+      });
+      expect(replanned.execution_version).toBe(2);
+      const stalePreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('stale-approval-gc'),
+      });
+      expect(stalePreview?.plan_digest).not.toBe(firstPreview!.plan_digest);
+      expect(stalePreview).toMatchObject({
+        execution_version: 2,
+        approval_required: true,
+        approval_satisfied: false,
+        approval: { approval_version: 1, execution_version: 1, decision: 'approved' },
+      });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'stale-approval-gc',
+          author: 'alice',
+          expected_execution_version: 2,
+          expected_plan_digest: stalePreview!.plan_digest,
+          confirm_job_id: 'stale-approval-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+      await core.submitGcJobReclamationApproval({
+        job_id: 'stale-approval-gc',
+        author: 'carol',
+        decision: 'approved',
+        expected_execution_version: 2,
+        expected_plan_digest: stalePreview!.plan_digest,
+      });
+      const freshPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('stale-approval-gc'),
+      });
+      expect(freshPreview?.approval_satisfied).toBe(true);
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'stale-approval-gc',
+          author: 'carol',
+          expected_execution_version: 2,
+          expected_plan_digest: freshPreview!.plan_digest,
+          confirm_job_id: 'stale-approval-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+      const reclaimed = await core.reclaimGcJob({
+        job_id: 'stale-approval-gc',
+        author: 'alice',
+        expected_execution_version: 2,
+        expected_plan_digest: freshPreview!.plan_digest,
+        confirm_job_id: 'stale-approval-gc',
+      });
+      expect(reclaimed.value.properties['status']).toBe('reclaimed');
+      await expect(
+        core.getGcJobReclamationApprovals({ gc_job_urn: gcJobUrn('stale-approval-gc') }),
+      ).resolves.toMatchObject({
+        approval_version: 2,
+        approvals: [
+          { urn: gcJobReclamationApprovalUrn('stale-approval-gc', 1) },
+          { urn: gcJobReclamationApprovalUrn('stale-approval-gc', 2) },
+        ],
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers crashed approval claims, strips pending state from reads, and fails closed on corrupted approvals', async () => {
+    class CrashingApprovalGraphStore extends InMemoryGraphStore {
+      failNextApprovalInsert = false;
+      failNextApprovalFinalize = false;
+
+      override async insertNodeIfAbsent(
+        node: Parameters<InMemoryGraphStore['insertNodeIfAbsent']>[0],
+      ) {
+        if (
+          this.failNextApprovalInsert &&
+          node.entity_type === 'GC_JOB_RECLAMATION_APPROVAL'
+        ) {
+          this.failNextApprovalInsert = false;
+          throw new Error('simulated crash before approval record');
+        }
+        return await super.insertNodeIfAbsent(node);
+      }
+
+      override async replaceNodeIfUnchanged(
+        node: Parameters<InMemoryGraphStore['replaceNodeIfUnchanged']>[0],
+        expected: Parameters<InMemoryGraphStore['replaceNodeIfUnchanged']>[1],
+      ) {
+        if (
+          this.failNextApprovalFinalize &&
+          node.entity_type === 'GC_JOB' &&
+          node.properties['reclamation_approval_version'] !== undefined &&
+          expected.properties['pending_reclamation_approval'] !== undefined &&
+          node.properties['pending_reclamation_approval'] === undefined
+        ) {
+          this.failNextApprovalFinalize = false;
+          throw new Error('simulated crash before approval finalize');
+        }
+        return await super.replaceNodeIfUnchanged(node, expected);
+      }
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-approval-crash-'));
+    try {
+      const graph = new CrashingApprovalGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas, additional_reclamation_graphs: [] }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-approval-crash',
+        root_kind: 'release',
+      });
+      const addBlob = async (content: string) => {
+        const blob = await cas.put({ bytes: Buffer.from(content, 'utf8') });
+        await graph.upsertNode({
+          urn: artifactBlobUrn(blob.sha256),
+          entity_type: 'ARTIFACT_BLOB',
+          properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+        });
+        return blob;
+      };
+      const blobA = await addBlob('approval crash A');
+      await core.createGcJob({
+        job_id: 'approval-crash-a',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_required: true,
+      });
+      await core.executeGcJob({ job_id: 'approval-crash-a', author: 'alice' });
+      const previewA = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('approval-crash-a'),
+      });
+      const payloadA = {
+        job_id: 'approval-crash-a',
+        author: 'bob',
+        decision: 'approved' as const,
+        expected_execution_version: 1,
+        expected_plan_digest: previewA!.plan_digest,
+      };
+      graph.failNextApprovalInsert = true;
+      await expect(core.submitGcJobReclamationApproval(payloadA)).rejects.toThrow(
+        'simulated crash before approval record',
+      );
+      const pendingJobA = await graph.getNode(gcJobUrn('approval-crash-a'));
+      expect(pendingJobA?.properties['pending_reclamation_approval']).toBeDefined();
+      const jobReadA = await core.getGcJob({ gc_job_urn: gcJobUrn('approval-crash-a') });
+      expect(jobReadA?.properties['pending_reclamation_approval']).toBeUndefined();
+      const jobsList = await core.listGcJobs();
+      expect(
+        jobsList.gc_jobs.find((entry) => entry.urn === gcJobUrn('approval-crash-a'))?.properties[
+          'pending_reclamation_approval'
+        ],
+      ).toBeUndefined();
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('approval-crash-a') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await expect(
+        core.submitGcJobReclamationApproval({ ...payloadA, author: 'carol' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      if (!pendingJobA) throw new Error('expected pending approval job');
+      const pendingSnapshotA = pendingJobA.properties['pending_reclamation_approval'] as Record<
+        string,
+        unknown
+      >;
+      await graph.upsertNode({
+        ...pendingJobA,
+        properties: {
+          ...pendingJobA.properties,
+          pending_reclamation_approval: { ...pendingSnapshotA, approval_version: 7 },
+        },
+      });
+      await expect(core.submitGcJobReclamationApproval(payloadA)).rejects.toMatchObject({
+        code: 'GC_JOB_RECLAMATION_CONFLICT',
+      });
+      await graph.upsertNode(pendingJobA);
+      const recoveredA = await core.submitGcJobReclamationApproval(payloadA);
+      expect(recoveredA).toMatchObject({
+        changed: true,
+        approval_version: 1,
+        approval_entry: { urn: gcJobReclamationApprovalUrn('approval-crash-a', 1) },
+      });
+      expect((await graph.getNode(gcJobUrn('approval-crash-a')))?.properties).toMatchObject({
+        reclamation_approval_version: 1,
+      });
+      expect(
+        (await graph.getNode(gcJobUrn('approval-crash-a')))?.properties[
+          'pending_reclamation_approval'
+        ],
+      ).toBeUndefined();
+
+      const blobB = await addBlob('approval crash B');
+      await core.createGcJob({
+        job_id: 'approval-crash-b',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_required: true,
+      });
+      await core.executeGcJob({ job_id: 'approval-crash-b', author: 'alice' });
+      const previewB = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('approval-crash-b'),
+      });
+      const payloadB = {
+        job_id: 'approval-crash-b',
+        author: 'carol',
+        decision: 'rejected' as const,
+        expected_execution_version: 1,
+        expected_plan_digest: previewB!.plan_digest,
+        note: 'not yet',
+      };
+      graph.failNextApprovalFinalize = true;
+      await expect(core.submitGcJobReclamationApproval(payloadB)).rejects.toThrow(
+        'simulated crash before approval finalize',
+      );
+      expect(
+        (await graph.getNode(gcJobUrn('approval-crash-b')))?.properties[
+          'pending_reclamation_approval'
+        ],
+      ).toBeDefined();
+      const recoveredB = await core.submitGcJobReclamationApproval(payloadB);
+      expect(recoveredB).toMatchObject({
+        changed: true,
+        approval_version: 1,
+        approval_entry: { urn: gcJobReclamationApprovalUrn('approval-crash-b', 1) },
+      });
+      await expect(
+        core.getGcJobReclamationApprovals({ gc_job_urn: gcJobUrn('approval-crash-b') }),
+      ).resolves.toMatchObject({
+        approval_version: 1,
+        approvals: [{ urn: gcJobReclamationApprovalUrn('approval-crash-b', 1) }],
+      });
+
+      // Corrupt the approval record and pointer state; reads and writes fail closed.
+      const recordB = await graph.getNode(gcJobReclamationApprovalUrn('approval-crash-b', 1));
+      if (!recordB) throw new Error('expected approval record');
+      await graph.upsertNode({
+        ...recordB,
+        properties: { ...recordB.properties, note: 42 },
+      });
+      await expect(
+        core.getGcJobReclamationApprovals({ gc_job_urn: gcJobUrn('approval-crash-b') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('approval-crash-b') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(recordB);
+      const jobB = await graph.getNode(gcJobUrn('approval-crash-b'));
+      if (!jobB) throw new Error('expected approval job');
+      await graph.upsertNode({
+        ...jobB,
+        properties: { ...jobB.properties, latest_reclamation_approval_urn: 'urn:wrong' },
+      });
+      await expect(
+        core.getGcJobReclamationApprovals({ gc_job_urn: gcJobUrn('approval-crash-b') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(jobB);
+
+      // Concurrent approval submissions: exactly one claims the pending slot.
+      const blobC = await addBlob('approval race C');
+      await core.createGcJob({
+        job_id: 'approval-race',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_required: true,
+      });
+      await core.executeGcJob({ job_id: 'approval-race', author: 'alice' });
+      const racePreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('approval-race'),
+      });
+      const settled = await Promise.allSettled([
+        core.submitGcJobReclamationApproval({
+          job_id: 'approval-race',
+          author: 'bob',
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: racePreview!.plan_digest,
+        }),
+        core.submitGcJobReclamationApproval({
+          job_id: 'approval-race',
+          author: 'carol',
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: racePreview!.plan_digest,
+        }),
+      ]);
+      expect(settled.filter((entry) => entry.status === 'fulfilled')).toHaveLength(1);
+      expect(settled.filter((entry) => entry.status === 'rejected')).toHaveLength(1);
+      expect((await cas.getBySha256(blobA.sha256))?.digest_verified).toBe(true);
+      expect((await cas.getBySha256(blobB.sha256))?.digest_verified).toBe(true);
+      expect((await cas.getBySha256(blobC.sha256))?.digest_verified).toBe(true);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

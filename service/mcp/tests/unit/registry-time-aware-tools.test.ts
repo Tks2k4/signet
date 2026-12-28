@@ -281,6 +281,17 @@ const gcJobReclamationPreview = {
   reclamation_version: 0,
   plan_digest: 'a'.repeat(64),
   reclaimable: true,
+  approval_required: true,
+  approval_satisfied: true,
+  approval: {
+    approval_version: 1,
+    execution_version: 1,
+    plan_digest: 'a'.repeat(64),
+    author: 'bob',
+    decision: 'approved' as const,
+    note: 'ticket-123',
+    recorded_at: '2026-03-09T00:00:00Z',
+  },
   candidate_blobs: [
     {
       urn: `urn:sg:artifact-blob:sha256:${'b'.repeat(64)}`,
@@ -718,6 +729,8 @@ describe('time-aware tool schemas', () => {
       { ...gcJobReclamationPreview, plan_digest: 'not-a-digest' },
       { ...gcJobReclamationPreview, grace_period_days: -1 },
       { ...gcJobReclamationPreview, candidate_blobs: [{ urn: 'x', sha256: 'bad', size_bytes: 1 }] },
+      { ...gcJobReclamationPreview, approval: { ...gcJobReclamationPreview.approval, decision: 'maybe' } },
+      { ...gcJobReclamationPreview, approval_satisfied: 'yes' },
       { ...gcJobReclamationPreview, guard_blockers: [{ sha256: 'bad', code: 'X', detail: 'd' }] },
       {
         ...gcJobReclamationPreview,

@@ -224,6 +224,137 @@ describe('time-aware blackbox e2e', () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+  it('authors a manifest-first history over HTTP and persists it across a fresh dependency graph', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-authoring-blackbox-'));
+    let deps: ReturnType<typeof buildAppDependencies> | undefined;
+    let reloadedDeps: ReturnType<typeof buildAppDependencies> | undefined;
+    try {
+      const env = loadEnv({
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        HOST: '127.0.0.1',
+        PORT: String(await getFreePort()),
+        DATABASE_URL: `file:${path.join(tmp, 'api.db')}`,
+        REGISTRY_GRAPH_BACKEND: 'memory',
+        TIME_AWARE_GRAPH_BACKEND: 'json_file',
+        TIME_AWARE_GRAPH_STATE_FILE: path.join(tmp, 'graph', 'time-aware-state.json'),
+        TIME_AWARE_OBJECTS_DIR: path.join(tmp, 'objects'),
+      });
+      deps = buildAppDependencies(env);
+      await deps.ready();
+      const { token } = await deps.apiKeys.create({ owner_label: 'Time Author Blackbox' });
+      const app = buildApp(deps);
+      const server = serve(
+        {
+          fetch: app.fetch,
+          hostname: env.HOST,
+          port: env.PORT,
+        },
+        () => undefined,
+      );
+      servers.push(server);
+      const baseUrl = `http://127.0.0.1:${env.PORT}`;
+      const headers = {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      const post = async (pathname: string, body: unknown) => {
+        const res = await fetch(`${baseUrl}${pathname}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        expect(res.status, `${pathname}: ${await res.clone().text()}`).toBe(201);
+        return (await res.json()) as Record<string, unknown>;
+      };
+
+      const manifest = (await post('/v1/time-aware/manifests', {
+        manifest_id: 'manifest-http-chain',
+        author: 'pablo',
+        artifact_blobs: [
+          {
+            content: 'manifest-first artifact bytes',
+            encoding: 'utf8',
+            media_type: 'text/plain',
+          },
+        ],
+      })) as { manifest: { urn: string } };
+      const commit = (await post('/v1/time-aware/commits', {
+        commit_id: 'c1',
+        author: 'pablo',
+        message: 'manifest-first commit',
+        manifest_urns: [manifest.manifest.urn],
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+      })) as { commit: { urn: string } };
+      await post('/v1/time-aware/refs', {
+        ref_name: 'main',
+        commit_urn: commit.commit.urn,
+        author: 'pablo',
+      });
+      await post('/v1/time-aware/tags', {
+        tag_name: 'release-1',
+        commit_urn: commit.commit.urn,
+        author: 'pablo',
+      });
+      await post('/v1/time-aware/workspaces', {
+        workspace_id: 'team-blackbox',
+        base_commit_urn: commit.commit.urn,
+        owner: 'alpha',
+      });
+      const manifestDetails = (await (
+        await fetch(`${baseUrl}/v1/time-aware/manifests/manifest-http-chain`)
+      ).json()) as { blobs: Array<{ urn: string }> };
+      const blobUrn = manifestDetails.blobs[0]!.urn;
+      await post('/v1/time-aware/retention-roots', {
+        root_id: 'root-http-chain',
+        root_kind: 'release',
+        commit_urns: [commit.commit.urn],
+        blob_urns: [blobUrn],
+      });
+
+      const reloadedEnv = loadEnv({
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        DATABASE_URL: `file:${path.join(tmp, 'api-reloaded.db')}`,
+        REGISTRY_GRAPH_BACKEND: 'memory',
+        TIME_AWARE_GRAPH_BACKEND: 'json_file',
+        TIME_AWARE_GRAPH_STATE_FILE: path.join(tmp, 'graph', 'time-aware-state.json'),
+        TIME_AWARE_OBJECTS_DIR: path.join(tmp, 'objects'),
+      });
+      reloadedDeps = buildAppDependencies(reloadedEnv);
+      await reloadedDeps.ready();
+      const reloadedApp = buildApp(reloadedDeps);
+
+      const persistedCommit = await reloadedApp.request('/v1/time-aware/commits/c1');
+      expect(persistedCommit.status).toBe(200);
+      await expect(persistedCommit.json()).resolves.toMatchObject({
+        commit: { urn: 'urn:sg:commit:c1' },
+        manifests: [{ urn: manifest.manifest.urn }],
+        refs: [{ urn: 'urn:sg:ref:main' }],
+        tags: [{ urn: 'urn:sg:tag:release-1' }],
+        workspaces: [{ urn: 'urn:sg:workspace:team-blackbox' }],
+      });
+
+      const persistedAnalysis = await reloadedApp.request(
+        '/v1/time-aware/retention-roots/root-http-chain/analysis',
+      );
+      expect(persistedAnalysis.status).toBe(200);
+      await expect(persistedAnalysis.json()).resolves.toMatchObject({
+        retention_root: { urn: 'urn:sg:retention-root:root-http-chain' },
+        direct_commits: [{ urn: 'urn:sg:commit:c1' }],
+        reachable_blobs: [{ urn: blobUrn }],
+        refs: [{ urn: 'urn:sg:ref:main' }],
+        tags: [{ urn: 'urn:sg:tag:release-1' }],
+        workspaces: [{ urn: 'urn:sg:workspace:team-blackbox' }],
+      });
+    } finally {
+      await reloadedDeps?.db.close().catch(() => undefined);
+      await deps?.db.close().catch(() => undefined);
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
 });
 
 async function getFreePort(): Promise<number> {

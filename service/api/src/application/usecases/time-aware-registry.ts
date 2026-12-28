@@ -1,9 +1,14 @@
 import type { TimeAwareRegistry } from '../../../../registry/application/time-aware/ports/time-aware-registry.js';
 import type {
   CreateDraftWorkspaceFromRefInput,
+  CreateWorkspaceInput,
   TransitionWorkspaceInput,
 } from '../../contracts/time-aware/workspaces.js';
-import type { MoveRefInput } from '../../contracts/time-aware/refs.js';
+import type { CreateCommitInput } from '../../contracts/time-aware/commits.js';
+import type { CreateArtifactManifestInput } from '../../contracts/time-aware/manifests.js';
+import type { CreateRefInput, MoveRefInput } from '../../contracts/time-aware/refs.js';
+import type { CreateRetentionRootInput } from '../../contracts/time-aware/retention-roots.js';
+import type { CreateTagInput } from '../../contracts/time-aware/tags.js';
 import type {
   ReclaimGcJobInput,
   SubmitGcJobReclamationApprovalInput,
@@ -14,6 +19,29 @@ export class TimeAwareRegistryUseCase {
 
   async getCommitDetails(input: { commit_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined }) {
     return await this.registry.getCommitDetails(input);
+  }
+
+  async createCommit(input: CreateCommitInput) {
+    return await this.registry.createCommit({
+      commit_id: input.commit_id,
+      author: input.author,
+      message: input.message,
+      ...(input.parent_commit_urns !== undefined
+        ? { parent_commit_urns: input.parent_commit_urns }
+        : {}),
+      ...(input.manifest_urns !== undefined ? { manifest_urns: input.manifest_urns } : {}),
+      ...(input.ontology_version !== undefined
+        ? { ontology_version: input.ontology_version }
+        : {}),
+      ...(input.validation_rules_version !== undefined
+        ? { validation_rules_version: input.validation_rules_version }
+        : {}),
+      ...(input.transaction_time !== undefined
+        ? { transaction_time: input.transaction_time }
+        : {}),
+      ...(input.valid_from !== undefined ? { valid_from: input.valid_from } : {}),
+      ...(input.valid_to !== undefined ? { valid_to: input.valid_to } : {}),
+    });
   }
 
   async listCommits(input?: { valid_at?: string | undefined; transaction_as_of?: string | undefined }) {
@@ -36,6 +64,19 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.listRefs(input);
   }
 
+  async createRef(input: CreateRefInput) {
+    return await this.registry.createRef({
+      ref_name: input.ref_name,
+      commit_urn: input.commit_urn,
+      author: input.author,
+      ...(input.transaction_time !== undefined
+        ? { transaction_time: input.transaction_time }
+        : {}),
+      ...(input.valid_from !== undefined ? { valid_from: input.valid_from } : {}),
+      ...(input.valid_to !== undefined ? { valid_to: input.valid_to } : {}),
+    });
+  }
+
   async moveRef(input: { ref_name: string } & MoveRefInput) {
     return await this.registry.moveRef({
       ref_name: input.ref_name,
@@ -52,6 +93,22 @@ export class TimeAwareRegistryUseCase {
     input: { tag_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined },
   ) {
     return await this.registry.getTagDetails(input);
+  }
+
+  async createTag(input: CreateTagInput) {
+    return await this.registry.createTag({
+      tag_name: input.tag_name,
+      commit_urn: input.commit_urn,
+      author: input.author,
+      ...(input.immutable_reason !== undefined
+        ? { immutable_reason: input.immutable_reason }
+        : {}),
+      ...(input.transaction_time !== undefined
+        ? { transaction_time: input.transaction_time }
+        : {}),
+      ...(input.valid_from !== undefined ? { valid_from: input.valid_from } : {}),
+      ...(input.valid_to !== undefined ? { valid_to: input.valid_to } : {}),
+    });
   }
 
   async listTags(input?: { commit_urn?: string | undefined; valid_at?: string | undefined; transaction_as_of?: string | undefined }) {
@@ -76,6 +133,23 @@ export class TimeAwareRegistryUseCase {
     return await this.registry.listWorkspaces(input);
   }
 
+  async createWorkspace(input: CreateWorkspaceInput) {
+    return await this.registry.createWorkspace({
+      workspace_id: input.workspace_id,
+      base_commit_urn: input.base_commit_urn,
+      owner: input.owner,
+      ...(input.expires_at !== undefined ? { expires_at: input.expires_at } : {}),
+      ...(input.promotion_path !== undefined
+        ? { promotion_path: input.promotion_path }
+        : {}),
+      ...(input.transaction_time !== undefined
+        ? { transaction_time: input.transaction_time }
+        : {}),
+      ...(input.valid_from !== undefined ? { valid_from: input.valid_from } : {}),
+      ...(input.valid_to !== undefined ? { valid_to: input.valid_to } : {}),
+    });
+  }
+
   async transitionWorkspace(input: { workspace_id: string } & TransitionWorkspaceInput) {
     return await this.registry.transitionWorkspace({
       workspace_id: input.workspace_id,
@@ -89,12 +163,37 @@ export class TimeAwareRegistryUseCase {
     });
   }
 
+  async createArtifactManifest(input: CreateArtifactManifestInput) {
+    return await this.registry.createArtifactManifest({
+      manifest_id: input.manifest_id,
+      author: input.author,
+      artifact_blobs: input.artifact_blobs.map((blob) => ({
+        content: blob.content,
+        encoding: blob.encoding,
+        ...(blob.media_type !== undefined ? { media_type: blob.media_type } : {}),
+        ...(blob.original_path !== undefined
+          ? { original_path: blob.original_path }
+          : {}),
+      })),
+    });
+  }
+
   async listArtifactManifests() {
     return await this.registry.listArtifactManifests();
   }
 
   async getArtifactManifestDetails(input: { manifest_urn: string }) {
     return await this.registry.getArtifactManifestDetails(input);
+  }
+
+  async createRetentionRoot(input: CreateRetentionRootInput) {
+    return await this.registry.createRetentionRoot({
+      root_id: input.root_id,
+      root_kind: input.root_kind,
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.commit_urns !== undefined ? { commit_urns: input.commit_urns } : {}),
+      ...(input.blob_urns !== undefined ? { blob_urns: input.blob_urns } : {}),
+    });
   }
 
   async listRetentionRoots() {

@@ -145,6 +145,8 @@ export type TimeAwareGcReclamationApprovalSummary = {
   recorded_at: string;
 };
 
+export type TimeAwareGcReclamationApprovalMode = 'none' | 'latest' | 'quorum';
+
 export type TimeAwareGcJobReclamationPreview = {
   gc_job: TimeAwareSummary;
   execution_version: number;
@@ -152,6 +154,10 @@ export type TimeAwareGcJobReclamationPreview = {
   plan_digest: string;
   reclaimable: boolean;
   approval_required: boolean;
+  approval_mode: TimeAwareGcReclamationApprovalMode;
+  approval_quorum: number;
+  approval_approvers: string[];
+  approval_policy_id: string | null;
   approval_satisfied: boolean;
   approval: TimeAwareGcReclamationApprovalSummary | null;
   candidate_blobs: TimeAwareGcReclamationCandidate[];
@@ -306,6 +312,8 @@ export type TimeAwareGcJobInput = {
   retention_root_urns: string[];
   grace_period_days?: number;
   reclamation_approval_required?: boolean;
+  reclamation_approval_quorum?: number;
+  reclamation_approval_policy_id?: string;
 };
 
 export type DraftWorkspaceFromRefInput = TimeAwareTemporalMetadataInput & {

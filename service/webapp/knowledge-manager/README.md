@@ -93,9 +93,10 @@ It is intentionally thin:
   detail (linked retention roots and plan-only execution state), the selected
   GC job's version-sorted execution history panel, read-only reclamation
   preview (candidate blobs, plan/guard blockers, grace state, plan digest,
-  approval required/satisfied posture, and latest approval decision/note),
-  immutable reclamation attempt history panel, and immutable reclamation
-  approval decision history panel; optional
+  approval required/mode/quorum/qualifying approvers/policy/satisfied
+  posture, and latest approval decision/note), immutable reclamation attempt
+  history panel, and immutable reclamation approval decision history panel;
+  optional
   `valid_at`/`transaction_as_of` temporal
   filters (ISO-like, up to 100 characters) and optional
   `root_id`/`manifest_id`/`gc_job_id` selection (up to 500 characters each) are

@@ -205,6 +205,10 @@ const gcJobReclamationPreviewFixture: TimeAwareGcJobReclamationPreview = {
   plan_digest: 'd'.repeat(64),
   reclaimable: false,
   approval_required: true,
+  approval_mode: 'quorum',
+  approval_quorum: 2,
+  approval_approvers: ['bob', 'carol'],
+  approval_policy_id: 'release-quorum',
   approval_satisfied: false,
   approval: {
     approval_version: 1,
@@ -666,6 +670,13 @@ describe('GET /retention', () => {
     expect(html).toContain('GC reclamation preview <code>job-1</code>');
     expect(html).toContain('id="retention-gc-reclamation-summary"');
     expect(html).toContain('Approval required');
+    expect(html).toContain('Approval mode');
+    expect(html).toContain('quorum');
+    expect(html).toContain('Approval quorum');
+    expect(html).toContain('Qualifying approvers');
+    expect(html).toContain('bob, carol');
+    expect(html).toContain('Approval policy');
+    expect(html).toContain('release-quorum');
     expect(html).toContain('Approval satisfied');
     expect(html).toContain('id="retention-gc-reclamation-approval"');
     expect(html).toContain('approver');
@@ -1240,6 +1251,10 @@ describe('GET /retention', () => {
       plan_digest: '<script>alert(18)</script>',
       reclaimable: false,
       approval_required: true,
+      approval_mode: 'quorum' as const,
+      approval_quorum: 2,
+      approval_approvers: ['<script>alert(33)</script>'],
+      approval_policy_id: '<script>alert(34)</script>',
       approval_satisfied: false,
       approval: {
         approval_version: 1,
@@ -1313,7 +1328,7 @@ describe('GET /retention', () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).not.toContain('<script>alert(');
-    for (let marker = 17; marker <= 32; marker += 1) {
+    for (let marker = 17; marker <= 34; marker += 1) {
       expect(html).toContain(`&lt;script&gt;alert(${marker})&lt;/script&gt;`);
     }
   });

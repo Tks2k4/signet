@@ -8,6 +8,7 @@ import { SqliteApiKeyStore } from '../infrastructure/auth/sqlite-api-key-store.j
 import { buildLogger } from '../infrastructure/logging/pino.js';
 import { buildRegistryCore } from '../../../registry/application/build-registry-core.js';
 import { GraphWriteGate } from '../../../registry/application/services/graph-write-gate.js';
+import { parseGcReclamationApprovalPolicies } from '../../../registry/application/time-aware/gc-reclamation-approval-policy.js';
 import { parseTufBootstrapRoots } from '../../../registry/application/services/tuf-metadata-service.js';
 import { createD1RestClient } from '../../../registry/domain/signet/db/graph/freeform/registry/d1-rest-client.js';
 import type { D1ClientLike } from '../../../registry/domain/signet/db/graph/freeform/registry/d1-client.js';
@@ -221,6 +222,9 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
   });
   const timeAwareCas = new FsCasArtifactStore(path.resolve(env.TIME_AWARE_OBJECTS_DIR));
   const timeAwareCore = buildTimeAwareCore({
+    reclamation_approval_policies: parseGcReclamationApprovalPolicies(
+      env.GC_RECLAMATION_APPROVAL_POLICIES,
+    ),
     graph: buildGraphStore({
       backend: env.TIME_AWARE_GRAPH_BACKEND,
       ...(env.TIME_AWARE_GRAPH_STATE_FILE ? { state_file: env.TIME_AWARE_GRAPH_STATE_FILE } : {}),

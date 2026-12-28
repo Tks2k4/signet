@@ -45558,6 +45558,17 @@
                   },
                   "reclamation_approval_required": {
                     "type": "boolean"
+                  },
+                  "reclamation_approval_quorum": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "reclamation_approval_policy_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
                   }
                 },
                 "required": [
@@ -46150,6 +46161,33 @@
                     "approval_required": {
                       "type": "boolean"
                     },
+                    "approval_mode": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "latest",
+                        "quorum"
+                      ]
+                    },
+                    "approval_quorum": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10
+                    },
+                    "approval_approvers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    },
+                    "approval_policy_id": {
+                      "type": "string",
+                      "nullable": true,
+                      "minLength": 1,
+                      "maxLength": 100
+                    },
                     "approval_satisfied": {
                       "type": "boolean"
                     },
@@ -46335,6 +46373,10 @@
                     "plan_digest",
                     "reclaimable",
                     "approval_required",
+                    "approval_mode",
+                    "approval_quorum",
+                    "approval_approvers",
+                    "approval_policy_id",
                     "approval_satisfied",
                     "approval",
                     "candidate_blobs",

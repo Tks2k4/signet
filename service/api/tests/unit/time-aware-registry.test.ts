@@ -5206,4 +5206,242 @@ describe('time-aware registry core', () => {
   });
 
 
+  it('requires multiple distinct approvers for quorum jobs and resolves named approval policies', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-quorum-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({
+        graph,
+        cas,
+        additional_reclamation_graphs: [],
+        reclamation_approval_policies: {
+          'release-quorum': { quorum: 2, description: 'Two approvers for release reclamation' },
+        },
+      }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-quorum',
+        root_kind: 'release',
+      });
+      const blob = await cas.put({ bytes: Buffer.from('quorum gated blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(blob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await expect(
+        core.createGcJob({
+          job_id: 'unknown-policy-gc',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+          reclamation_approval_policy_id: 'missing-policy',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+      await expect(
+        core.createGcJob({
+          job_id: 'combined-policy-gc',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+          reclamation_approval_policy_id: 'release-quorum',
+          reclamation_approval_quorum: 2,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+      await expect(
+        core.createGcJob({
+          job_id: 'quorum-without-required',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+          reclamation_approval_quorum: 2,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+      await expect(
+        core.createGcJob({
+          job_id: 'bad-quorum-gc',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+          reclamation_approval_required: true,
+          reclamation_approval_quorum: 11,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+      await expect(
+        core.createGcJob({
+          job_id: 'bad-policy-gc',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+          reclamation_approval_policy_id: 'release-quorum',
+          reclamation_approval_required: false,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+
+      const created = await core.createGcJob({
+        job_id: 'quorum-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_policy_id: 'release-quorum',
+      });
+      expect(created.value.properties).toMatchObject({
+        reclamation_approval_required: true,
+        reclamation_approval_quorum: 2,
+        reclamation_approval_policy_id: 'release-quorum',
+      });
+      const replay = await core.createGcJob({
+        job_id: 'quorum-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_policy_id: 'release-quorum',
+      });
+      expect(replay.created).toBe(false);
+      await core.executeGcJob({ job_id: 'quorum-gc', author: 'alice' });
+      const jobUrn = gcJobUrn('quorum-gc');
+      const before = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
+      expect(before).toMatchObject({
+        approval_required: true,
+        approval_mode: 'quorum',
+        approval_quorum: 2,
+        approval_approvers: [],
+        approval_policy_id: 'release-quorum',
+        approval_satisfied: false,
+        approval: null,
+      });
+      const planDigest = before!.plan_digest;
+      const approvalBase = {
+        job_id: 'quorum-gc',
+        decision: 'approved' as const,
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+      };
+      const bobApproval = await core.submitGcJobReclamationApproval({
+        ...approvalBase,
+        author: 'bob',
+      });
+      expect(bobApproval).toMatchObject({ changed: true, approval_version: 1 });
+      const oneApproval = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
+      expect(oneApproval).toMatchObject({
+        approval_approvers: ['bob'],
+        approval_satisfied: false,
+      });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'quorum-gc',
+          author: 'dave',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+          confirm_job_id: 'quorum-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+      const carolApproval = await core.submitGcJobReclamationApproval({
+        ...approvalBase,
+        author: 'carol',
+        note: 'second approval',
+      });
+      expect(carolApproval).toMatchObject({ changed: true, approval_version: 2 });
+      const bobReplay = await core.submitGcJobReclamationApproval({
+        ...approvalBase,
+        author: 'bob',
+      });
+      expect(bobReplay).toMatchObject({
+        changed: false,
+        approval_version: 1,
+        approval_entry: { urn: gcJobReclamationApprovalUrn('quorum-gc', 1) },
+      });
+      const satisfied = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
+      expect(satisfied).toMatchObject({
+        approval_mode: 'quorum',
+        approval_quorum: 2,
+        approval_approvers: ['bob', 'carol'],
+        approval_satisfied: true,
+        approval: {
+          approval_version: 2,
+          author: 'carol',
+          decision: 'approved',
+          note: 'second approval',
+        },
+      });
+      const carolRejection = await core.submitGcJobReclamationApproval({
+        ...approvalBase,
+        author: 'carol',
+        decision: 'rejected',
+        note: 'revoked',
+      });
+      expect(carolRejection).toMatchObject({ changed: true, approval_version: 3 });
+      const twoPersonAfterRejection = await core.getGcJobReclamationPreview({
+        gc_job_urn: jobUrn,
+      });
+      expect(twoPersonAfterRejection).toMatchObject({
+        approval_approvers: ['bob'],
+        approval_satisfied: false,
+        approval: { approval_version: 3, author: 'carol', decision: 'rejected' },
+      });
+      const carolReapproval = await core.submitGcJobReclamationApproval({
+        ...approvalBase,
+        author: 'carol',
+      });
+      expect(carolReapproval).toMatchObject({ changed: true, approval_version: 4 });
+      const finalPreview = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
+      expect(finalPreview).toMatchObject({
+        approval_approvers: ['bob', 'carol'],
+        approval_satisfied: true,
+      });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'quorum-gc',
+          author: 'carol',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+          confirm_job_id: 'quorum-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'quorum-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: planDigest,
+          confirm_job_id: 'quorum-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_APPROVAL_REQUIRED' });
+      const reclaimed = await core.reclaimGcJob({
+        job_id: 'quorum-gc',
+        author: 'dave',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        confirm_job_id: 'quorum-gc',
+      });
+      expect(reclaimed).toMatchObject({
+        changed: true,
+        value: { properties: { status: 'reclaimed' } },
+      });
+      await expect(cas.getBySha256(blob.sha256)).resolves.toBeNull();
+
+      // Inline quorum snapshot + corrupted approval config fail closed.
+      await core.createGcJob({
+        job_id: 'inline-quorum-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        reclamation_approval_required: true,
+        reclamation_approval_quorum: 3,
+      });
+      const inlineJob = await graph.getNode(gcJobUrn('inline-quorum-gc'));
+      if (!inlineJob) throw new Error('expected inline quorum job');
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('inline-quorum-gc') }),
+      ).resolves.toMatchObject({
+        approval_mode: 'quorum',
+        approval_quorum: 3,
+        approval_policy_id: null,
+      });
+      await graph.upsertNode({
+        ...inlineJob,
+        properties: { ...inlineJob.properties, reclamation_approval_quorum: 0 },
+      });
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('inline-quorum-gc') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(inlineJob);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
 });

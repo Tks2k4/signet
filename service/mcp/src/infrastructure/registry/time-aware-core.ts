@@ -17,10 +17,19 @@ export type TimeAwareReadConfig = {
   TIME_AWARE_OBJECTS_DIR: string;
 };
 
-export function buildTimeAwareReadCore(env: TimeAwareReadConfig) {
+export function buildTimeAwareReadCore(
+  env: TimeAwareReadConfig,
+  options: { additional_reclamation_graphs?: readonly GraphStore[] } = {},
+) {
   const graph = buildTimeAwareGraph(env);
   const cas = new FsCasArtifactStore(path.resolve(env.TIME_AWARE_OBJECTS_DIR));
-  return buildTimeAwareCore({ graph, cas });
+  return buildTimeAwareCore({
+    graph,
+    cas,
+    ...(options.additional_reclamation_graphs !== undefined
+      ? { additional_reclamation_graphs: options.additional_reclamation_graphs }
+      : {}),
+  });
 }
 
 function buildTimeAwareGraph(env: TimeAwareReadConfig): GraphStore {

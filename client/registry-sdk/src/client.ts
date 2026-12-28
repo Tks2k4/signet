@@ -597,6 +597,22 @@ export class RegistryClient {
     );
   }
 
+  async getGcJobReclamationPreview(jobId: string) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/gc-jobs/{jobId}/reclamation-preview', {
+        params: { path: { jobId } },
+      }),
+    );
+  }
+
+  async listGcJobReclamations(jobId: string) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/gc-jobs/{jobId}/reclamations', {
+        params: { path: { jobId } },
+      }),
+    );
+  }
+
   /**
    * Operator attention inbox: read-only, fail-soft aggregate of trust-root
    * posture, recertification, ontology governance, pending reviews, advisories,

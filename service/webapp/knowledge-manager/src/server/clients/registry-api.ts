@@ -1009,6 +1009,39 @@ export type TimeAwareGcPlanPreview = {
   blockers: TimeAwareGcPlanBlocker[];
 };
 
+export type TimeAwareGcReclamationCandidate = {
+  urn: string;
+  sha256: string;
+  size_bytes: number;
+};
+
+export type TimeAwareGcReclamationGuardBlocker = {
+  sha256: string;
+  code: string;
+  detail: string;
+};
+
+export type TimeAwareGcJobReclamationPreview = {
+  gc_job: TimeAwareSummary;
+  execution_version: number;
+  reclamation_version: number;
+  plan_digest: string;
+  reclaimable: boolean;
+  candidate_blobs: TimeAwareGcReclamationCandidate[];
+  candidate_count: number;
+  candidate_bytes: number;
+  blockers: TimeAwareGcPlanBlocker[];
+  guard_blockers: TimeAwareGcReclamationGuardBlocker[];
+  grace_period_days: number;
+  grace_period_elapsed: boolean;
+};
+
+export type TimeAwareGcJobReclamations = {
+  gc_job: TimeAwareSummary;
+  reclamation_version: number;
+  reclamations: TimeAwareSummary[];
+};
+
 export type TimeAwareRetentionRootAnalysis = {
   retention_root: TimeAwareSummary;
   direct_commits: TimeAwareSummary[];
@@ -1656,6 +1689,8 @@ export interface RegistryApiClient {
   listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }>;
   getGcJob(jobId: string): Promise<TimeAwareGcJobDetails>;
   listGcJobExecutions(jobId: string): Promise<TimeAwareGcJobExecutions>;
+  getGcJobReclamationPreview(jobId: string): Promise<TimeAwareGcJobReclamationPreview>;
+  listGcJobReclamations(jobId: string): Promise<TimeAwareGcJobReclamations>;
   getArtifactRetention(sha256: string): Promise<RegistryArtifactRetention>;
   fetchArtifactBytes(sha256: string): Promise<ArtifactBytesFetch>;
   listSkillAttestations(
@@ -2238,6 +2273,20 @@ export class HttpRegistryApiClient implements RegistryApiClient {
   async listGcJobExecutions(jobId: string): Promise<TimeAwareGcJobExecutions> {
     return await this.fetchJson(
       `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/executions`,
+    );
+  }
+
+  async getGcJobReclamationPreview(
+    jobId: string,
+  ): Promise<TimeAwareGcJobReclamationPreview> {
+    return await this.fetchJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/reclamation-preview`,
+    );
+  }
+
+  async listGcJobReclamations(jobId: string): Promise<TimeAwareGcJobReclamations> {
+    return await this.fetchJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/reclamations`,
     );
   }
 

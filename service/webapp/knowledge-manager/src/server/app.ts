@@ -65,6 +65,8 @@ import {
   type TimeAwareCommitDetails,
   type TimeAwareGcJobDetails,
   type TimeAwareGcJobExecutions,
+  type TimeAwareGcJobReclamations,
+  type TimeAwareGcJobReclamationPreview,
   type TimeAwareGcPlanPreview,
   type TimeAwareRefDetails,
   type TimeAwareRefHistory,
@@ -1024,6 +1026,8 @@ codeVerifier,
         manifestDetails?: TimeAwareArtifactManifestDetails;
         gcJobDetails?: TimeAwareGcJobDetails;
         gcJobExecutions?: TimeAwareGcJobExecutions;
+        gcJobReclamationPreview?: TimeAwareGcJobReclamationPreview;
+        gcJobReclamations?: TimeAwareGcJobReclamations;
         error?: string;
       },
       status: 200 | 400 | 401 | 403 | 404 | 409 | 500 | 502 | 503 | 504 = 200,
@@ -1042,6 +1046,12 @@ codeVerifier,
           ...(extra.gcJobDetails !== undefined ? { gcJobDetails: extra.gcJobDetails } : {}),
           ...(extra.gcJobExecutions !== undefined
             ? { gcJobExecutions: extra.gcJobExecutions }
+            : {}),
+          ...(extra.gcJobReclamationPreview !== undefined
+            ? { gcJobReclamationPreview: extra.gcJobReclamationPreview }
+            : {}),
+          ...(extra.gcJobReclamations !== undefined
+            ? { gcJobReclamations: extra.gcJobReclamations }
             : {}),
           ...(extra.error !== undefined ? { error: extra.error } : {}),
           page,
@@ -1111,6 +1121,12 @@ codeVerifier,
     const gcJobExecutions = values.gcJobId
       ? await attempt(() => deps.registryApi.listGcJobExecutions(values.gcJobId))
       : undefined;
+    const gcJobReclamationPreview = values.gcJobId
+      ? await attempt(() => deps.registryApi.getGcJobReclamationPreview(values.gcJobId))
+      : undefined;
+    const gcJobReclamations = values.gcJobId
+      ? await attempt(() => deps.registryApi.listGcJobReclamations(values.gcJobId))
+      : undefined;
 
     const uniqueErrors = [...new Set(readErrors)];
     return render(
@@ -1123,6 +1139,8 @@ codeVerifier,
         ...(manifestDetails !== undefined ? { manifestDetails } : {}),
         ...(gcJobDetails !== undefined ? { gcJobDetails } : {}),
         ...(gcJobExecutions !== undefined ? { gcJobExecutions } : {}),
+        ...(gcJobReclamationPreview !== undefined ? { gcJobReclamationPreview } : {}),
+        ...(gcJobReclamations !== undefined ? { gcJobReclamations } : {}),
         ...(uniqueErrors.length > 0 ? { error: uniqueErrors.join(' ') } : {}),
       },
       readStatus,

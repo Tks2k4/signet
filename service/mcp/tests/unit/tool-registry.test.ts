@@ -46,6 +46,8 @@ describe('ToolRegistry', () => {
       'registry.list_gc_jobs',
       'registry.get_gc_job',
       'registry.list_gc_job_executions',
+      'registry.get_gc_job_reclamation_preview',
+      'registry.list_gc_job_reclamations',
       'registry.list_tasks',
       'registry.get_task',
       'registry.verify_publication',

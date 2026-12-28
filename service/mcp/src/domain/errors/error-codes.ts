@@ -13,6 +13,7 @@ export const ErrorCode = {
   ArtifactManifestNotFound: 'ARTIFACT_MANIFEST_NOT_FOUND',
   GcJobNotFound: 'GC_JOB_NOT_FOUND',
   GcJobExecutionConflict: 'GC_JOB_EXECUTION_CONFLICT',
+  GcJobReclamationConflict: 'GC_JOB_RECLAMATION_CONFLICT',
   SkillVersionNotFound: 'SKILL_VERSION_NOT_FOUND',
   AgentVersionNotFound: 'AGENT_VERSION_NOT_FOUND',
   SkillActiveVersionNotFound: 'SKILL_ACTIVE_VERSION_NOT_FOUND',

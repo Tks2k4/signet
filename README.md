@@ -240,7 +240,8 @@ for the AWS/EKS path. Deploy runbook:
   [`docs/mcp-data-access.md`](docs/mcp-data-access.md),
   [`docs/registry-model.md`](docs/registry-model.md),
   [`docs/service-map.md`](docs/service-map.md)
-- Security and evidence: [`docs/supply-chain-model.md`](docs/supply-chain-model.md),
+- Security and evidence: [`SECURITY.md`](SECURITY.md),
+  [`docs/supply-chain-model.md`](docs/supply-chain-model.md),
   [`docs/beta-trustability.md`](docs/beta-trustability.md),
   [`docs/tessera.md`](docs/tessera.md),
   [`docs/tuf-metadata.md`](docs/tuf-metadata.md),

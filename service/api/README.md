@@ -220,20 +220,26 @@ graph/subgraph are all implemented and documented in the reference.
 - `POST /v1/time-aware/gc-jobs/:jobId/reclaim`
 - `POST /v1/time-aware/gc-jobs/:jobId/reclamation-approvals`
 - `GET /v1/time-aware/commits`
+- `POST /v1/time-aware/commits`
 - `GET /v1/time-aware/commits/:commitId`
 - `GET /v1/time-aware/refs`
+- `POST /v1/time-aware/refs`
 - `GET /v1/time-aware/refs/:refName`
 - `GET /v1/time-aware/refs/:refName/history`
 - `POST /v1/time-aware/refs/:refName/move`
 - `GET /v1/time-aware/tags`
+- `POST /v1/time-aware/tags`
 - `GET /v1/time-aware/tags/:tagName`
 - `GET /v1/time-aware/workspaces`
+- `POST /v1/time-aware/workspaces`
 - `GET /v1/time-aware/workspaces/:workspaceId`
 - `GET /v1/time-aware/workspaces/:workspaceId/history`
 - `POST /v1/time-aware/workspaces/:workspaceId/transition`
 - `GET /v1/time-aware/manifests`
+- `POST /v1/time-aware/manifests`
 - `GET /v1/time-aware/manifests/:manifestId`
 - `GET /v1/time-aware/retention-roots`
+- `POST /v1/time-aware/retention-roots`
 - `GET /v1/time-aware/retention-roots/:rootId/analysis`
 - `GET /v1/time-aware/retention-roots/:rootId/gc-plan`
 - `GET /v1/time-aware/gc-jobs`
@@ -283,6 +289,12 @@ Protected write routes today:
 - `POST /v1/time-aware/gc-jobs/:jobId/replan`
 - `POST /v1/time-aware/gc-jobs/:jobId/reclaim`
 - `POST /v1/time-aware/gc-jobs/:jobId/reclamation-approvals`
+- `POST /v1/time-aware/manifests`
+- `POST /v1/time-aware/commits`
+- `POST /v1/time-aware/retention-roots`
+- `POST /v1/time-aware/refs`
+- `POST /v1/time-aware/tags`
+- `POST /v1/time-aware/workspaces`
 - `POST /v1/time-aware/refs/:refName/move`
 - `POST /v1/time-aware/refs/:refName/workspaces/:workspaceId/draft`
 
@@ -389,6 +401,7 @@ Current lifecycle backing concepts:
 The first time-aware management-plane slice is now implemented.
 
 Current scope:
+- author artifact manifests (inline UTF-8/base64 blobs persisted to CAS), commits (referenced parents/manifests and optional temporal metadata), retention roots (referenced commits/blobs), and refs/tags/workspaces through API-only `POST` routes with strict bounded contracts, idempotent replay/conflict detection, temporal validation, and referenced-target existence checks
 - list commits
 - get commit details with parents, children, refs, tags, workspaces, manifests, and blobs
 - list refs
@@ -414,14 +427,16 @@ Temporal query operators now supported on commit- and pointer-backed time-aware 
 - `valid_at=<iso-datetime>`
 - `transaction_as_of=<iso-datetime>`
 
-REF, TAG, and WORKSPACE nodes support optional first-class temporal metadata
-`transaction_time`, `valid_from`, and `valid_to` (ISO-like, at most 100
-characters; `valid_from < valid_to` when both are present; invalid content or
-windows return `TIME_AWARE_TEMPORAL_INVALID`). `POST
-/v1/time-aware/refs/:refName/workspaces/:workspaceId/draft` accepts these
+REF, TAG, WORKSPACE, and COMMIT nodes support optional first-class temporal
+metadata `transaction_time`, `valid_from`, and `valid_to` (ISO-like, at most
+100 characters; `valid_from < valid_to` when both are present; invalid content
+or windows return `TIME_AWARE_TEMPORAL_INVALID`). `POST
+/v1/time-aware/commits`, `/refs`, `/tags`, `/workspaces`, and
+`/v1/time-aware/refs/:refName/workspaces/:workspaceId/draft` accept these
 optional fields.
 
 Current behavior:
+- `POST /v1/time-aware/manifests` (`{ manifest_id, author, artifact_blobs }`), `/commits` (`{ commit_id, author, message, parent_commit_urns?, manifest_urns?, ontology_version?, validation_rules_version?, transaction_time?, valid_from?, valid_to? }`), `/retention-roots` (`{ root_id, root_kind, description?, commit_urns?, blob_urns? }`), `/refs` (`{ ref_name, commit_urn, author, temporal? }`), `/tags` (`{ tag_name, commit_urn, author, immutable_reason?, temporal? }`), and `/workspaces` (`{ workspace_id, base_commit_urn, owner, expires_at?, promotion_path?, temporal? }`) require `time-aware:write`, are audited on allow/deny paths, reject unknown fields with 400 `VALIDATION_ERROR`, and return `{ <resource>, created }` with 201 on create / 200 on exact idempotent replay or 409 `<RESOURCE>_CREATE_CONFLICT` when the id/name exists with different state. Manifest bodies allow 1..100 blobs (content <=1,000,000 characters, valid base64 when `encoding: "base64"`) and persist blobs before linking `sg:containsBlob`; manifest/commit/retention-root replay is edge-aware (contained blob URN set, parent/manifest sets, kept commit/blob sets). Commits validate temporal metadata (`TIME_AWARE_TEMPORAL_INVALID`) and referenced parents/manifests (`404 COMMIT_PARENT_NOT_FOUND`/`COMMIT_MANIFEST_NOT_FOUND`); retention roots require existing commits/blobs (`404 RETENTION_ROOT_COMMIT_NOT_FOUND`/`RETENTION_ROOT_BLOB_NOT_FOUND`); refs/tags/workspaces require an existing target/base commit (`404 REF_TARGET_COMMIT_NOT_FOUND`/`TAG_TARGET_COMMIT_NOT_FOUND`/`WORKSPACE_BASE_COMMIT_NOT_FOUND`), and new refs/workspaces append v1 `POINTER_HISTORY` `create` snapshots. Authored records flow through the existing read APIs without client changes; these create writes remain API-only.
 - `GET /v1/time-aware/commits` supports temporal filtering
 - `GET /v1/time-aware/commits/:commitId` can resolve commit details as of a transaction/valid-time query and returns `404` when the commit is not visible under that query; linked pointers honor pointer temporal metadata
 - `GET /v1/time-aware/refs`, `/refs/:refName`, `/tags`, `/tags/:tagName`, `/workspaces`, and `/workspaces/:workspaceId` support optional temporal filters requiring both pointer and target/base commit visibility; hidden detail reads return `404` and detail parents are filtered by the query

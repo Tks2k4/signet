@@ -17601,7 +17601,122 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        commit_id: string;
+                        author: string;
+                        message: string;
+                        parent_commit_urns?: string[];
+                        manifest_urns?: string[];
+                        ontology_version?: string;
+                        validation_rules_version?: string;
+                        transaction_time?: string;
+                        valid_from?: string;
+                        valid_to?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Commit already exists (idempotent) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            commit: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Commit created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            commit: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid commit payload or temporal metadata */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Parent commit or artifact manifest not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Commit creation conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -17771,7 +17886,118 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        ref_name: string;
+                        commit_urn: string;
+                        author: string;
+                        transaction_time?: string;
+                        valid_from?: string;
+                        valid_to?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Ref already exists (idempotent) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ref: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Ref created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ref: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid ref payload or temporal metadata */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Target commit not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Ref creation conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -18112,7 +18338,119 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        tag_name: string;
+                        commit_urn: string;
+                        author: string;
+                        immutable_reason?: string;
+                        transaction_time?: string;
+                        valid_from?: string;
+                        valid_to?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Tag already exists (idempotent) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            tag: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Tag created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            tag: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid tag payload or temporal metadata */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Target commit not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Tag creation conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -18259,7 +18597,120 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        workspace_id: string;
+                        base_commit_urn: string;
+                        owner: string;
+                        expires_at?: string;
+                        promotion_path?: string;
+                        transaction_time?: string;
+                        valid_from?: string;
+                        valid_to?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Workspace already exists (idempotent) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            workspace: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Workspace created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            workspace: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid workspace payload or temporal metadata */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Base commit not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Workspace creation conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -18584,7 +19035,121 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        manifest_id: string;
+                        author: string;
+                        artifact_blobs: {
+                            content: string;
+                            /** @enum {string} */
+                            encoding: "utf8" | "base64";
+                            media_type?: string;
+                            original_path?: string;
+                        }[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Artifact manifest already exists (idempotent) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            manifest: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Artifact manifest created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            manifest: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid artifact manifest payload */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Artifact manifest creation conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -18703,7 +19268,117 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        root_id: string;
+                        root_kind: string;
+                        description?: string;
+                        commit_urns?: string[];
+                        blob_urns?: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Retention root already exists (idempotent) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            retention_root: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Retention root created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            retention_root: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            created: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid retention root payload */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Retained commit or artifact blob not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Retention root creation conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;

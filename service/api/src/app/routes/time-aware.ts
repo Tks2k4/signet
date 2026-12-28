@@ -36,11 +36,25 @@ import {
 import {
   CreateDraftWorkspaceFromRefInputSchema,
   CreateDraftWorkspaceFromRefOutputSchema,
+  CreateWorkspaceInputSchema,
+  CreateWorkspaceOutputSchema,
   ListWorkspacesOutputSchema,
   TransitionWorkspaceInputSchema,
   TransitionWorkspaceOutputSchema,
   WorkspaceHistoryOutputSchema,
 } from '../../contracts/time-aware/workspaces.js';
+import {
+  CreateCommitInputSchema,
+  CreateCommitOutputSchema,
+} from '../../contracts/time-aware/commits.js';
+import {
+  CreateArtifactManifestInputSchema,
+  CreateArtifactManifestOutputSchema,
+} from '../../contracts/time-aware/manifests.js';
+import {
+  CreateRetentionRootInputSchema,
+  CreateRetentionRootOutputSchema,
+} from '../../contracts/time-aware/retention-roots.js';
 import {
   CreateGcJobInputSchema,
   CreateGcJobOutputSchema,
@@ -53,10 +67,16 @@ import {
   SubmitGcJobReclamationApprovalOutputSchema,
 } from '../../contracts/time-aware/gc-jobs.js';
 import {
+  CreateRefInputSchema,
+  CreateRefOutputSchema,
   MoveRefInputSchema,
   MoveRefOutputSchema,
   RefHistoryOutputSchema,
 } from '../../contracts/time-aware/refs.js';
+import {
+  CreateTagInputSchema,
+  CreateTagOutputSchema,
+} from '../../contracts/time-aware/tags.js';
 import { ErrorResponseSchema } from '../../contracts/error.js';
 import type { AppEnv } from '../server.js';
 import { auditApiWrite } from './audit.js';
@@ -417,6 +437,90 @@ const reclaimGcJobRoute = createRoute({
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid GC job reclaim payload' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job not found' },
     409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'GC job reclamation blocked or conflicting' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const createCommitRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/commits',
+  request: { body: { content: { 'application/json': { schema: CreateCommitInputSchema } } } },
+  responses: {
+    200: { content: { 'application/json': { schema: CreateCommitOutputSchema } }, description: 'Commit already exists (idempotent)' },
+    201: { content: { 'application/json': { schema: CreateCommitOutputSchema } }, description: 'Commit created' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid commit payload or temporal metadata' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Parent commit or artifact manifest not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Commit creation conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const createManifestRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/manifests',
+  request: { body: { content: { 'application/json': { schema: CreateArtifactManifestInputSchema } } } },
+  responses: {
+    200: { content: { 'application/json': { schema: CreateArtifactManifestOutputSchema } }, description: 'Artifact manifest already exists (idempotent)' },
+    201: { content: { 'application/json': { schema: CreateArtifactManifestOutputSchema } }, description: 'Artifact manifest created' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid artifact manifest payload' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Artifact manifest creation conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const createRetentionRootRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/retention-roots',
+  request: { body: { content: { 'application/json': { schema: CreateRetentionRootInputSchema } } } },
+  responses: {
+    200: { content: { 'application/json': { schema: CreateRetentionRootOutputSchema } }, description: 'Retention root already exists (idempotent)' },
+    201: { content: { 'application/json': { schema: CreateRetentionRootOutputSchema } }, description: 'Retention root created' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid retention root payload' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Retained commit or artifact blob not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Retention root creation conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const createRefRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/refs',
+  request: { body: { content: { 'application/json': { schema: CreateRefInputSchema } } } },
+  responses: {
+    200: { content: { 'application/json': { schema: CreateRefOutputSchema } }, description: 'Ref already exists (idempotent)' },
+    201: { content: { 'application/json': { schema: CreateRefOutputSchema } }, description: 'Ref created' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid ref payload or temporal metadata' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Target commit not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Ref creation conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const createTagRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/tags',
+  request: { body: { content: { 'application/json': { schema: CreateTagInputSchema } } } },
+  responses: {
+    200: { content: { 'application/json': { schema: CreateTagOutputSchema } }, description: 'Tag already exists (idempotent)' },
+    201: { content: { 'application/json': { schema: CreateTagOutputSchema } }, description: 'Tag created' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid tag payload or temporal metadata' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Target commit not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Tag creation conflict' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
+const createWorkspaceRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/workspaces',
+  request: { body: { content: { 'application/json': { schema: CreateWorkspaceInputSchema } } } },
+  responses: {
+    200: { content: { 'application/json': { schema: CreateWorkspaceOutputSchema } }, description: 'Workspace already exists (idempotent)' },
+    201: { content: { 'application/json': { schema: CreateWorkspaceOutputSchema } }, description: 'Workspace created' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid workspace payload or temporal metadata' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Base commit not found' },
+    409: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Workspace creation conflict' },
     500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
@@ -1290,6 +1394,162 @@ export function registerTimeAwareRoutes(
     }
   });
 
+  app.openapi(createManifestRoute, async (c) => {
+    const outcome = await handleTimeAwareCreate({
+      c,
+      deps,
+      schema: CreateArtifactManifestInputSchema,
+      invalidMessage: 'Invalid artifact manifest payload.',
+      run: (data) => deps.timeAware.createArtifactManifest(data),
+    });
+    if (!outcome.ok) {
+      switch (outcome.status) {
+        case 400:
+          return c.json({ error: outcome.error }, 400);
+        case 404:
+          return c.json({ error: outcome.error }, 404);
+        case 409:
+          return c.json({ error: outcome.error }, 409);
+        case 500:
+          return c.json({ error: outcome.error }, 500);
+      }
+    }
+    if (outcome.status === 201) {
+      return c.json({ manifest: outcome.value, created: outcome.created }, 201);
+    }
+    return c.json({ manifest: outcome.value, created: outcome.created }, 200);
+  });
+
+  app.openapi(createCommitRoute, async (c) => {
+    const outcome = await handleTimeAwareCreate({
+      c,
+      deps,
+      schema: CreateCommitInputSchema,
+      invalidMessage: 'Invalid commit payload.',
+      run: (data) => deps.timeAware.createCommit(data),
+    });
+    if (!outcome.ok) {
+      switch (outcome.status) {
+        case 400:
+          return c.json({ error: outcome.error }, 400);
+        case 404:
+          return c.json({ error: outcome.error }, 404);
+        case 409:
+          return c.json({ error: outcome.error }, 409);
+        case 500:
+          return c.json({ error: outcome.error }, 500);
+      }
+    }
+    if (outcome.status === 201) {
+      return c.json({ commit: outcome.value, created: outcome.created }, 201);
+    }
+    return c.json({ commit: outcome.value, created: outcome.created }, 200);
+  });
+
+  app.openapi(createRetentionRootRoute, async (c) => {
+    const outcome = await handleTimeAwareCreate({
+      c,
+      deps,
+      schema: CreateRetentionRootInputSchema,
+      invalidMessage: 'Invalid retention root payload.',
+      run: (data) => deps.timeAware.createRetentionRoot(data),
+    });
+    if (!outcome.ok) {
+      switch (outcome.status) {
+        case 400:
+          return c.json({ error: outcome.error }, 400);
+        case 404:
+          return c.json({ error: outcome.error }, 404);
+        case 409:
+          return c.json({ error: outcome.error }, 409);
+        case 500:
+          return c.json({ error: outcome.error }, 500);
+      }
+    }
+    if (outcome.status === 201) {
+      return c.json({ retention_root: outcome.value, created: outcome.created }, 201);
+    }
+    return c.json({ retention_root: outcome.value, created: outcome.created }, 200);
+  });
+
+  app.openapi(createRefRoute, async (c) => {
+    const outcome = await handleTimeAwareCreate({
+      c,
+      deps,
+      schema: CreateRefInputSchema,
+      invalidMessage: 'Invalid ref payload.',
+      run: (data) => deps.timeAware.createRef(data),
+    });
+    if (!outcome.ok) {
+      switch (outcome.status) {
+        case 400:
+          return c.json({ error: outcome.error }, 400);
+        case 404:
+          return c.json({ error: outcome.error }, 404);
+        case 409:
+          return c.json({ error: outcome.error }, 409);
+        case 500:
+          return c.json({ error: outcome.error }, 500);
+      }
+    }
+    if (outcome.status === 201) {
+      return c.json({ ref: outcome.value, created: outcome.created }, 201);
+    }
+    return c.json({ ref: outcome.value, created: outcome.created }, 200);
+  });
+
+  app.openapi(createTagRoute, async (c) => {
+    const outcome = await handleTimeAwareCreate({
+      c,
+      deps,
+      schema: CreateTagInputSchema,
+      invalidMessage: 'Invalid tag payload.',
+      run: (data) => deps.timeAware.createTag(data),
+    });
+    if (!outcome.ok) {
+      switch (outcome.status) {
+        case 400:
+          return c.json({ error: outcome.error }, 400);
+        case 404:
+          return c.json({ error: outcome.error }, 404);
+        case 409:
+          return c.json({ error: outcome.error }, 409);
+        case 500:
+          return c.json({ error: outcome.error }, 500);
+      }
+    }
+    if (outcome.status === 201) {
+      return c.json({ tag: outcome.value, created: outcome.created }, 201);
+    }
+    return c.json({ tag: outcome.value, created: outcome.created }, 200);
+  });
+
+  app.openapi(createWorkspaceRoute, async (c) => {
+    const outcome = await handleTimeAwareCreate({
+      c,
+      deps,
+      schema: CreateWorkspaceInputSchema,
+      invalidMessage: 'Invalid workspace payload.',
+      run: (data) => deps.timeAware.createWorkspace(data),
+    });
+    if (!outcome.ok) {
+      switch (outcome.status) {
+        case 400:
+          return c.json({ error: outcome.error }, 400);
+        case 404:
+          return c.json({ error: outcome.error }, 404);
+        case 409:
+          return c.json({ error: outcome.error }, 409);
+        case 500:
+          return c.json({ error: outcome.error }, 500);
+      }
+    }
+    if (outcome.status === 201) {
+      return c.json({ workspace: outcome.value, created: outcome.created }, 201);
+    }
+    return c.json({ workspace: outcome.value, created: outcome.created }, 200);
+  });
+
   app.openapi(createDraftWorkspaceRoute, async (c) => {
     const raw = await parseJsonBody(c);
     const parsed = CreateDraftWorkspaceFromRefInputSchema.safeParse(raw);
@@ -1357,6 +1617,102 @@ export function registerTimeAwareRoutes(
       return c.json({ error: { code: apiError.code, message: apiError.message } }, apiError.httpStatus as 400 | 404 | 409 | 500);
     }
   });
+}
+
+type JsonParser<T> = {
+  safeParse(input: unknown):
+    | { success: true; data: T }
+    | { success: false };
+};
+
+type TimeAwareCreateOutcome<TValue> =
+  | { ok: true; status: 200 | 201; value: TValue; created: boolean }
+  | {
+      ok: false;
+      status: 400 | 404 | 409 | 500;
+      error: { code: string; message: string };
+    };
+
+async function handleTimeAwareCreate<TInput, TValue>(input: {
+  c: Context<AppEnv>;
+  deps: {
+    timeAware: TimeAwareRegistryUseCase;
+    audit: AuditPublisher;
+  };
+  schema: JsonParser<TInput>;
+  invalidMessage: string;
+  run: (data: TInput) => Promise<{ value: TValue; created: boolean }>;
+}): Promise<TimeAwareCreateOutcome<TValue>> {
+  const { c, deps } = input;
+  const raw = await parseJsonBody(c);
+  const parsed = input.schema.safeParse(raw);
+  const principal = c.get('principal');
+
+  if (!parsed.success) {
+    if (principal) {
+      await auditApiWrite({
+        audit: deps.audit,
+        request_id: c.get('requestId'),
+        client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+        principal,
+        path: c.req.path,
+        method: 'POST',
+        raw_input: raw,
+        policy_effect: 'deny',
+        policy_reason: 'validation_error',
+        error_code: 'VALIDATION_ERROR',
+      });
+    }
+    return {
+      ok: false,
+      status: 400,
+      error: { code: 'VALIDATION_ERROR', message: input.invalidMessage },
+    };
+  }
+
+  try {
+    const created = await input.run(parsed.data);
+    if (principal) {
+      await auditApiWrite({
+        audit: deps.audit,
+        request_id: c.get('requestId'),
+        client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+        principal,
+        path: c.req.path,
+        method: 'POST',
+        raw_input: parsed.data,
+        policy_effect: 'allow',
+        policy_reason: created.created ? 'created' : 'idempotent',
+      });
+    }
+    return {
+      ok: true,
+      status: created.created ? 201 : 200,
+      value: created.value,
+      created: created.created,
+    };
+  } catch (err) {
+    const apiError = toTimeAwareApiError(err);
+    if (principal) {
+      await auditApiWrite({
+        audit: deps.audit,
+        request_id: c.get('requestId'),
+        client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+        principal,
+        path: c.req.path,
+        method: 'POST',
+        raw_input: parsed.data,
+        policy_effect: 'deny',
+        policy_reason: apiError.code,
+        error_code: apiError.code,
+      });
+    }
+    return {
+      ok: false,
+      status: apiError.httpStatus as 400 | 404 | 409 | 500,
+      error: { code: apiError.code, message: apiError.message },
+    };
+  }
 }
 
 async function parseJsonBody(c: Context<AppEnv>) {

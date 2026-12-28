@@ -4,6 +4,52 @@ export const IsoDateTimeSchema = z.string().min(1).max(100).refine((value) => !N
   message: 'Expected ISO-like datetime string.',
 });
 
+export function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
+export function wellFormedText(maxLength: number, minLength = 1) {
+  return z
+    .string()
+    .min(minLength)
+    .max(maxLength)
+    .refine((value) => !hasLoneSurrogate(value), {
+      message: 'Value must be well-formed Unicode.',
+    });
+}
+
+export const TimeAwareCommitUrnSchema = z
+  .string()
+  .min(1)
+  .max(500)
+  .regex(/^urn:sg:commit:.+$/, { message: 'Expected a commit URN.' });
+
+export const TimeAwareManifestUrnSchema = z
+  .string()
+  .min(1)
+  .max(500)
+  .regex(/^urn:sg:artifact-manifest:.+$/, {
+    message: 'Expected an artifact manifest URN.',
+  });
+
+export const TimeAwareArtifactBlobUrnSchema = z
+  .string()
+  .min(1)
+  .max(500)
+  .regex(/^urn:sg:artifact-blob:sha256:[0-9a-f]{64}$/, {
+    message: 'Expected an artifact blob URN.',
+  });
+
 export const TimeAwareSummarySchema = z.object({
   urn: z.string(),
   properties: z.record(z.string(), z.unknown()),

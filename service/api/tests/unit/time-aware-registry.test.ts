@@ -5444,4 +5444,258 @@ describe('time-aware registry core', () => {
   });
 
 
+  it('hardens authoring creates with validation, referential integrity, and edge-aware idempotency', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-authoring-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+
+      const manifest = await core.createArtifactManifest({
+        manifest_id: 'manifest-1',
+        author: 'alice',
+        artifact_blobs: [{ content: 'hello authoring', encoding: 'utf8' }],
+      });
+      expect(manifest.created).toBe(true);
+      expect(manifest.value.properties).toMatchObject({
+        manifest_id: 'manifest-1',
+        author: 'alice',
+      });
+      const manifestDetails = await core.getArtifactManifestDetails({
+        manifest_urn: manifest.value.urn,
+      });
+      expect(manifestDetails?.blobs).toHaveLength(1);
+      const blobUrn = manifestDetails!.blobs[0]!.urn;
+
+      await expect(
+        core.createArtifactManifest({
+          manifest_id: 'manifest-1',
+          author: 'alice',
+          artifact_blobs: [{ content: 'hello authoring', encoding: 'utf8' }],
+        }),
+      ).resolves.toMatchObject({ created: false, value: { urn: manifest.value.urn } });
+      await expect(
+        core.createArtifactManifest({
+          manifest_id: 'manifest-1',
+          author: 'bob',
+          artifact_blobs: [{ content: 'hello authoring', encoding: 'utf8' }],
+        }),
+      ).rejects.toMatchObject({ code: 'MANIFEST_CREATE_CONFLICT' });
+      await expect(
+        core.createArtifactManifest({
+          manifest_id: 'manifest-1',
+          author: 'alice',
+          artifact_blobs: [{ content: 'different bytes', encoding: 'utf8' }],
+        }),
+      ).rejects.toMatchObject({ code: 'MANIFEST_CREATE_CONFLICT' });
+
+      const binaryContent = Buffer.from([0, 1, 2, 255]);
+      const binaryManifest = await core.createArtifactManifest({
+        manifest_id: 'manifest-binary',
+        author: 'alice',
+        artifact_blobs: [
+          {
+            content: binaryContent.toString('base64'),
+            encoding: 'base64',
+            media_type: 'application/octet-stream',
+            original_path: 'blob.bin',
+          },
+        ],
+      });
+      const binaryDetails = await core.getArtifactManifestDetails({
+        manifest_urn: binaryManifest.value.urn,
+      });
+      expect(binaryDetails?.blobs[0]?.properties).toMatchObject({
+        size_bytes: 4,
+        media_type: 'application/octet-stream',
+        original_path: 'blob.bin',
+      });
+
+      await expect(
+        core.createCommit({
+          commit_id: 'bad-temporal',
+          author: 'alice',
+          message: 'bad',
+          transaction_time: 'not-a-date',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.createCommit({
+          commit_id: 'missing-parent',
+          author: 'alice',
+          message: 'bad',
+          parent_commit_urns: ['urn:sg:commit:missing'],
+        }),
+      ).rejects.toMatchObject({ code: 'COMMIT_PARENT_NOT_FOUND' });
+      await expect(
+        core.createCommit({
+          commit_id: 'missing-manifest',
+          author: 'alice',
+          message: 'bad',
+          manifest_urns: ['urn:sg:artifact-manifest:missing'],
+        }),
+      ).rejects.toMatchObject({ code: 'COMMIT_MANIFEST_NOT_FOUND' });
+
+      const c0 = await core.createCommit({
+        commit_id: 'c0',
+        author: 'alice',
+        message: 'base',
+        manifest_urns: [manifest.value.urn],
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+      });
+      expect(c0.created).toBe(true);
+      await expect(
+        core.createCommit({
+          commit_id: 'c0',
+          author: 'alice',
+          message: 'base',
+          manifest_urns: [manifest.value.urn],
+          transaction_time: '2026-03-01T00:00:00Z',
+          valid_from: '2026-03-01T00:00:00Z',
+        }),
+      ).resolves.toMatchObject({ created: false });
+      await expect(
+        core.createCommit({
+          commit_id: 'c0',
+          author: 'alice',
+          message: 'changed',
+          manifest_urns: [manifest.value.urn],
+          transaction_time: '2026-03-01T00:00:00Z',
+          valid_from: '2026-03-01T00:00:00Z',
+        }),
+      ).rejects.toMatchObject({ code: 'COMMIT_CREATE_CONFLICT' });
+
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'next',
+        parent_commit_urns: [c0.value.urn],
+        manifest_urns: [manifest.value.urn],
+      });
+
+      await expect(
+        core.createRef({
+          ref_name: 'missing-target',
+          commit_urn: 'urn:sg:commit:missing',
+          author: 'alice',
+        }),
+      ).rejects.toMatchObject({ code: 'REF_TARGET_COMMIT_NOT_FOUND' });
+      const ref = await core.createRef({
+        ref_name: 'main',
+        commit_urn: c1.value.urn,
+        author: 'alice',
+      });
+      expect(ref.created).toBe(true);
+      await expect(
+        core.createRef({ ref_name: 'main', commit_urn: c1.value.urn, author: 'alice' }),
+      ).resolves.toMatchObject({ created: false });
+      await expect(
+        core.createRef({ ref_name: 'main', commit_urn: c0.value.urn, author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'REF_CREATE_CONFLICT' });
+
+      await expect(
+        core.createTag({
+          tag_name: 'missing-target',
+          commit_urn: 'urn:sg:commit:missing',
+          author: 'alice',
+        }),
+      ).rejects.toMatchObject({ code: 'TAG_TARGET_COMMIT_NOT_FOUND' });
+      await expect(
+        core.createTag({
+          tag_name: 'release-1',
+          commit_urn: c1.value.urn,
+          author: 'alice',
+          immutable_reason: 'release',
+        }),
+      ).resolves.toMatchObject({ created: true });
+      await expect(
+        core.createTag({
+          tag_name: 'release-1',
+          commit_urn: c1.value.urn,
+          author: 'alice',
+          immutable_reason: 'release',
+        }),
+      ).resolves.toMatchObject({ created: false });
+      await expect(
+        core.createTag({
+          tag_name: 'release-1',
+          commit_urn: c1.value.urn,
+          author: 'alice',
+          immutable_reason: 'different',
+        }),
+      ).rejects.toMatchObject({ code: 'TAG_CREATE_CONFLICT' });
+
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'missing-base',
+          base_commit_urn: 'urn:sg:commit:missing',
+          owner: 'alice',
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_BASE_COMMIT_NOT_FOUND' });
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'w1',
+          base_commit_urn: c1.value.urn,
+          owner: 'alice',
+        }),
+      ).resolves.toMatchObject({ created: true });
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'w1',
+          base_commit_urn: c1.value.urn,
+          owner: 'alice',
+        }),
+      ).resolves.toMatchObject({ created: false });
+      await expect(
+        core.createWorkspace({
+          workspace_id: 'w1',
+          base_commit_urn: c1.value.urn,
+          owner: 'bob',
+        }),
+      ).rejects.toMatchObject({ code: 'WORKSPACE_CREATE_CONFLICT' });
+
+      await expect(
+        core.createRetentionRoot({
+          root_id: 'root-missing-commit',
+          root_kind: 'release',
+          commit_urns: ['urn:sg:commit:missing'],
+        }),
+      ).rejects.toMatchObject({ code: 'RETENTION_ROOT_COMMIT_NOT_FOUND' });
+      await expect(
+        core.createRetentionRoot({
+          root_id: 'root-missing-blob',
+          root_kind: 'release',
+          blob_urns: [artifactBlobUrn('f'.repeat(64))],
+        }),
+      ).rejects.toMatchObject({ code: 'RETENTION_ROOT_BLOB_NOT_FOUND' });
+      await expect(
+        core.createRetentionRoot({
+          root_id: 'root-1',
+          root_kind: 'release',
+          commit_urns: [c0.value.urn, c1.value.urn],
+          blob_urns: [blobUrn],
+        }),
+      ).resolves.toMatchObject({ created: true });
+      await expect(
+        core.createRetentionRoot({
+          root_id: 'root-1',
+          root_kind: 'release',
+          commit_urns: [c1.value.urn, c0.value.urn],
+          blob_urns: [blobUrn],
+        }),
+      ).resolves.toMatchObject({ created: false });
+      await expect(
+        core.createRetentionRoot({
+          root_id: 'root-1',
+          root_kind: 'release',
+          commit_urns: [c0.value.urn],
+          blob_urns: [blobUrn],
+        }),
+      ).rejects.toMatchObject({ code: 'RETENTION_ROOT_CREATE_CONFLICT' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
 });

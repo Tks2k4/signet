@@ -169,6 +169,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async createCommit(input: TimeAwareCommitInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = commitUrn(input.commit_id);
+    const temporal = validatedTemporalProperties(input);
     const existing = await this.deps.graph.getNode(urn);
     const expected_parent_urns = input.parent_commit_urns ?? [];
     const expected_manifest_urns = input.manifest_urns ?? [];
@@ -178,13 +179,12 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       message: input.message,
       ...(input.ontology_version ? { ontology_version: input.ontology_version } : {}),
       ...(input.validation_rules_version ? { validation_rules_version: input.validation_rules_version } : {}),
-      ...(input.transaction_time ? { transaction_time: input.transaction_time } : {}),
-      ...(input.valid_from ? { valid_from: input.valid_from } : {}),
-      ...(input.valid_to ? { valid_to: input.valid_to } : {}),
+      ...temporal,
     };
 
     if (existing) {
       if (
+        existing.entity_type === 'COMMIT' &&
         sameProperties(existing.properties, props) &&
         (await this.matchesOutgoingTargets(urn, 'sg:parentCommit', expected_parent_urns)) &&
         (await this.matchesOutgoingTargets(urn, 'sg:includesManifest', expected_manifest_urns))
@@ -192,6 +192,23 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         return { value: toSummary(existing), created: false };
       }
       throw new TimeAwareRegistryError('COMMIT_CREATE_CONFLICT', 'Commit already exists with different state.');
+    }
+
+    for (const parent of expected_parent_urns) {
+      await this.requireExistingNode(
+        parent,
+        'COMMIT',
+        'COMMIT_PARENT_NOT_FOUND',
+        'Parent commit',
+      );
+    }
+    for (const manifest of expected_manifest_urns) {
+      await this.requireExistingNode(
+        manifest,
+        'ARTIFACT_MANIFEST',
+        'COMMIT_MANIFEST_NOT_FOUND',
+        'Artifact manifest',
+      );
     }
 
     await this.deps.graph.upsertNode({
@@ -255,6 +272,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         existing.entity_type === 'REF' &&
         existing.properties['ref_name'] === input.ref_name &&
         existing.properties['author'] === input.author &&
+        existingTargets.length === 1 &&
         existingTargets[0]?.to_urn === input.commit_urn &&
         temporalPropertiesMatch(existing.properties, temporal)
       ) {
@@ -278,6 +296,12 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       throw new TimeAwareRegistryError('REF_CREATE_CONFLICT', 'REF already exists with different state.');
     }
 
+    await this.requireExistingNode(
+      input.commit_urn,
+      'COMMIT',
+      'REF_TARGET_COMMIT_NOT_FOUND',
+      'Target commit',
+    );
     const recordedAt = nowIso();
     const properties = {
       ref_name: input.ref_name,
@@ -604,6 +628,14 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       predicate: 'sg:pointsToCommit',
       conflictCode: 'TAG_CREATE_CONFLICT',
       createdCode: 'TAG_CREATE_FAILED',
+      validateTarget: async (targetUrn) => {
+        await this.requireExistingNode(
+          targetUrn,
+          'COMMIT',
+          'TAG_TARGET_COMMIT_NOT_FOUND',
+          'Target commit',
+        );
+      },
     });
   }
 
@@ -675,6 +707,12 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
 
+    await this.requireExistingNode(
+      input.base_commit_urn,
+      'COMMIT',
+      'WORKSPACE_BASE_COMMIT_NOT_FOUND',
+      'Base commit',
+    );
     const recordedAt = nowIso();
     const properties = {
       workspace_id: input.workspace_id,
@@ -725,6 +763,12 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     if (!commit) {
       throw new TimeAwareRegistryError('REF_TARGET_NOT_FOUND', `Ref has no target commit: ${input.ref_name}`);
     }
+    await this.requireExistingNode(
+      commit,
+      'COMMIT',
+      'REF_TARGET_COMMIT_NOT_FOUND',
+      'Ref target commit',
+    );
     return await this.createWorkspace({
       workspace_id: input.workspace_id,
       base_commit_urn: commit,
@@ -1073,9 +1117,40 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async createArtifactManifest(input: TimeAwareManifestInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = artifactManifestUrn(input.manifest_id);
+    const preparedBlobs = input.artifact_blobs.map((blob) => {
+      const bytes = decodeArtifactInput(blob.content, blob.encoding);
+      return {
+        blob,
+        bytes,
+        sha256: sha256Hex(bytes),
+      };
+    });
+    const expected_blob_urns = preparedBlobs.map((item) => artifactBlobUrn(item.sha256));
     const existing = await this.deps.graph.getNode(urn);
     if (existing) {
-      return { value: toSummary(existing), created: false };
+      if (
+        existing.entity_type === 'ARTIFACT_MANIFEST' &&
+        existing.properties['manifest_id'] === input.manifest_id &&
+        existing.properties['author'] === input.author &&
+        (await this.matchesOutgoingTargets(urn, 'sg:containsBlob', expected_blob_urns))
+      ) {
+        return { value: toSummary(existing), created: false };
+      }
+      throw new TimeAwareRegistryError(
+        'MANIFEST_CREATE_CONFLICT',
+        'Artifact manifest already exists with different state.',
+      );
+    }
+
+    const blobRecords = [];
+    for (const item of preparedBlobs) {
+      blobRecords.push(
+        await this.deps.cas.put({
+          bytes: item.bytes,
+          ...(item.blob.media_type ? { media_type: item.blob.media_type } : {}),
+          ...(item.blob.original_path ? { original_path: item.blob.original_path } : {}),
+        }),
+      );
     }
 
     await this.deps.graph.upsertNode({
@@ -1088,8 +1163,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       },
     });
 
-    for (const blob of input.artifact_blobs) {
-      const blobRecord = await this.persistBlob(blob);
+    for (const blobRecord of blobRecords) {
       const blobUrn = artifactBlobUrn(blobRecord.sha256);
       await this.deps.graph.upsertNode({
         urn: blobUrn,
@@ -1145,16 +1219,40 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   async createRetentionRoot(input: TimeAwareRetentionRootInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = retentionRootUrn(input.root_id);
     const existing = await this.deps.graph.getNode(urn);
+    const commit_urns = input.commit_urns ?? [];
+    const blob_urns = input.blob_urns ?? [];
     const props = {
       root_id: input.root_id,
       root_kind: input.root_kind,
       ...(input.description ? { description: input.description } : {}),
     };
     if (existing) {
-      if (sameProperties(existing.properties, props)) {
+      if (
+        existing.entity_type === 'RETENTION_ROOT' &&
+        sameProperties(existing.properties, props) &&
+        (await this.matchesOutgoingTargets(urn, 'sg:keepsCommit', commit_urns)) &&
+        (await this.matchesOutgoingTargets(urn, 'sg:keepsBlob', blob_urns))
+      ) {
         return { value: toSummary(existing), created: false };
       }
       throw new TimeAwareRegistryError('RETENTION_ROOT_CREATE_CONFLICT', 'Retention root already exists with different state.');
+    }
+
+    for (const commit of commit_urns) {
+      await this.requireExistingNode(
+        commit,
+        'COMMIT',
+        'RETENTION_ROOT_COMMIT_NOT_FOUND',
+        'Retained commit',
+      );
+    }
+    for (const blob of blob_urns) {
+      await this.requireExistingNode(
+        blob,
+        'ARTIFACT_BLOB',
+        'RETENTION_ROOT_BLOB_NOT_FOUND',
+        'Retained artifact blob',
+      );
     }
 
     await this.deps.graph.upsertNode({
@@ -1162,7 +1260,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       entity_type: 'RETENTION_ROOT',
       properties: props,
     });
-    for (const commit of input.commit_urns ?? []) {
+    for (const commit of commit_urns) {
       await this.deps.graph.upsertEdge({
         from_urn: urn,
         to_urn: commit,
@@ -1170,7 +1268,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         properties: {},
       });
     }
-    for (const blob of input.blob_urns ?? []) {
+    for (const blob of blob_urns) {
       await this.deps.graph.upsertEdge({
         from_urn: urn,
         to_urn: blob,
@@ -3869,16 +3967,24 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     predicate: string;
     conflictCode: string;
     createdCode: string;
+    validateTarget?: (targetUrn: string) => Promise<void>;
   }): Promise<CreateResult<TimeAwareSummary>> {
     const existing = await this.deps.graph.getNode(input.urn);
     if (existing) {
-      if (sameProperties(existing.properties, input.properties)) {
+      if (
+        existing.entity_type === input.entity_type &&
+        sameProperties(existing.properties, input.properties)
+      ) {
         const existingEdges = await this.deps.graph.listEdgesFrom(input.urn, input.predicate);
-        if (existingEdges[0]?.to_urn === input.target_urn) {
+        if (existingEdges.length === 1 && existingEdges[0]?.to_urn === input.target_urn) {
           return { value: toSummary(existing), created: false };
         }
       }
       throw new TimeAwareRegistryError(input.conflictCode, `${input.entity_type} already exists with different state.`);
+    }
+
+    if (input.validateTarget) {
+      await input.validateTarget(input.target_urn);
     }
 
     await this.deps.graph.upsertNode({
@@ -3896,12 +4002,16 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     return { value: requiredSummary(await this.deps.graph.getNode(input.urn), input.createdCode), created: true };
   }
 
-  private async persistBlob(input: TimeAwareArtifactBlobInput) {
-    return await this.deps.cas.put({
-      bytes: decodeArtifactInput(input.content, input.encoding),
-      ...(input.media_type ? { media_type: input.media_type } : {}),
-      ...(input.original_path ? { original_path: input.original_path } : {}),
-    });
+  private async requireExistingNode(
+    urn: string,
+    entity_type: GraphNode['entity_type'],
+    code: string,
+    label: string,
+  ): Promise<void> {
+    const node = await this.deps.graph.getNode(urn);
+    if (!node || node.entity_type !== entity_type) {
+      throw new TimeAwareRegistryError(code, `${label} not found: ${urn}`);
+    }
   }
 
   private async matchesOutgoingTargets(from_urn: string, predicate: string, expected_urns: string[]): Promise<boolean> {

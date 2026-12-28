@@ -105,10 +105,13 @@ The shared time-aware core now supports:
   - commit-linked manifests and blobs
 
 The current public management-plane exposure through `service/api` includes:
+- API-only manifest-first authoring creates (`POST /v1/time-aware/manifests`, `/commits`, `/retention-roots`, `/refs`, `/tags`, `/workspaces`) with edge-aware idempotency/conflict handling and referenced-target validation
 - read-side commit/ref/tag/workspace details
 - filtered pointer queries over commit visibility
 - retention-root analysis
 - draft workspace creation from ref
+
+The core create methods now validate referenced targets (parent commits/manifests, pointer target/base commits, retained commits/blobs), validate commit temporal metadata, and compare manifest blob edges and retention-root kept-object edges on idempotent replay (conflicting re-creates fail closed with `*_CREATE_CONFLICT`); manifest blobs are persisted to CAS before graph node/edge materialization.
 
 ### Current residual gaps
 Still intentionally incomplete:

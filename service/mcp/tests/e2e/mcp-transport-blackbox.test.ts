@@ -205,6 +205,7 @@ describe('MCP transport blackbox e2e', () => {
           'registry.list_gc_job_executions',
           'registry.get_gc_job_reclamation_preview',
           'registry.list_gc_job_reclamations',
+          'registry.list_gc_job_reclamation_approvals',
           'registry.list_advisories',
           'registry.get_advisory',
           'registry.list_policy_packages',

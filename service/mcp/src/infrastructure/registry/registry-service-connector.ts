@@ -160,6 +160,10 @@ import type {
   RegistryListGcJobReclamationsOutput,
 } from '../../contracts/tools/registry-list-gc-job-reclamations.js';
 import type {
+  RegistryListGcJobReclamationApprovalsInput,
+  RegistryListGcJobReclamationApprovalsOutput,
+} from '../../contracts/tools/registry-list-gc-job-reclamation-approvals.js';
+import type {
   RegistrySearchInput,
   RegistrySearchOutput,
 } from '../../contracts/tools/registry-search.js';
@@ -826,6 +830,28 @@ export class RegistryServiceConnector implements RegistryConnector {
   ): Promise<RegistryListGcJobReclamationsOutput> {
     try {
       const got = await this.requireTimeAware().getGcJobReclamations({
+        gc_job_urn: gcJobUrn(input.job_id),
+      });
+      if (!got) throw gcJobNotFoundError();
+      return got;
+    } catch (err) {
+      if (err instanceof TimeAwareRegistryError && err.code === 'GC_JOB_RECLAMATION_CONFLICT') {
+        throw new DomainError({
+          code: ErrorCode.GcJobReclamationConflict,
+          httpStatus: 409,
+          safeMessage: err.message,
+        });
+      }
+      throw err;
+    }
+  }
+
+  async listGcJobReclamationApprovals(
+    input: RegistryListGcJobReclamationApprovalsInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryListGcJobReclamationApprovalsOutput> {
+    try {
+      const got = await this.requireTimeAware().getGcJobReclamationApprovals({
         gc_job_urn: gcJobUrn(input.job_id),
       });
       if (!got) throw gcJobNotFoundError();

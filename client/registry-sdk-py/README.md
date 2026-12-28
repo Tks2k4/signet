@@ -584,8 +584,9 @@ What you get:
   `preview_gc_plan(root_id, valid_at=..., transaction_as_of=...)`,
   `list_gc_jobs()`, `get_gc_job(job_id)`,
   `list_gc_job_executions(job_id)`,
-  `get_gc_job_reclamation_preview(job_id)`, and
-  `list_gc_job_reclamations(job_id)`. These wrap the anonymous
+  `get_gc_job_reclamation_preview(job_id)`,
+  `list_gc_job_reclamations(job_id)`, and
+  `list_gc_job_reclamation_approvals(job_id)`. These wrap the anonymous
   `/v1/time-aware/*` reads
   (pointer list/detail filters honor `transaction_time`/`valid_from`/`valid_to`
   metadata alongside target/base commit visibility) and never create

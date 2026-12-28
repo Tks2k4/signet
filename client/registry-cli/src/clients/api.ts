@@ -239,6 +239,7 @@ export type RegistryOperatorApiClient = {
   listGcJobExecutions(jobId: string): Promise<Record<string, unknown>>;
   getGcJobReclamationPreview(jobId: string): Promise<Record<string, unknown>>;
   listGcJobReclamations(jobId: string): Promise<Record<string, unknown>>;
+  listGcJobReclamationApprovals(jobId: string): Promise<Record<string, unknown>>;
   getArtifactRetention(sha256: string): Promise<Record<string, unknown>>;
   listWebhookSubscriptions(
     options?: { limit?: number; offset?: number },
@@ -1082,6 +1083,12 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
   async listGcJobReclamations(jobId: string): Promise<Record<string, unknown>> {
     return await this.fetchJson(
       `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/reclamations`,
+    );
+  }
+
+  async listGcJobReclamationApprovals(jobId: string): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/reclamation-approvals`,
     );
   }
 

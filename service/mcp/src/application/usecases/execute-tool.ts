@@ -46,6 +46,7 @@ import type { RegistryGetGcJobInput } from '../../contracts/tools/registry-get-g
 import type { RegistryListGcJobExecutionsInput } from '../../contracts/tools/registry-list-gc-job-executions.js';
 import type { RegistryGetGcJobReclamationPreviewInput } from '../../contracts/tools/registry-get-gc-job-reclamation-preview.js';
 import type { RegistryListGcJobReclamationsInput } from '../../contracts/tools/registry-list-gc-job-reclamations.js';
+import type { RegistryListGcJobReclamationApprovalsInput } from '../../contracts/tools/registry-list-gc-job-reclamation-approvals.js';
 import type { RegistryVerifyPublicationInput } from '../../contracts/tools/registry-verify-publication.js';
 import type { RegistryGetAttestationsInput } from '../../contracts/tools/registry-get-attestations.js';
 import type { RegistryGetOntologyCurrentInput } from '../../contracts/tools/registry-get-ontology-current.js';
@@ -433,6 +434,11 @@ async function executeToolByName(
     case ToolName.RegistryListGcJobReclamations:
       return await connectors.registry.listGcJobReclamations(
         parsedInput as RegistryListGcJobReclamationsInput,
+        ctx,
+      );
+    case ToolName.RegistryListGcJobReclamationApprovals:
+      return await connectors.registry.listGcJobReclamationApprovals(
+        parsedInput as RegistryListGcJobReclamationApprovalsInput,
         ctx,
       );
     case ToolName.RegistryListTasks:

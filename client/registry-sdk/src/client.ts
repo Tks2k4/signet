@@ -613,6 +613,14 @@ export class RegistryClient {
     );
   }
 
+  async listGcJobReclamationApprovals(jobId: string) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/gc-jobs/{jobId}/reclamation-approvals', {
+        params: { path: { jobId } },
+      }),
+    );
+  }
+
   /**
    * Operator attention inbox: read-only, fail-soft aggregate of trust-root
    * posture, recertification, ontology governance, pending reviews, advisories,

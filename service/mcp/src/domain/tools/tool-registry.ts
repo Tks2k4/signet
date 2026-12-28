@@ -115,6 +115,10 @@ import {
   RegistryListGcJobReclamationsOutputSchema,
 } from '../../contracts/tools/registry-list-gc-job-reclamations.js';
 import {
+  RegistryListGcJobReclamationApprovalsInputSchema,
+  RegistryListGcJobReclamationApprovalsOutputSchema,
+} from '../../contracts/tools/registry-list-gc-job-reclamation-approvals.js';
+import {
   RegistryVerifyPublicationInputSchema,
   RegistryVerifyPublicationOutputSchema,
 } from '../../contracts/tools/registry-verify-publication.js';
@@ -675,6 +679,15 @@ export class ToolRegistry {
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListGcJobReclamationsInputSchema,
         outputSchema: RegistryListGcJobReclamationsOutputSchema,
+      },
+      {
+        name: ToolName.RegistryListGcJobReclamationApprovals,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware GC job reclamation approval decision history for job_id: current GC job summary plus approval_version and version-ascending immutable GC_JOB_RECLAMATION_APPROVAL records (approval_version, execution_version, plan_digest, approver author, approved/rejected decision, optional note, recorded_at). Missing jobs return GC_JOB_NOT_FOUND; corrupted approval state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, approval recording, reclamation execution, or deletion.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryListGcJobReclamationApprovalsInputSchema,
+        outputSchema: RegistryListGcJobReclamationApprovalsOutputSchema,
       },
       {
         name: ToolName.RegistryListTasks,

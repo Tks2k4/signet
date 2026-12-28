@@ -93,6 +93,12 @@ export const TimeAwareGcJobReclamationsSchema = z.object({
   reclamations: z.array(TimeAwareSummarySchema),
 });
 
+export const TimeAwareGcJobReclamationApprovalsSchema = z.object({
+  gc_job: TimeAwareSummarySchema,
+  approval_version: z.number().int().min(0),
+  approvals: z.array(TimeAwareSummarySchema),
+});
+
 export const TimeAwareRetentionRootAnalysisSchema = z.object({
   retention_root: TimeAwareSummarySchema,
   direct_commits: z.array(TimeAwareSummarySchema),

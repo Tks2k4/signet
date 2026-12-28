@@ -67,6 +67,7 @@ describe('Tool API routes', () => {
       'registry.list_gc_job_executions',
       'registry.get_gc_job_reclamation_preview',
       'registry.list_gc_job_reclamations',
+      'registry.list_gc_job_reclamation_approvals',
       'registry.list_tasks',
       'registry.get_task',
       'registry.verify_publication',
@@ -1976,6 +1977,18 @@ describe('Tool API routes', () => {
         reclamations: [],
       },
     });
+    await expect(
+      (
+        await execute('registry.list_gc_job_reclamation_approvals', { job_id: 'job-1' })
+      ).json(),
+    ).resolves.toMatchObject({
+      error: null,
+      result: {
+        gc_job: { urn: 'urn:sg:gc-job:job-1' },
+        approval_version: 0,
+        approvals: [],
+      },
+    });
 
     for (const [tool, raw_input, code, message] of [
       ['registry.get_commit', { commit_id: 'missing' }, 'COMMIT_NOT_FOUND', 'Commit not found.'],
@@ -2035,6 +2048,12 @@ describe('Tool API routes', () => {
         'GC_JOB_NOT_FOUND',
         'GC job not found.',
       ],
+      [
+        'registry.list_gc_job_reclamation_approvals',
+        { job_id: 'missing' },
+        'GC_JOB_NOT_FOUND',
+        'GC job not found.',
+      ],
     ] as const) {
       const res = await execute(tool, raw_input);
       const body = (await res.json()) as Record<string, unknown>;
@@ -2080,6 +2099,9 @@ describe('Tool API routes', () => {
       ['registry.list_gc_job_reclamations', {}],
       ['registry.list_gc_job_reclamations', { job_id: '' }],
       ['registry.list_gc_job_reclamations', { job_id: 'x'.repeat(501) }],
+      ['registry.list_gc_job_reclamation_approvals', {}],
+      ['registry.list_gc_job_reclamation_approvals', { job_id: '' }],
+      ['registry.list_gc_job_reclamation_approvals', { job_id: 'x'.repeat(501) }],
     ] as const) {
       const res = await execute(tool, raw_input);
       expect(res.status, `${tool} ${JSON.stringify(raw_input)}`).toBe(400);

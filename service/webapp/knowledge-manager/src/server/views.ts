@@ -57,6 +57,7 @@ import type {
   TimeAwareCommitDetails,
   TimeAwareGcJobDetails,
   TimeAwareGcJobExecutions,
+  TimeAwareGcJobReclamationApprovals,
   TimeAwareGcJobReclamations,
   TimeAwareGcJobReclamationPreview,
   TimeAwareGcPlanBlocker,
@@ -5260,6 +5261,31 @@ function renderRetentionGcJobReclamationsPanel(
   </section>`;
 }
 
+function renderRetentionGcJobReclamationApprovalsPanel(
+  input: TimeAwareGcJobReclamationApprovals,
+  requestedJobId: string,
+): string {
+  const jobId =
+    retentionGcJobId(input.gc_job) || requestedJobId || input.gc_job.urn;
+  return `<section class="panel" id="retention-gc-job-reclamation-approvals-panel">
+    <h2>GC reclamation approvals <code>${escapeHtml(jobId)}</code></h2>
+    <p class="muted">Current approval version ${escapeHtml(
+      String(input.approval_version),
+    )}; ${escapeHtml(String(input.approvals.length))} recorded immutable decision${
+      input.approvals.length === 1 ? '' : 's'
+    } (version ascending). Read-only history; no approval recording, reclamation, retry, or deletion controls are exposed.</p>
+    <p class="detail-urn">GC job URN <code>${escapeHtml(input.gc_job.urn)}</code> ${copyButton(
+      input.gc_job.urn,
+    )}</p>
+    ${renderTimeAwareSummaryTable(
+      'Approval history',
+      input.approvals,
+      'retention-gc-job-reclamation-approvals',
+      'No GC job reclamation approval decisions recorded.',
+    )}
+  </section>`;
+}
+
 function renderRetentionGcJobDetailPanel(
   details: TimeAwareGcJobDetails,
   clearHref: string,
@@ -5444,6 +5470,7 @@ export function renderRetentionPlanning(input: {
   gcJobExecutions?: TimeAwareGcJobExecutions;
   gcJobReclamationPreview?: TimeAwareGcJobReclamationPreview;
   gcJobReclamations?: TimeAwareGcJobReclamations;
+  gcJobReclamationApprovals?: TimeAwareGcJobReclamationApprovals;
   retentionAnalysis?: TimeAwareRetentionRootAnalysis;
   gcPlanPreview?: TimeAwareGcPlanPreview;
   error?: string;
@@ -5454,8 +5481,8 @@ export function renderRetentionPlanning(input: {
   const intro = `
     <section class="panel">
       <h2>Read-only time-aware retention and GC planning</h2>
-      <p class="hero-sub">Inspect artifact manifests and exact manifest details, retention roots, root reachability analysis, GC plan previews, GC jobs with exact GC job details, immutable GC job execution history, read-only GC reclamation previews, and immutable GC reclamation attempt history through the anonymous time-aware GET routes.</p>
-      <p class="muted">Nothing on this page creates, executes, or replans GC jobs, reclaims blob bytes, deletes objects, or creates drafts; no write or execution controls are exposed. Optional temporal filters apply to root analysis and GC plan preview reads.</p>
+      <p class="hero-sub">Inspect artifact manifests and exact manifest details, retention roots, root reachability analysis, GC plan previews, GC jobs with exact GC job details, immutable GC job execution history, read-only GC reclamation previews, immutable GC reclamation attempt history, and immutable GC reclamation approval decision history through the anonymous time-aware GET routes.</p>
+      <p class="muted">Nothing on this page creates, executes, or replans GC jobs, records reclamation approvals, reclaims blob bytes, deletes objects, or creates drafts; no write or execution controls are exposed. Optional temporal filters apply to root analysis and GC plan preview reads.</p>
       <form method="get" action="/retention">
         <label for="retention-valid-at">Valid at (ISO-like datetime, optional)</label>
         <input id="retention-valid-at" name="valid_at" type="text" maxlength="100" value="${escapeHtml(
@@ -5473,7 +5500,7 @@ export function renderRetentionPlanning(input: {
         <input id="retention-manifest-id" name="manifest_id" type="text" maxlength="500" value="${escapeHtml(
           values.manifestId ?? '',
         )}" placeholder="manifest-1" />
-        <label for="retention-gc-job-id">GC job id (optional exact job detail, execution history, reclamation preview, and reclamation history)</label>
+        <label for="retention-gc-job-id">GC job id (optional exact job detail, execution history, reclamation preview, reclamation history, and approval history)</label>
         <input id="retention-gc-job-id" name="gc_job_id" type="text" maxlength="500" value="${escapeHtml(
           values.gcJobId ?? '',
         )}" placeholder="job-1" />
@@ -5513,7 +5540,7 @@ export function renderRetentionPlanning(input: {
     : '';
   const gcJobsSection = renderRetentionSummaryPanel({
     title: 'GC jobs',
-    description: 'GC jobs recorded in the registry; creation, execution, replanning, and physical reclamation remain API-only.',
+    description: 'GC jobs recorded in the registry; creation, execution, replanning, approval recording, and physical reclamation remain API-only.',
     ...(input.gcJobs !== undefined ? { items: input.gcJobs } : {}),
     tableId: 'retention-gc-jobs-table',
     emptyLabel: 'No GC jobs recorded.',
@@ -5544,6 +5571,13 @@ export function renderRetentionPlanning(input: {
           values.gcJobId ?? '',
         )
       : '';
+  const gcJobReclamationApprovalsSection =
+    input.gcJobDetails && input.gcJobReclamationApprovals
+      ? renderRetentionGcJobReclamationApprovalsPanel(
+          input.gcJobReclamationApprovals,
+          values.gcJobId ?? '',
+        )
+      : '';
 
   return renderPage(
     'Retention planning',
@@ -5561,6 +5595,7 @@ export function renderRetentionPlanning(input: {
       ${gcJobExecutionsSection}
       ${gcJobReclamationPreviewSection}
       ${gcJobReclamationsSection}
+      ${gcJobReclamationApprovalsSection}
     `,
     input.page,
   );

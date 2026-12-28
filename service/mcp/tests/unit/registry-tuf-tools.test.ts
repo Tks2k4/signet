@@ -1006,6 +1006,7 @@ function makeExecuteUseCase(overrides: {
     listGcJobExecutions: vi.fn(),
     getGcJobReclamationPreview: vi.fn(),
     listGcJobReclamations: vi.fn(),
+    listGcJobReclamationApprovals: vi.fn(),
     getArtifact: vi.fn(),
     getArtifactRetention: vi.fn(),
     getProvenance: vi.fn(),

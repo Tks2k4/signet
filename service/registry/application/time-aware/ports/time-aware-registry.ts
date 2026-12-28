@@ -121,6 +121,54 @@ export type TimeAwareGcJobReplanResult = {
   execution_entry: TimeAwareSummary;
 };
 
+export type TimeAwareGcReclamationCandidate = {
+  urn: string;
+  sha256: string;
+  size_bytes: number;
+};
+
+export type TimeAwareGcReclamationGuardBlocker = {
+  sha256: string;
+  code: string;
+  detail: string;
+};
+
+export type TimeAwareGcJobReclamationPreview = {
+  gc_job: TimeAwareSummary;
+  execution_version: number;
+  reclamation_version: number;
+  plan_digest: string;
+  reclaimable: boolean;
+  candidate_blobs: TimeAwareGcReclamationCandidate[];
+  candidate_count: number;
+  candidate_bytes: number;
+  blockers: TimeAwareGcPlanBlocker[];
+  guard_blockers: TimeAwareGcReclamationGuardBlocker[];
+  grace_period_days: number;
+  grace_period_elapsed: boolean;
+};
+
+export type TimeAwareGcJobReclamationInput = {
+  job_id: string;
+  author: string;
+  expected_execution_version: number;
+  expected_plan_digest: string;
+  confirm_job_id: string;
+};
+
+export type TimeAwareGcJobReclamationResult = {
+  value: TimeAwareSummary;
+  changed: boolean;
+  reclamation_version: number;
+  reclamation_entry: TimeAwareSummary;
+};
+
+export type TimeAwareGcJobReclamations = {
+  gc_job: TimeAwareSummary;
+  reclamation_version: number;
+  reclamations: TimeAwareSummary[];
+};
+
 export type TimeAwareRetentionRootAnalysis = {
   retention_root: TimeAwareSummary;
   direct_commits: TimeAwareSummary[];
@@ -273,7 +321,10 @@ export interface TimeAwareRegistry {
   getGcJob(input: { gc_job_urn: string }): Promise<TimeAwareSummary | null>;
   getGcJobDetails(input: { gc_job_urn: string }): Promise<TimeAwareGcJobDetails | null>;
   getGcJobExecutions(input: { gc_job_urn: string }): Promise<TimeAwareGcJobExecutions | null>;
+  getGcJobReclamationPreview(input: { gc_job_urn: string }): Promise<TimeAwareGcJobReclamationPreview | null>;
+  getGcJobReclamations(input: { gc_job_urn: string }): Promise<TimeAwareGcJobReclamations | null>;
   listGcJobs(): Promise<{ gc_jobs: TimeAwareSummary[] }>;
   executeGcJob(input: { job_id: string; author: string }): Promise<TimeAwareSummary>;
   replanGcJob(input: TimeAwareGcJobReplanInput): Promise<TimeAwareGcJobReplanResult>;
+  reclaimGcJob(input: TimeAwareGcJobReclamationInput): Promise<TimeAwareGcJobReclamationResult>;
 }

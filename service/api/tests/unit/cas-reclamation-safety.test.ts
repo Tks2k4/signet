@@ -386,6 +386,50 @@ describe('global CAS reference resolver', () => {
     expect((await composed.cas.getBySha256(composed.sha))?.digest_verified).toBe(true);
   });
 
+  it('re-checks references immediately before deleting when writes race the first scan', async () => {
+    const { graph, cas: baseCas, sha } = await makeFixture('toctou-guard');
+    let releaseGate!: () => void;
+    let markStarted!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let firstRetentionProbe = true;
+    const delayedCas: ArtifactStore = {
+      put: baseCas.put.bind(baseCas),
+      getBySha256: baseCas.getBySha256.bind(baseCas),
+      deleteBySha256: baseCas.deleteBySha256!.bind(baseCas),
+      getRetention: async () => {
+        if (firstRetentionProbe) {
+          firstRetentionProbe = false;
+          markStarted();
+          await gate;
+        }
+        return { mode: null };
+      },
+    };
+
+    const pending = deleteCasObjectIfSafe({ graph, cas: delayedCas, sha256: sha });
+    await started;
+    const manifestUrn = artifactManifestUrn('manifest-during-delete');
+    await upsertNode(graph, manifestUrn, 'ARTIFACT_MANIFEST', {
+      manifest_id: 'manifest-during-delete',
+    });
+    await graph.upsertEdge({
+      from_urn: manifestUrn,
+      to_urn: artifactBlobUrn(sha),
+      predicate: 'sg:containsBlob',
+      properties: {},
+    });
+    releaseGate();
+    const result = await pending;
+    expect(result).toMatchObject({ deleted: false, status: 'blocked' });
+    expect(result.blockers.some((blocker) => blocker.code === 'REFERENCED')).toBe(true);
+    expect((await baseCas.getBySha256(sha))?.digest_verified).toBe(true);
+  });
+
   it('blocks store-level locked/unsupported outcomes and fail-closed inspection probes', async () => {
     const { graph, sha } = await makeFixture('store-level-locks');
     const base: ArtifactStore = {

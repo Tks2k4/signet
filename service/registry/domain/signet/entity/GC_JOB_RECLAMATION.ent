@@ -1,0 +1,10 @@
+name: GC_JOB_RECLAMATION
+doc: Immutable GC job physical reclamation attempt record.
+urn_template: "urn:sg:gc-job-reclamation:{encoded_job_id}:v{version}"
+key_fields:
+  - job_id
+  - reclamation_version
+aspects:
+  - GcJobReclamationProperties
+  - Ownership
+  - Tags

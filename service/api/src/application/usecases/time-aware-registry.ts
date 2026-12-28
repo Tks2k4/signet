@@ -4,6 +4,7 @@ import type {
   TransitionWorkspaceInput,
 } from '../../contracts/time-aware/workspaces.js';
 import type { MoveRefInput } from '../../contracts/time-aware/refs.js';
+import type { ReclaimGcJobInput } from '../../contracts/time-aware/gc-jobs.js';
 
 export class TimeAwareRegistryUseCase {
   constructor(private readonly registry: TimeAwareRegistry) {}
@@ -119,6 +120,24 @@ export class TimeAwareRegistryUseCase {
 
   async getGcJobExecutions(input: { gc_job_urn: string }) {
     return await this.registry.getGcJobExecutions(input);
+  }
+
+  async getGcJobReclamationPreview(input: { gc_job_urn: string }) {
+    return await this.registry.getGcJobReclamationPreview(input);
+  }
+
+  async getGcJobReclamations(input: { gc_job_urn: string }) {
+    return await this.registry.getGcJobReclamations(input);
+  }
+
+  async reclaimGcJob(input: { job_id: string } & ReclaimGcJobInput) {
+    return await this.registry.reclaimGcJob({
+      job_id: input.job_id,
+      author: input.author,
+      expected_execution_version: input.expected_execution_version,
+      expected_plan_digest: input.expected_plan_digest,
+      confirm_job_id: input.confirm_job_id,
+    });
   }
 
   async createGcJob(input: { job_id: string; author: string; retention_root_urns: string[]; grace_period_days?: number }) {

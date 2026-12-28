@@ -227,6 +227,7 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
       ...(env.TIME_AWARE_SPARQL_PASSWORD ? { sparql_password: env.TIME_AWARE_SPARQL_PASSWORD } : {}),
     }),
     cas: timeAwareCas,
+    additional_reclamation_graphs: [registryCore.graph],
   });
   const agentRegistry = new GraphAgentRegistry(registryCore.service);
   const skillRegistry = new GraphSkillRegistry(registryCore.service);

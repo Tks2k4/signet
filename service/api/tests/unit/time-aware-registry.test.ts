@@ -8,8 +8,11 @@ import { buildTimeAwareCore } from '../../../../service/registry/application/tim
 import { FsCasArtifactStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import { InMemoryGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/graph-store.js';
 import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
+import type { ArtifactStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import {
+  artifactBlobUrn,
   gcJobExecutionUrn,
+  gcJobReclamationUrn,
   gcJobUrn,
   pointerHistoryUrn,
   refUrn,
@@ -3548,6 +3551,977 @@ describe('time-aware registry core', () => {
       });
       expect(replanned.changed).toBe(true);
       expect(replanned.execution_version).toBe(2);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('previews, executes, replays, and records guarded physical GC reclamation', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-reclaim-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas, additional_reclamation_graphs: [] }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-reclaim',
+        root_kind: 'release',
+      });
+      const bytes = Buffer.from('orphan blob eligible for reclamation', 'utf8');
+      const blob = await cas.put({ bytes, media_type: 'text/plain' });
+      const blobUrn = artifactBlobUrn(blob.sha256);
+      await graph.upsertNode({
+        urn: blobUrn,
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await core.createGcJob({
+        job_id: 'reclaim-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'reclaim-gc', author: 'alice' });
+
+      const preview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('reclaim-gc'),
+      });
+      expect(preview).toMatchObject({
+        execution_version: 1,
+        reclamation_version: 0,
+        reclaimable: true,
+        candidate_count: 1,
+        candidate_bytes: blob.size_bytes,
+        blockers: [],
+        guard_blockers: [],
+        grace_period_days: 0,
+        grace_period_elapsed: true,
+      });
+      expect(preview?.candidate_blobs).toEqual([
+        { urn: blobUrn, sha256: blob.sha256, size_bytes: blob.size_bytes },
+      ]);
+      expect(preview?.plan_digest).toMatch(/^[0-9a-f]{64}$/);
+
+      const payload = {
+        job_id: 'reclaim-gc',
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: preview!.plan_digest,
+        confirm_job_id: 'reclaim-gc',
+      };
+      const reclaimed = await core.reclaimGcJob(payload);
+      expect(reclaimed).toMatchObject({
+        changed: true,
+        reclamation_version: 1,
+        value: {
+          properties: {
+            status: 'reclaimed',
+            reclamation_version: 1,
+            latest_reclamation_urn: gcJobReclamationUrn('reclaim-gc', 1),
+            reclaimed_by: 'bob',
+            last_reclamation_status: 'succeeded',
+          },
+        },
+        reclamation_entry: {
+          urn: gcJobReclamationUrn('reclaim-gc', 1),
+          properties: {
+            job_id: 'reclaim-gc',
+            source_execution_version: 1,
+            plan_digest: preview!.plan_digest,
+            author: 'bob',
+            status: 'succeeded',
+            candidate_count: 1,
+            deleted_count: 1,
+            not_found_count: 0,
+            failed_count: 0,
+            reclaimed_bytes: blob.size_bytes,
+          },
+        },
+      });
+      expect(await cas.getBySha256(blob.sha256)).toBeNull();
+      expect((await graph.getNode(blobUrn))?.properties).toMatchObject({
+        sha256: blob.sha256,
+        reclaimed_by: 'bob',
+        reclamation_urn: gcJobReclamationUrn('reclaim-gc', 1),
+      });
+
+      const replay = await core.reclaimGcJob(payload);
+      expect(replay.changed).toBe(false);
+      expect(replay.reclamation_version).toBe(1);
+      expect(replay.reclamation_entry.urn).toBe(gcJobReclamationUrn('reclaim-gc', 1));
+      await expect(
+        core.getGcJobReclamations({ gc_job_urn: gcJobUrn('reclaim-gc') }),
+      ).resolves.toMatchObject({
+        reclamation_version: 1,
+        reclamations: [{ urn: gcJobReclamationUrn('reclaim-gc', 1) }],
+      });
+      await expect(
+        core.getGcJobExecutions({ gc_job_urn: gcJobUrn('reclaim-gc') }),
+      ).resolves.toMatchObject({ execution_version: 1 });
+      await expect(
+        core.executeGcJob({ job_id: 'reclaim-gc', author: 'alice' }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAIMED_CONFLICT' });
+      await expect(
+        core.replanGcJob({ job_id: 'reclaim-gc', author: 'bob', expected_version: 1 }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAIMED_CONFLICT' });
+      const after = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('reclaim-gc'),
+      });
+      expect(after).toMatchObject({ reclaimable: false, candidate_count: 0 });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks reclamation on grace periods, plan blockers, guard references, and WORM locks', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-reclaim-blocked-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const baseCas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({
+        graph,
+        cas: baseCas,
+        additional_reclamation_graphs: [],
+      }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-reclaim-blocked',
+        root_kind: 'release',
+      });
+      const blob = await baseCas.put({ bytes: Buffer.from('grace blob', 'utf8') });
+      const blobUrn = artifactBlobUrn(blob.sha256);
+      await graph.upsertNode({
+        urn: blobUrn,
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await core.createGcJob({
+        job_id: 'grace-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+        grace_period_days: 1,
+      });
+      await core.executeGcJob({ job_id: 'grace-gc', author: 'alice' });
+      const gracePreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('grace-gc'),
+      });
+      expect(gracePreview).toMatchObject({
+        grace_period_days: 1,
+        grace_period_elapsed: false,
+        reclaimable: false,
+      });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'grace-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: gracePreview!.plan_digest,
+          confirm_job_id: 'grace-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_BLOCKED' });
+      expect((await baseCas.getBySha256(blob.sha256))?.digest_verified).toBe(true);
+
+      // Age the completed timestamp to prove grace elapses.
+      const oldTimestamp = '2020-01-01T00:00:00.000Z';
+      const job = await graph.getNode(gcJobUrn('grace-gc'));
+      const execution = await graph.getNode(gcJobExecutionUrn('grace-gc', 1));
+      if (!job || !execution) throw new Error('expected grace job state');
+      await graph.upsertNode({
+        ...job,
+        properties: { ...job.properties, executed_at: oldTimestamp },
+      });
+      await graph.upsertNode({
+        ...execution,
+        properties: { ...execution.properties, recorded_at: oldTimestamp },
+      });
+      const agedPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('grace-gc'),
+      });
+      expect(agedPreview).toMatchObject({ reclaimable: true, grace_period_elapsed: true });
+      const agedReclaim = await core.reclaimGcJob({
+        job_id: 'grace-gc',
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: agedPreview!.plan_digest,
+        confirm_job_id: 'grace-gc',
+      });
+      expect(agedReclaim.value.properties['status']).toBe('reclaimed');
+      expect(await baseCas.getBySha256(blob.sha256)).toBeNull();
+
+      // Plan blocker: a REF points at a protected commit.
+      const commit = await core.createCommit({
+        commit_id: 'c-blocked',
+        author: 'alice',
+        message: 'protected commit',
+      });
+      const blockerRoot = await core.createRetentionRoot({
+        root_id: 'root-blocker',
+        root_kind: 'release',
+        commit_urns: [commit.value.urn],
+      });
+      await core.createRef({
+        ref_name: 'main',
+        commit_urn: commit.value.urn,
+        author: 'alice',
+      });
+      const blockerBlob = await baseCas.put({ bytes: Buffer.from('blocker blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(blockerBlob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blockerBlob.sha256, size_bytes: blockerBlob.size_bytes },
+      });
+      await core.createGcJob({
+        job_id: 'blocked-plan-gc',
+        author: 'alice',
+        retention_root_urns: [blockerRoot.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'blocked-plan-gc', author: 'alice' });
+      const blockedPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('blocked-plan-gc'),
+      });
+      expect(blockedPreview?.blockers.length).toBeGreaterThan(0);
+      expect(blockedPreview?.reclaimable).toBe(false);
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'blocked-plan-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: blockedPreview!.plan_digest,
+          confirm_job_id: 'blocked-plan-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_BLOCKED' });
+      expect((await baseCas.getBySha256(blockerBlob.sha256))?.digest_verified).toBe(true);
+
+      // Guard reference: a manifest contains the candidate blob.
+      const guardRoot = await core.createRetentionRoot({
+        root_id: 'root-guard-ref',
+        root_kind: 'release',
+      });
+      const manifest = await core.createArtifactManifest({
+        manifest_id: 'manifest-guard-ref',
+        author: 'alice',
+        artifact_blobs: [{ content: 'manifest-referenced blob', encoding: 'utf8' }],
+      });
+      const manifestDetails = await core.getArtifactManifestDetails({
+        manifest_urn: manifest.value.urn,
+      });
+      const manifestSha = String(manifestDetails?.blobs[0]?.properties['sha256']);
+      await core.createGcJob({
+        job_id: 'guard-ref-gc',
+        author: 'alice',
+        retention_root_urns: [guardRoot.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'guard-ref-gc', author: 'alice' });
+      const guardPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('guard-ref-gc'),
+      });
+      expect(guardPreview?.guard_blockers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ sha256: manifestSha, code: 'REFERENCED' }),
+        ]),
+      );
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'guard-ref-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: guardPreview!.plan_digest,
+          confirm_job_id: 'guard-ref-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_BLOCKED' });
+      expect((await baseCas.getBySha256(manifestSha))?.digest_verified).toBe(true);
+
+      // WORM lock refusal on the time-aware CAS.
+      const wormGraph = new InMemoryGraphStore();
+      const fsCas = new FsCasArtifactStore(path.join(tmp, 'worm-objects'));
+      let deleteCalls = 0;
+      const wormCas: ArtifactStore = {
+        put: fsCas.put.bind(fsCas),
+        getBySha256: fsCas.getBySha256.bind(fsCas),
+        getRetention: async () => ({ mode: 'COMPLIANCE' }),
+        deleteBySha256: async (sha256) => {
+          deleteCalls += 1;
+          return await fsCas.deleteBySha256!(sha256);
+        },
+      };
+      const wormCore = buildTimeAwareCore({
+        graph: wormGraph,
+        cas: wormCas,
+        additional_reclamation_graphs: [],
+      }).service;
+      const wormRoot = await wormCore.createRetentionRoot({
+        root_id: 'root-worm',
+        root_kind: 'release',
+      });
+      const wormBlob = await wormCas.put({ bytes: Buffer.from('worm blob', 'utf8') });
+      await wormGraph.upsertNode({
+        urn: artifactBlobUrn(wormBlob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: wormBlob.sha256, size_bytes: wormBlob.size_bytes },
+      });
+      await wormCore.createGcJob({
+        job_id: 'worm-gc',
+        author: 'alice',
+        retention_root_urns: [wormRoot.value.urn],
+      });
+      await wormCore.executeGcJob({ job_id: 'worm-gc', author: 'alice' });
+      const wormPreview = await wormCore.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('worm-gc'),
+      });
+      expect(wormPreview?.guard_blockers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ sha256: wormBlob.sha256, code: 'WORM_RETENTION_ACTIVE' }),
+        ]),
+      );
+      await expect(
+        wormCore.reclaimGcJob({
+          job_id: 'worm-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: wormPreview!.plan_digest,
+          confirm_job_id: 'worm-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_BLOCKED' });
+      expect(deleteCalls).toBe(0);
+      expect((await wormCas.getBySha256(wormBlob.sha256))?.digest_verified).toBe(true);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects stale reclamation plans, records partial failures for retry, handles missing objects, and serializes concurrent replan/reclaim', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-reclaim-retry-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const baseCas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      let failingSha: string | null = null;
+      const cas: ArtifactStore = {
+        put: baseCas.put.bind(baseCas),
+        getBySha256: baseCas.getBySha256.bind(baseCas),
+        deleteBySha256: async (sha256) => {
+          if (sha256 === failingSha) {
+            return {
+              status: 'locked',
+              sha256,
+              reason: 'legal_hold',
+              retention: { mode: null, legal_hold: true },
+            };
+          }
+          return await baseCas.deleteBySha256!(sha256);
+        },
+      };
+      const core = buildTimeAwareCore({ graph, cas, additional_reclamation_graphs: [] }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-retry',
+        root_kind: 'release',
+      });
+      const blobA = await cas.put({ bytes: Buffer.from('retry blob A', 'utf8') });
+      const blobB = await cas.put({ bytes: Buffer.from('retry blob B', 'utf8') });
+      for (const blob of [blobA, blobB]) {
+        await graph.upsertNode({
+          urn: artifactBlobUrn(blob.sha256),
+          entity_type: 'ARTIFACT_BLOB',
+          properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+        });
+      }
+      await core.createGcJob({
+        job_id: 'retry-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'retry-gc', author: 'alice' });
+      const initialPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('retry-gc'),
+      });
+      expect(initialPreview).toMatchObject({ reclaimable: true, candidate_count: 2 });
+      const lateBlob = await cas.put({ bytes: Buffer.from('late candidate', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(lateBlob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: lateBlob.sha256, size_bytes: lateBlob.size_bytes },
+      });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'retry-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: initialPreview!.plan_digest,
+          confirm_job_id: 'retry-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      expect((await cas.getBySha256(blobA.sha256))?.digest_verified).toBe(true);
+      expect((await cas.getBySha256(blobB.sha256))?.digest_verified).toBe(true);
+      expect((await cas.getBySha256(lateBlob.sha256))?.digest_verified).toBe(true);
+
+      const freshPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('retry-gc'),
+      });
+      expect(freshPreview?.candidate_count).toBe(3);
+      expect(freshPreview?.plan_digest).not.toBe(initialPreview!.plan_digest);
+      failingSha = blobB.sha256;
+      const partial = await core.reclaimGcJob({
+        job_id: 'retry-gc',
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: freshPreview!.plan_digest,
+        confirm_job_id: 'retry-gc',
+      });
+      expect(partial).toMatchObject({
+        changed: true,
+        reclamation_version: 1,
+        value: {
+          properties: {
+            status: 'completed',
+            reclamation_version: 1,
+            latest_reclamation_urn: gcJobReclamationUrn('retry-gc', 1),
+            last_reclamation_status: 'partial',
+          },
+        },
+        reclamation_entry: {
+          properties: {
+            status: 'partial',
+            candidate_count: 3,
+            deleted_count: 2,
+            not_found_count: 0,
+            failed_count: 1,
+          },
+        },
+      });
+      expect(await cas.getBySha256(blobA.sha256)).toBeNull();
+      expect(await cas.getBySha256(lateBlob.sha256)).toBeNull();
+      expect((await cas.getBySha256(blobB.sha256))?.digest_verified).toBe(true);
+
+      const recordV1 = await graph.getNode(gcJobReclamationUrn('retry-gc', 1));
+      if (!recordV1) throw new Error('expected partial reclamation record');
+      await graph.upsertNode({
+        ...recordV1,
+        properties: { ...recordV1.properties, deleted_count: 999 },
+      });
+      await expect(
+        core.getGcJobReclamations({ gc_job_urn: gcJobUrn('retry-gc') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('retry-gc') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'retry-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: freshPreview!.plan_digest,
+          confirm_job_id: 'retry-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(recordV1);
+
+      const retryPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('retry-gc'),
+      });
+      expect(retryPreview).toMatchObject({
+        reclamation_version: 1,
+        reclaimable: true,
+        candidate_count: 1,
+      });
+      expect(retryPreview?.candidate_blobs[0]?.sha256).toBe(blobB.sha256);
+      failingSha = null;
+      const retried = await core.reclaimGcJob({
+        job_id: 'retry-gc',
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: retryPreview!.plan_digest,
+        confirm_job_id: 'retry-gc',
+      });
+      expect(retried).toMatchObject({
+        changed: true,
+        reclamation_version: 2,
+        value: {
+          properties: {
+            status: 'reclaimed',
+            reclamation_version: 2,
+            latest_reclamation_urn: gcJobReclamationUrn('retry-gc', 2),
+            last_reclamation_status: 'succeeded',
+          },
+        },
+        reclamation_entry: {
+          properties: {
+            status: 'succeeded',
+            candidate_count: 1,
+            deleted_count: 1,
+            failed_count: 0,
+          },
+        },
+      });
+      expect(await cas.getBySha256(blobB.sha256)).toBeNull();
+      const history = await core.getGcJobReclamations({ gc_job_urn: gcJobUrn('retry-gc') });
+      expect(history?.reclamations.map((entry) => entry.properties['reclamation_version'])).toEqual([
+        1, 2,
+      ]);
+
+      // Missing object before reclaim: accounted as not_found and still terminal.
+      await core.createGcJob({
+        job_id: 'missing-object-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'missing-object-gc', author: 'alice' });
+      const missingBlob = await cas.put({ bytes: Buffer.from('missing blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(missingBlob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: missingBlob.sha256, size_bytes: missingBlob.size_bytes },
+      });
+      await core.replanGcJob({
+        job_id: 'missing-object-gc',
+        author: 'alice',
+        expected_version: 1,
+      });
+      await baseCas.deleteBySha256!(missingBlob.sha256);
+      const missingPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('missing-object-gc'),
+      });
+      const missingReclaim = await core.reclaimGcJob({
+        job_id: 'missing-object-gc',
+        author: 'bob',
+        expected_execution_version: 2,
+        expected_plan_digest: missingPreview!.plan_digest,
+        confirm_job_id: 'missing-object-gc',
+      });
+      expect(missingReclaim).toMatchObject({
+        value: { properties: { status: 'reclaimed' } },
+        reclamation_entry: {
+          properties: {
+            status: 'succeeded',
+            deleted_count: 0,
+            not_found_count: 1,
+            failed_count: 0,
+          },
+        },
+      });
+
+      // Concurrent replan vs reclaim: exactly one transition wins.
+      const raceBlob = await cas.put({ bytes: Buffer.from('race blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(raceBlob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: raceBlob.sha256, size_bytes: raceBlob.size_bytes },
+      });
+      await core.createGcJob({
+        job_id: 'race-reclaim-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'race-reclaim-gc', author: 'alice' });
+      const racePreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('race-reclaim-gc'),
+      });
+      const raceSettled = await Promise.allSettled([
+        core.replanGcJob({
+          job_id: 'race-reclaim-gc',
+          author: 'carol',
+          expected_version: 1,
+        }),
+        core.reclaimGcJob({
+          job_id: 'race-reclaim-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: racePreview!.plan_digest,
+          confirm_job_id: 'race-reclaim-gc',
+        }),
+      ]);
+      expect(raceSettled.filter((entry) => entry.status === 'fulfilled')).toHaveLength(1);
+      expect(raceSettled.filter((entry) => entry.status === 'rejected')).toHaveLength(1);
+
+      // Confirmation mismatch rejects before touching state.
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'race-reclaim-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: racePreview!.plan_digest,
+          confirm_job_id: 'wrong-job-id',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_CONFIRMATION_REQUIRED' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('recovers pending GC reclamation claims after record and finalization crashes', async () => {
+    class CrashingReclamationGraphStore extends InMemoryGraphStore {
+      failNextRecordInsert = false;
+      failNextFinalizeCas = false;
+
+      override async insertNodeIfAbsent(
+        node: Parameters<InMemoryGraphStore['insertNodeIfAbsent']>[0],
+      ) {
+        if (this.failNextRecordInsert && node.entity_type === 'GC_JOB_RECLAMATION') {
+          this.failNextRecordInsert = false;
+          throw new Error('simulated crash before reclamation record');
+        }
+        return await super.insertNodeIfAbsent(node);
+      }
+
+      override async replaceNodeIfUnchanged(
+        node: Parameters<InMemoryGraphStore['replaceNodeIfUnchanged']>[0],
+        expected: Parameters<InMemoryGraphStore['replaceNodeIfUnchanged']>[1],
+      ) {
+        if (
+          this.failNextFinalizeCas &&
+          node.entity_type === 'GC_JOB' &&
+          node.properties['status'] === 'reclaimed' &&
+          expected.properties['status'] === 'reclaiming'
+        ) {
+          this.failNextFinalizeCas = false;
+          throw new Error('simulated crash before reclamation job finalize');
+        }
+        return await super.replaceNodeIfUnchanged(node, expected);
+      }
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-reclaim-crash-'));
+    try {
+      const graph = new CrashingReclamationGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas, additional_reclamation_graphs: [] }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-reclaim-crash',
+        root_kind: 'release',
+      });
+      const addOrphanBlob = async (content: string) => {
+        const blob = await cas.put({ bytes: Buffer.from(content, 'utf8') });
+        await graph.upsertNode({
+          urn: artifactBlobUrn(blob.sha256),
+          entity_type: 'ARTIFACT_BLOB',
+          properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+        });
+        return blob;
+      };
+
+      // Crash after deletion/tombstoning but before record allocation.
+      const blobA = await addOrphanBlob('crash before record');
+      await core.createGcJob({
+        job_id: 'crash-record-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'crash-record-gc', author: 'alice' });
+      const previewA = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('crash-record-gc'),
+      });
+      const payloadA = {
+        job_id: 'crash-record-gc',
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: previewA!.plan_digest,
+        confirm_job_id: 'crash-record-gc',
+      };
+      graph.failNextRecordInsert = true;
+      await expect(core.reclaimGcJob(payloadA)).rejects.toThrow(
+        'simulated crash before reclamation record',
+      );
+      const pendingCrashJob = await graph.getNode(gcJobUrn('crash-record-gc'));
+      expect(pendingCrashJob?.properties).toMatchObject({ status: 'reclaiming' });
+      expect(await cas.getBySha256(blobA.sha256)).toBeNull();
+      if (!pendingCrashJob) throw new Error('expected pending reclamation job');
+      const pendingSnapshot = pendingCrashJob.properties['pending_reclamation'] as Record<
+        string,
+        unknown
+      >;
+      await graph.upsertNode({
+        ...pendingCrashJob,
+        properties: {
+          ...pendingCrashJob.properties,
+          pending_reclamation: {
+            ...pendingSnapshot,
+            reclamation_version: 7,
+          },
+        },
+      });
+      await expect(core.reclaimGcJob(payloadA)).rejects.toMatchObject({
+        code: 'GC_JOB_RECLAMATION_CONFLICT',
+      });
+      await graph.upsertNode(pendingCrashJob);
+      await expect(
+        core.getGcJobExecutions({ gc_job_urn: gcJobUrn('crash-record-gc') }),
+      ).resolves.toMatchObject({ execution_version: 1 });
+      const pendingPreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('crash-record-gc'),
+      });
+      expect(pendingPreview?.plan_digest).not.toBe(previewA!.plan_digest);
+      expect(pendingPreview).toMatchObject({ reclaimable: false, candidate_count: 0 });
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'crash-record-gc',
+          author: 'carol',
+          expected_execution_version: 1,
+          expected_plan_digest: '0'.repeat(64),
+          confirm_job_id: 'crash-record-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      const recoveredA = await core.reclaimGcJob({
+        job_id: 'crash-record-gc',
+        author: 'carol',
+        expected_execution_version: 1,
+        expected_plan_digest: pendingPreview!.plan_digest,
+        confirm_job_id: 'crash-record-gc',
+      });
+      expect(recoveredA).toMatchObject({
+        changed: true,
+        reclamation_version: 1,
+        value: { properties: { status: 'reclaimed', reclaimed_by: 'bob' } },
+        reclamation_entry: {
+          properties: {
+            status: 'succeeded',
+            author: 'bob',
+            candidate_count: 1,
+            deleted_count: 0,
+            not_found_count: 1,
+            failed_count: 0,
+          },
+        },
+      });
+      const recoveredReplay = await core.reclaimGcJob(payloadA);
+      expect(recoveredReplay).toMatchObject({ changed: false, reclamation_version: 1 });
+
+      // Crash after the immutable record exists but before job finalization.
+      const blobB = await addOrphanBlob('crash before finalize');
+      await core.createGcJob({
+        job_id: 'crash-finalize-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'crash-finalize-gc', author: 'alice' });
+      const previewB = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('crash-finalize-gc'),
+      });
+      const payloadB = {
+        job_id: 'crash-finalize-gc',
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: previewB!.plan_digest,
+        confirm_job_id: 'crash-finalize-gc',
+      };
+      graph.failNextFinalizeCas = true;
+      await expect(core.reclaimGcJob(payloadB)).rejects.toThrow(
+        'simulated crash before reclamation job finalize',
+      );
+      expect((await graph.getNode(gcJobUrn('crash-finalize-gc')))?.properties).toMatchObject({
+        status: 'reclaiming',
+      });
+      expect(await cas.getBySha256(blobB.sha256)).toBeNull();
+      const recoveredB = await core.reclaimGcJob(payloadB);
+      expect(recoveredB).toMatchObject({
+        changed: true,
+        reclamation_version: 1,
+        value: { properties: { status: 'reclaimed' } },
+        reclamation_entry: {
+          properties: {
+            status: 'succeeded',
+            deleted_count: 1,
+            failed_count: 0,
+          },
+        },
+      });
+      const historyB = await core.getGcJobReclamations({ gc_job_urn: gcJobUrn('crash-finalize-gc') });
+      expect(historyB?.reclamations).toHaveLength(1);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('composes additional reclamation graphs when guarding candidate blobs', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-reclaim-graphs-'));
+    try {
+      const timeAwareGraph = new InMemoryGraphStore();
+      const registryGraph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({
+        graph: timeAwareGraph,
+        cas,
+        additional_reclamation_graphs: [registryGraph],
+      }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-composed-reclaim',
+        root_kind: 'release',
+      });
+      const blob = await cas.put({ bytes: Buffer.from('cross-graph referenced', 'utf8') });
+      await timeAwareGraph.upsertNode({
+        urn: artifactBlobUrn(blob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await registryGraph.upsertNode({
+        urn: `urn:sg:artifact:sha256:${blob.sha256}`,
+        entity_type: 'ARTIFACT',
+        properties: { sha256: blob.sha256 },
+      });
+      await core.createGcJob({
+        job_id: 'composed-reclaim-gc',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'composed-reclaim-gc', author: 'alice' });
+      const preview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('composed-reclaim-gc'),
+      });
+      expect(preview?.guard_blockers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ sha256: blob.sha256, code: 'REFERENCED' }),
+        ]),
+      );
+      await expect(
+        core.reclaimGcJob({
+          job_id: 'composed-reclaim-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: preview!.plan_digest,
+          confirm_job_id: 'composed-reclaim-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_BLOCKED' });
+      expect((await cas.getBySha256(blob.sha256))?.digest_verified).toBe(true);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it('fails closed on malformed core grace values, corrupted preview/execution state, and unconfigured graph composition', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-gc-reclaim-state-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas, additional_reclamation_graphs: [] }).service;
+      const root = await core.createRetentionRoot({
+        root_id: 'root-reclaim-state',
+        root_kind: 'release',
+      });
+      const blob = await cas.put({ bytes: Buffer.from('state validation blob', 'utf8') });
+      await graph.upsertNode({
+        urn: artifactBlobUrn(blob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+      await expect(
+        core.createGcJob({
+          job_id: 'bad-grace-create',
+          author: 'alice',
+          retention_root_urns: [root.value.urn],
+          grace_period_days: -1,
+        }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_CREATE_CONFLICT' });
+
+      await core.createGcJob({
+        job_id: 'bad-grace-job',
+        author: 'alice',
+        retention_root_urns: [root.value.urn],
+      });
+      await core.executeGcJob({ job_id: 'bad-grace-job', author: 'alice' });
+      const graceJob = await graph.getNode(gcJobUrn('bad-grace-job'));
+      if (!graceJob) throw new Error('expected grace job');
+      await graph.upsertNode({
+        ...graceJob,
+        properties: { ...graceJob.properties, grace_period_days: 'invalid' },
+      });
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('bad-grace-job') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(graceJob);
+
+      // Reclaimed status without a committed reclamation record is corrupt.
+      const reclaimBasePreview = await core.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('bad-grace-job'),
+      });
+      expect(reclaimBasePreview?.reclaimable).toBe(true);
+      await graph.upsertNode({
+        ...graceJob,
+        properties: {
+          ...graceJob.properties,
+          status: 'reclaimed',
+          reclamation_version: 0,
+        },
+      });
+      await expect(
+        core.getGcJobReclamations({ gc_job_urn: gcJobUrn('bad-grace-job') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(graceJob);
+
+      // Corrupt execution chain fails preview closed.
+      const execution = await graph.getNode(gcJobExecutionUrn('bad-grace-job', 1));
+      if (!execution) throw new Error('expected execution');
+      await graph.upsertNode({
+        ...execution,
+        properties: { ...execution.properties, author: 123 },
+      });
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('bad-grace-job') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(execution);
+
+      // Malformed candidate blob metadata fails preview closed.
+      const blobNode = await graph.getNode(artifactBlobUrn(blob.sha256));
+      if (!blobNode) throw new Error('expected candidate blob node');
+      await graph.upsertNode({
+        ...blobNode,
+        properties: { ...blobNode.properties, sha256: 'not-a-digest' },
+      });
+      await expect(
+        core.getGcJobReclamationPreview({ gc_job_urn: gcJobUrn('bad-grace-job') }),
+      ).rejects.toMatchObject({ code: 'GC_JOB_RECLAMATION_CONFLICT' });
+      await graph.upsertNode(blobNode);
+
+      // Unconfigured composition blocks candidate reclamation.
+      const unconfiguredGraph = new InMemoryGraphStore();
+      const unconfiguredCas = new FsCasArtifactStore(path.join(tmp, 'unconfigured-objects'));
+      const unconfiguredCore = buildTimeAwareCore({
+        graph: unconfiguredGraph,
+        cas: unconfiguredCas,
+      }).service;
+      const unconfiguredRoot = await unconfiguredCore.createRetentionRoot({
+        root_id: 'root-unconfigured',
+        root_kind: 'release',
+      });
+      const unconfiguredBlob = await unconfiguredCas.put({
+        bytes: Buffer.from('unconfigured composition', 'utf8'),
+      });
+      await unconfiguredGraph.upsertNode({
+        urn: artifactBlobUrn(unconfiguredBlob.sha256),
+        entity_type: 'ARTIFACT_BLOB',
+        properties: {
+          sha256: unconfiguredBlob.sha256,
+          size_bytes: unconfiguredBlob.size_bytes,
+        },
+      });
+      await unconfiguredCore.createGcJob({
+        job_id: 'unconfigured-gc',
+        author: 'alice',
+        retention_root_urns: [unconfiguredRoot.value.urn],
+      });
+      await unconfiguredCore.executeGcJob({
+        job_id: 'unconfigured-gc',
+        author: 'alice',
+      });
+      const unconfiguredPreview = await unconfiguredCore.getGcJobReclamationPreview({
+        gc_job_urn: gcJobUrn('unconfigured-gc'),
+      });
+      expect(unconfiguredPreview?.reclaimable).toBe(false);
+      expect(unconfiguredPreview?.guard_blockers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            sha256: unconfiguredBlob.sha256,
+            code: 'GRAPH_COMPOSITION_UNCONFIGURED',
+          }),
+        ]),
+      );
+      await expect(
+        unconfiguredCore.reclaimGcJob({
+          job_id: 'unconfigured-gc',
+          author: 'bob',
+          expected_execution_version: 1,
+          expected_plan_digest: unconfiguredPreview!.plan_digest,
+          confirm_job_id: 'unconfigured-gc',
+        }),
+      ).rejects.toMatchObject({ code: 'GC_RECLAMATION_BLOCKED' });
+      expect((await unconfiguredCas.getBySha256(unconfiguredBlob.sha256))?.digest_verified).toBe(
+        true,
+      );
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

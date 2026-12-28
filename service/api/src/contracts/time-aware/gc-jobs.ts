@@ -52,7 +52,37 @@ export const ReplanGcJobOutputSchema = z.object({
   execution_entry: TimeAwareSummarySchema,
 });
 
+export const ReclaimGcJobInputSchema = z
+  .object({
+    author: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((value) => !hasLoneSurrogate(value), {
+        message: 'author must be well-formed Unicode.',
+      }),
+    expected_execution_version: z.number().int().min(0).max(10_000),
+    expected_plan_digest: z.string().regex(/^[0-9a-f]{64}$/),
+    confirm_job_id: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((value) => !hasLoneSurrogate(value), {
+        message: 'confirm_job_id must be well-formed Unicode.',
+      }),
+  })
+  .strict();
+
+export const ReclaimGcJobOutputSchema = z.object({
+  gc_job: TimeAwareSummarySchema,
+  reclamation_version: z.number().int().positive(),
+  changed: z.boolean(),
+  reclamation_entry: TimeAwareSummarySchema,
+});
+
 export type CreateGcJobInput = z.infer<typeof CreateGcJobInputSchema>;
 export type ExecuteGcJobInput = z.infer<typeof ExecuteGcJobInputSchema>;
 export type ReplanGcJobInput = z.infer<typeof ReplanGcJobInputSchema>;
 export type ReplanGcJobOutput = z.infer<typeof ReplanGcJobOutputSchema>;
+export type ReclaimGcJobInput = z.infer<typeof ReclaimGcJobInputSchema>;
+export type ReclaimGcJobOutput = z.infer<typeof ReclaimGcJobOutputSchema>;

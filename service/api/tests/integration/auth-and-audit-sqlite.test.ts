@@ -229,6 +229,53 @@ describe('api write auth and audit', () => {
         },
       );
       expect(invalidGcReplan.status).toBe(400);
+      const reclaimPreviewRes = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclamation-preview',
+      );
+      expect(reclaimPreviewRes.status).toBe(200);
+      const reclaimPreview = (await reclaimPreviewRes.json()) as { plan_digest: string };
+      const reclaimBody = {
+        author: 'jane',
+        expected_execution_version: 2,
+        expected_plan_digest: reclaimPreview.plan_digest,
+        confirm_job_id: 'gc-audit-job',
+      };
+      const reclaimedGcJob = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(reclaimBody),
+        },
+      );
+      expect(reclaimedGcJob.status).toBe(200);
+      const replayedReclaim = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(reclaimBody),
+        },
+      );
+      expect(replayedReclaim.status).toBe(200);
+      const badConfirmReclaim = await app.request(
+        '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ ...reclaimBody, confirm_job_id: 'wrong-job' }),
+        },
+      );
+      expect(badConfirmReclaim.status).toBe(400);
 
       const db = await deps.db.getDb();
       const rows = await db.all<
@@ -289,6 +336,24 @@ describe('api write auth and audit', () => {
             policy_effect: 'deny',
             policy_reason: 'validation_error',
             path: '/v1/time-aware/gc-jobs/gc-audit-job/replan',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'reclaimed',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'allow',
+            policy_reason: 'idempotent',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
+          }),
+          expect.objectContaining({
+            event_type: 'api_write',
+            policy_effect: 'deny',
+            policy_reason: 'GC_RECLAMATION_CONFIRMATION_REQUIRED',
+            path: '/v1/time-aware/gc-jobs/gc-audit-job/reclaim',
           }),
         ]),
       );

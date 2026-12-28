@@ -1,12 +1,17 @@
 import { createHash } from 'node:crypto';
 
-import type { ArtifactStore } from '../../../domain/signet/db/graph/freeform/registry/artifact-store.js';
+import {
+  SHA256_PATTERN,
+  sha256Hex,
+  type ArtifactStore,
+} from '../../../domain/signet/db/graph/freeform/registry/artifact-store.js';
 import type { GraphNode, GraphStore } from '../../../domain/signet/db/graph/freeform/registry/graph-store.js';
 import {
   artifactBlobUrn,
   artifactManifestUrn,
   commitUrn,
   gcJobExecutionUrn,
+  gcJobReclamationUrn,
   gcJobUrn,
   pointerHistoryUrn,
   refUrn,
@@ -14,6 +19,12 @@ import {
   tagUrn,
   workspaceUrn,
 } from '../../../domain/signet/db/graph/freeform/registry/urn.js';
+import {
+  assessCasReclamationSafety,
+  deleteCasObjectIfSafe,
+  type CasReclamationBlocker,
+} from '../../services/cas-reclamation-safety.js';
+import { canonicalJsonString } from '../../services/canonical-json.js';
 import { TimeAwareRegistryError } from '../errors/time-aware-registry-error.js';
 import type {
   CreateResult,
@@ -23,8 +34,14 @@ import type {
   TimeAwareArtifactManifestDetails,
   TimeAwareGcJobDetails,
   TimeAwareGcJobExecutions,
+  TimeAwareGcJobReclamationInput,
+  TimeAwareGcJobReclamationPreview,
+  TimeAwareGcJobReclamationResult,
+  TimeAwareGcJobReclamations,
   TimeAwareGcJobReplanInput,
   TimeAwareGcJobReplanResult,
+  TimeAwareGcReclamationCandidate,
+  TimeAwareGcReclamationGuardBlocker,
   TimeAwareCommitInput,
   TimeAwareGcPlanBlocker,
   TimeAwareGcPlanItem,
@@ -57,6 +74,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     private readonly deps: {
       graph: GraphStore;
       cas: ArtifactStore;
+      additional_reclamation_graphs?: readonly GraphStore[];
     },
   ) {}
 
@@ -1244,6 +1262,15 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         'GC job id must be well-formed Unicode.',
       );
     }
+    if (
+      input.grace_period_days !== undefined &&
+      !isNonNegativeSafeInteger(input.grace_period_days)
+    ) {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_CREATE_CONFLICT',
+        'grace_period_days must be a non-negative integer.',
+      );
+    }
     const canonicalUrn = gcJobUrn(input.job_id);
     const existing = await this.findGcJobNodeById(input.job_id);
     const props = {
@@ -1251,7 +1278,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       author: input.author,
       status: 'planned',
       created_at: nowIso(),
-      ...(typeof input.grace_period_days === 'number' ? { grace_period_days: input.grace_period_days } : {}),
+      ...(input.grace_period_days !== undefined
+        ? { grace_period_days: input.grace_period_days }
+        : {}),
     };
     if (existing) {
       // Idempotency compares the caller-derived fields only; created_at is
@@ -1320,7 +1349,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     if (rawVersion === undefined) {
       if (gc_job.properties['status'] === 'planned') {
         assertPlannedGcJobHasNoExecutionEvidence(gc_job.properties, conflictCode);
-      } else if (gc_job.properties['status'] === 'completed') {
+      } else if (isGcJobExecutionBearingStatus(gc_job.properties['status'])) {
         validateLegacyGcJobExecutionEvidence(gc_job.properties, conflictCode);
       } else {
         throw new TimeAwareRegistryError(
@@ -1337,7 +1366,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     if (!isValidGcJobExecutionVersion(rawVersion)) {
       throw new TimeAwareRegistryError(conflictCode, 'GC job execution version state is invalid.');
     }
-    if (gc_job.properties['status'] !== 'completed') {
+    if (!isGcJobExecutionBearingStatus(gc_job.properties['status'])) {
       throw new TimeAwareRegistryError(
         conflictCode,
         'GC job execution history requires a completed job.',
@@ -1401,6 +1430,233 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     };
   }
 
+  async getGcJobReclamationPreview(input: {
+    gc_job_urn: string;
+  }): Promise<TimeAwareGcJobReclamationPreview | null> {
+    const gc_job = await this.findGcJobNodeByUrn(input.gc_job_urn);
+    if (!gc_job || gc_job.entity_type !== 'GC_JOB') return null;
+    return await this.computeGcJobReclamationPreview(gc_job, 'GC_JOB_RECLAMATION_CONFLICT');
+  }
+
+  async getGcJobReclamations(input: {
+    gc_job_urn: string;
+  }): Promise<TimeAwareGcJobReclamations | null> {
+    const gc_job = await this.findGcJobNodeByUrn(input.gc_job_urn);
+    if (!gc_job || gc_job.entity_type !== 'GC_JOB') return null;
+    const conflictCode = 'GC_JOB_RECLAMATION_CONFLICT';
+    const reclamationVersion = readGcJobReclamationVersion(gc_job.properties);
+    if (reclamationVersion === null) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation state is invalid.');
+    }
+    const validated = await this.validateGcJobReclamationChain(
+      gc_job,
+      reclamationVersion,
+      conflictCode,
+    );
+    return {
+      gc_job: toSummary(stripGcJobInternalProperties(gc_job)),
+      reclamation_version: reclamationVersion,
+      reclamations: validated ? validated.nodes.map((node) => toSummary(node)) : [],
+    };
+  }
+
+  async reclaimGcJob(input: TimeAwareGcJobReclamationInput): Promise<TimeAwareGcJobReclamationResult> {
+    const conflictCode = 'GC_JOB_RECLAMATION_CONFLICT';
+    if (
+      typeof input.author !== 'string' ||
+      input.author.length === 0 ||
+      input.author.length > 200
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'author must be between 1 and 200 characters.',
+      );
+    }
+    if (
+      !Number.isSafeInteger(input.expected_execution_version) ||
+      input.expected_execution_version < 0 ||
+      input.expected_execution_version > MAX_GC_JOB_EXECUTION_VERSION
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'expected_execution_version must be a non-negative integer below the execution version limit.',
+      );
+    }
+    if (!SHA256_PATTERN.test(input.expected_plan_digest)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'expected_plan_digest must be a lowercase SHA-256 digest.',
+      );
+    }
+    if (input.confirm_job_id !== input.job_id) {
+      throw new TimeAwareRegistryError(
+        'GC_RECLAMATION_CONFIRMATION_REQUIRED',
+        'confirm_job_id must exactly match the GC job id.',
+      );
+    }
+    const initial = await this.findGcJobNodeById(input.job_id);
+    if (!initial || initial.entity_type !== 'GC_JOB') {
+      throw new TimeAwareRegistryError('GC_JOB_NOT_FOUND', `GC job not found: ${input.job_id}`);
+    }
+    requireGcJobIdentity(initial, input.job_id, conflictCode);
+    if (this.deps.additional_reclamation_graphs === undefined) {
+      throw new TimeAwareRegistryError(
+        'GC_RECLAMATION_BLOCKED',
+        'GC job reclamation requires explicit graph composition configuration.',
+      );
+    }
+
+    if (
+      initial.properties['status'] === 'reclaiming' &&
+      hasGcPendingReclamation(initial.properties)
+    ) {
+      const pending = parseGcPendingReclamation(initial, conflictCode);
+      if (
+        !pending ||
+        pending.source_execution_version !== input.expected_execution_version
+      ) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          'GC job pending reclamation does not match this request.',
+        );
+      }
+      if (pending.plan_digest !== input.expected_plan_digest) {
+        const freshPreview = await this.computeGcJobReclamationPreview(initial, conflictCode);
+        if (freshPreview.plan_digest !== input.expected_plan_digest) {
+          throw new TimeAwareRegistryError(
+            conflictCode,
+            'GC job pending reclamation does not match this request.',
+          );
+        }
+      }
+      return await this.executePendingGcJobReclamation({
+        jobUrn: initial.urn,
+        jobId: input.job_id,
+        pendingProperties: initial.properties,
+        pending,
+        conflictCode,
+      });
+    }
+    if (initial.properties['status'] === 'reclaimed') {
+      const latest = await this.findLatestGcReclamationRecord(initial, input.job_id, conflictCode);
+      if (
+        latest &&
+        latest.record.plan_digest === input.expected_plan_digest &&
+        latest.record.source_execution_version === input.expected_execution_version &&
+        latest.record.author === input.author &&
+        latest.record.status === 'succeeded'
+      ) {
+        return {
+          value: toSummary(stripGcJobInternalProperties(initial)),
+          changed: false,
+          reclamation_version: latest.record.reclamation_version,
+          reclamation_entry: toSummary(latest.node),
+        };
+      }
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAIMED_CONFLICT',
+        'GC job has already been reclaimed.',
+      );
+    }
+    if (initial.properties['status'] !== 'completed') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job must be completed before reclaiming (status ${String(initial.properties['status'])}).`,
+      );
+    }
+    const executionVersion = readGcJobCommittedExecutionVersion(initial.properties);
+    if (executionVersion === null) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job execution version state is invalid.');
+    }
+    if (executionVersion !== input.expected_execution_version) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job execution version conflict: expected ${input.expected_execution_version}, found ${executionVersion}.`,
+      );
+    }
+    if (executionVersion > 0) {
+      await this.validateGcJobExecutionChain(initial, executionVersion, conflictCode);
+    } else {
+      validateLegacyGcJobExecutionEvidence(initial.properties, conflictCode);
+    }
+
+    const preview = await this.computeGcJobReclamationPreview(initial, conflictCode);
+    if (!preview.reclaimable) {
+      const detail = !preview.grace_period_elapsed
+        ? `grace period of ${preview.grace_period_days} day(s) has not elapsed`
+        : preview.blockers.length > 0
+          ? `GC plan has ${preview.blockers.length} blocker(s)`
+          : `reclamation safety guard blocked ${preview.guard_blockers.length} candidate(s)`;
+      throw new TimeAwareRegistryError(
+        'GC_RECLAMATION_BLOCKED',
+        `GC job cannot be reclaimed: ${detail}.`,
+      );
+    }
+    if (preview.plan_digest !== input.expected_plan_digest) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclamation plan digest is stale; preview again before reclaiming.',
+      );
+    }
+    const currentReclamationVersion = readGcJobReclamationVersion(initial.properties);
+    if (currentReclamationVersion === null) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation state is invalid.');
+    }
+    await this.validateGcJobReclamationChain(initial, currentReclamationVersion, conflictCode);
+    if (currentReclamationVersion >= MAX_GC_JOB_RECLAMATION_VERSION) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation version limit reached.');
+    }
+    const recordedAt = nowIso();
+    const pending: GcPendingReclamation = {
+      reclamation_version: currentReclamationVersion + 1,
+      source_execution_version: executionVersion,
+      plan_digest: preview.plan_digest,
+      author: input.author,
+      recorded_at: recordedAt,
+      candidates: preview.candidate_blobs,
+    };
+    const pendingProperties = {
+      ...initial.properties,
+      status: 'reclaiming',
+      pending_reclamation: pending,
+    };
+    const cas = await this.deps.graph.replaceNodeIfUnchanged(
+      { urn: initial.urn, entity_type: 'GC_JOB', properties: pendingProperties },
+      { entity_type: 'GC_JOB', properties: initial.properties },
+    );
+    if (!cas.updated) {
+      const current = cas.node ?? (await this.deps.graph.getNode(initial.urn));
+      if (current && current.entity_type === 'GC_JOB' && current.properties['status'] === 'reclaimed') {
+        const latest = await this.findLatestGcReclamationRecord(current, input.job_id, conflictCode);
+        if (
+          latest &&
+          latest.record.plan_digest === input.expected_plan_digest &&
+          latest.record.source_execution_version === input.expected_execution_version &&
+          latest.record.author === input.author &&
+          latest.record.status === 'succeeded'
+        ) {
+          return {
+            value: toSummary(stripGcJobInternalProperties(current)),
+            changed: false,
+            reclamation_version: latest.record.reclamation_version,
+            reclamation_entry: toSummary(latest.node),
+          };
+        }
+      }
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job changed concurrently while claiming reclamation.',
+      );
+    }
+    return await this.executePendingGcJobReclamation({
+      jobUrn: initial.urn,
+      jobId: input.job_id,
+      pendingProperties,
+      pending,
+      conflictCode,
+    });
+  }
+
   async executeGcJob(input: { job_id: string; author: string }): Promise<TimeAwareSummary> {
     const existing = await this.findGcJobNodeById(input.job_id);
     if (!existing || existing.entity_type !== 'GC_JOB') {
@@ -1420,6 +1676,18 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     requireGcJobIdentity(existing, input.job_id, conflictCode);
     const urn = existing.urn;
     const status = existing.properties['status'];
+    if (status === 'reclaimed') {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAIMED_CONFLICT',
+        'GC job has already been reclaimed.',
+      );
+    }
+    if (status === 'reclaiming') {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_CONFLICT',
+        'GC job reclamation is in progress.',
+      );
+    }
     if (status === 'completed') {
       const settled = await this.settlePendingGcJobExecution(existing, conflictCode);
       const validated = await this.validateCompletedGcJobForExecution(settled, conflictCode);
@@ -1527,6 +1795,18 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     }
     requireGcJobIdentity(initial, input.job_id, conflictCode);
     const urn = initial.urn;
+    if (initial.properties['status'] === 'reclaimed') {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAIMED_CONFLICT',
+        'GC job has already been reclaimed.',
+      );
+    }
+    if (initial.properties['status'] === 'reclaiming') {
+      throw new TimeAwareRegistryError(
+        'GC_JOB_RECLAMATION_CONFLICT',
+        'GC job reclamation is in progress.',
+      );
+    }
     if (initial.properties['status'] !== 'completed') {
       throw new TimeAwareRegistryError(
         conflictCode,
@@ -1921,6 +2201,580 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       predicate: 'sg:hasGcExecution',
       properties: {},
     });
+  }
+
+  private reclamationGraphSources(): GraphStore | readonly GraphStore[] {
+    const additional = this.deps.additional_reclamation_graphs ?? [];
+    if (additional.length === 0) return this.deps.graph;
+    return [this.deps.graph, ...additional];
+  }
+
+  private async computeGcJobReclamationPreview(
+    job: GraphNode,
+    conflictCode: string,
+  ): Promise<TimeAwareGcJobReclamationPreview> {
+    const jobId = requireGcJobIdentity(job, undefined, conflictCode);
+    const executionVersion = readGcJobCommittedExecutionVersion(job.properties);
+    if (executionVersion === null) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job execution version state is invalid.');
+    }
+    const reclamationVersion = readGcJobReclamationVersion(job.properties);
+    if (reclamationVersion === null) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation state is invalid.');
+    }
+    if (job.properties['status'] === 'completed') {
+      if (executionVersion > 0) {
+        await this.validateGcJobExecutionChain(job, executionVersion, conflictCode);
+      } else {
+        validateLegacyGcJobExecutionEvidence(job.properties, conflictCode);
+      }
+    } else if (job.properties['status'] === 'planned') {
+      if (job.properties['execution_version'] !== undefined) {
+        throw new TimeAwareRegistryError(conflictCode, 'GC job planned state carries invalid execution state.');
+      }
+      assertPlannedGcJobHasNoExecutionEvidence(job.properties, conflictCode);
+    } else if (
+      job.properties['status'] !== 'reclaimed' &&
+      job.properties['status'] !== 'reclaiming'
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job has invalid status ${String(job.properties['status'])}.`,
+      );
+    }
+    await this.validateGcJobReclamationChain(job, reclamationVersion, conflictCode);
+    const graphCompositionConfigured = this.deps.additional_reclamation_graphs !== undefined;
+    const rootEdges = await this.deps.graph.listEdgesFrom(job.urn, 'sg:analyzesRetentionRoot');
+    const rootUrns = [...new Set(rootEdges.map((edge) => edge.to_urn))].sort();
+    if (rootUrns.length === 0) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job has no linked retention roots to assess for reclamation.',
+      );
+    }
+    const blockerMap = new Map<string, TimeAwareGcPlanBlocker>();
+    const candidateMap = new Map<string, TimeAwareGcReclamationCandidate>();
+    for (const rootUrn of rootUrns) {
+      const plan = await this.previewGcPlan({ retention_root_urn: rootUrn });
+      if (!plan) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job linked retention root is missing: ${rootUrn}`,
+        );
+      }
+      for (const blocker of plan.blockers) {
+        const key = `${blocker.blocker_kind}:${blocker.blocker.urn}`;
+        if (!blockerMap.has(key)) blockerMap.set(key, blocker);
+      }
+      for (const item of plan.candidate_blobs) {
+        const node = await this.deps.graph.getNode(item.object.urn);
+        if (!node || node.entity_type !== 'ARTIFACT_BLOB') {
+          throw new TimeAwareRegistryError(
+            conflictCode,
+            `GC candidate blob node is missing or invalid: ${item.object.urn}`,
+          );
+        }
+        if (node.properties['reclaimed_at'] !== undefined) continue;
+        const sha256 = node.properties['sha256'];
+        if (typeof sha256 !== 'string' || !SHA256_PATTERN.test(sha256)) {
+          throw new TimeAwareRegistryError(
+            conflictCode,
+            `GC candidate blob digest is invalid: ${node.urn}`,
+          );
+        }
+        const sizeBytes = node.properties['size_bytes'];
+        if (!isNonNegativeSafeInteger(sizeBytes)) {
+          throw new TimeAwareRegistryError(
+            conflictCode,
+            `GC candidate blob size is invalid: ${node.urn}`,
+          );
+        }
+        if (!candidateMap.has(node.urn)) {
+          candidateMap.set(node.urn, {
+            urn: node.urn,
+            sha256,
+            size_bytes: sizeBytes,
+          });
+        }
+      }
+    }
+    const candidateBlobs = [...candidateMap.values()].sort((left, right) =>
+      left.sha256.localeCompare(right.sha256) || left.urn.localeCompare(right.urn),
+    );
+    const blockers = [...blockerMap.values()].sort((left, right) =>
+      `${left.blocker_kind}:${left.blocker.urn}`.localeCompare(
+        `${right.blocker_kind}:${right.blocker.urn}`,
+      ),
+    );
+    const guardBlockers: TimeAwareGcReclamationGuardBlocker[] = [];
+    for (const candidate of candidateBlobs) {
+      if (!graphCompositionConfigured) {
+        guardBlockers.push({
+          sha256: candidate.sha256,
+          code: 'GRAPH_COMPOSITION_UNCONFIGURED',
+          detail: 'Reclamation graph composition is not explicitly configured.',
+        });
+        continue;
+      }
+      const assessment = await assessCasReclamationSafety({
+        graph: this.reclamationGraphSources(),
+        cas: this.deps.cas,
+        sha256: candidate.sha256,
+      });
+      for (const blocker of assessment.blockers) {
+        guardBlockers.push({
+          sha256: candidate.sha256,
+          code: blocker.code,
+          detail: describeCasReclamationBlocker(blocker),
+        });
+      }
+    }
+    guardBlockers.sort((left, right) =>
+      `${left.sha256}:${left.code}:${left.detail}`.localeCompare(
+        `${right.sha256}:${right.code}:${right.detail}`,
+      ),
+    );
+    const rawGracePeriodDays = job.properties['grace_period_days'];
+    if (rawGracePeriodDays !== undefined && !isNonNegativeSafeInteger(rawGracePeriodDays)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job grace_period_days is invalid.',
+      );
+    }
+    const gracePeriodDays = rawGracePeriodDays ?? 0;
+    let gracePeriodElapsed = true;
+    if (gracePeriodDays > 0) {
+      const executedAt = job.properties['executed_at'];
+      const executedAtMs =
+        typeof executedAt === 'string' && isIsoTimestampString(executedAt)
+          ? Date.parse(executedAt)
+          : Number.NaN;
+      gracePeriodElapsed =
+        Number.isFinite(executedAtMs) &&
+        Date.now() - executedAtMs >= gracePeriodDays * 86_400_000;
+    }
+    const planDigest = sha256Hex(
+      Buffer.from(
+        canonicalJsonString({
+          job_id: jobId,
+          job_urn: job.urn,
+          execution_version: executionVersion,
+          reclamation_version: reclamationVersion,
+          retention_root_urns: rootUrns,
+          candidate_blobs: candidateBlobs.map((candidate) => ({
+            urn: candidate.urn,
+            sha256: candidate.sha256,
+            size_bytes: candidate.size_bytes,
+          })),
+          blockers: blockers.map((blocker) => ({
+            blocker_kind: blocker.blocker_kind,
+            blocker_urn: blocker.blocker.urn,
+            reasons: blocker.reasons
+              .map((reason) => ({
+                code: reason.code,
+                detail: reason.detail,
+                related_urns: [...reason.related_urns].sort(),
+              }))
+              .sort((left, right) =>
+                `${left.code}:${left.detail}:${left.related_urns.join(',')}`.localeCompare(
+                  `${right.code}:${right.detail}:${right.related_urns.join(',')}`,
+                ),
+              ),
+          })),
+          guard_blockers: guardBlockers.map((blocker) => ({
+            sha256: blocker.sha256,
+            code: blocker.code,
+            detail: blocker.detail,
+          })),
+        }),
+        'utf8',
+      ),
+    );
+    const candidateBytes = candidateBlobs.reduce(
+      (total, candidate) => total + candidate.size_bytes,
+      0,
+    );
+    return {
+      gc_job: toSummary(stripGcJobInternalProperties(job)),
+      execution_version: executionVersion,
+      reclamation_version: reclamationVersion,
+      plan_digest: planDigest,
+      reclaimable:
+        graphCompositionConfigured &&
+        job.properties['status'] === 'completed' &&
+        blockers.length === 0 &&
+        guardBlockers.length === 0 &&
+        gracePeriodElapsed,
+      candidate_blobs: candidateBlobs,
+      candidate_count: candidateBlobs.length,
+      candidate_bytes: candidateBytes,
+      blockers,
+      guard_blockers: guardBlockers,
+      grace_period_days: gracePeriodDays,
+      grace_period_elapsed: gracePeriodElapsed,
+    };
+  }
+
+  private async validateGcJobReclamationChain(
+    job: GraphNode,
+    throughVersion: number,
+    conflictCode: string,
+  ): Promise<{ nodes: GraphNode[]; latestNode: GraphNode; latestRecord: GcReclamationRecordSnapshot } | null> {
+    const jobId = requireGcJobIdentity(job, undefined, conflictCode);
+    if (readGcJobReclamationVersion(job.properties) !== throughVersion) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation state is invalid.');
+    }
+    const latestUrn = job.properties['latest_reclamation_urn'];
+    const lastStatus = job.properties['last_reclamation_status'];
+    const status = job.properties['status'];
+    if (throughVersion === 0) {
+      if (
+        latestUrn !== undefined ||
+        lastStatus !== undefined ||
+        status === 'reclaimed'
+      ) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          'GC job latest reclamation state is inconsistent.',
+        );
+      }
+      return null;
+    }
+    const nodes: GraphNode[] = [];
+    let latestNode: GraphNode | null = null;
+    let latestRecord: GcReclamationRecordSnapshot | null = null;
+    for (let version = 1; version <= throughVersion; version += 1) {
+      const urn = gcJobReclamationUrn(jobId, version);
+      const node = await this.deps.graph.getNode(urn);
+      const record = node
+        ? parseGcJobReclamationRecord(node, { jobId, jobUrn: job.urn, version })
+        : null;
+      if (!node || !record) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job reclamation version ${version} is missing or invalid.`,
+        );
+      }
+      nodes.push(node);
+      latestNode = node;
+      latestRecord = record;
+    }
+    if (!latestNode || !latestRecord) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation chain is missing.');
+    }
+    if (latestUrn !== gcJobReclamationUrn(jobId, throughVersion)) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job latest reclamation pointer is inconsistent.',
+      );
+    }
+    if (lastStatus !== latestRecord.status) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job latest reclamation status is inconsistent.',
+      );
+    }
+    if (status === 'reclaimed' && latestRecord.status !== 'succeeded') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job reclaimed status requires a succeeded latest reclamation.',
+      );
+    }
+    if (status === 'completed' && latestRecord.status === 'succeeded') {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        'GC job completed status conflicts with a succeeded reclamation.',
+      );
+    }
+    if (
+      status !== 'completed' &&
+      status !== 'reclaimed' &&
+      status !== 'reclaiming'
+    ) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job status ${String(status)} cannot carry reclamation history.`,
+      );
+    }
+    return { nodes, latestNode, latestRecord };
+  }
+
+  private async findLatestGcReclamationRecord(
+    job: GraphNode,
+    jobId: string,
+    conflictCode: string,
+  ): Promise<{ node: GraphNode; record: GcReclamationRecordSnapshot } | null> {
+    const version = readGcJobReclamationVersion(job.properties);
+    if (version === null) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation state is invalid.');
+    }
+    if (version === 0) return null;
+    const urn = gcJobReclamationUrn(jobId, version);
+    const node = await this.deps.graph.getNode(urn);
+    const record = node
+      ? parseGcJobReclamationRecord(node, { jobId, jobUrn: job.urn, version })
+      : null;
+    if (!node || !record) {
+      throw new TimeAwareRegistryError(
+        conflictCode,
+        `GC job reclamation version ${version} is missing or invalid.`,
+      );
+    }
+    return { node, record };
+  }
+
+  private async markGcBlobReclaimed(
+    blobUrn: string,
+    sha256: string,
+    reclamationUrn: string,
+    author: string,
+    recordedAt: string,
+  ): Promise<boolean> {
+    const node = await this.deps.graph.getNode(blobUrn);
+    if (!node || node.entity_type !== 'ARTIFACT_BLOB' || node.properties['sha256'] !== sha256) {
+      return false;
+    }
+    if (node.properties['reclaimed_at'] !== undefined) return true;
+    const updatedProperties = {
+      ...node.properties,
+      reclaimed_at: recordedAt,
+      reclaimed_by: author,
+      reclamation_urn: reclamationUrn,
+    };
+    const cas = await this.deps.graph.replaceNodeIfUnchanged(
+      { urn: blobUrn, entity_type: 'ARTIFACT_BLOB', properties: updatedProperties },
+      { entity_type: 'ARTIFACT_BLOB', properties: node.properties },
+    );
+    if (cas.updated) return true;
+    const current = await this.deps.graph.getNode(blobUrn);
+    if (
+      !current ||
+      current.entity_type !== 'ARTIFACT_BLOB' ||
+      current.properties['sha256'] !== sha256
+    ) {
+      return false;
+    }
+    if (current.properties['reclaimed_at'] !== undefined) return true;
+    const retry = await this.deps.graph.replaceNodeIfUnchanged(
+      {
+        urn: blobUrn,
+        entity_type: 'ARTIFACT_BLOB',
+        properties: {
+          ...current.properties,
+          reclaimed_at: recordedAt,
+          reclaimed_by: author,
+          reclamation_urn: reclamationUrn,
+        },
+      },
+      { entity_type: 'ARTIFACT_BLOB', properties: current.properties },
+    );
+    return retry.updated;
+  }
+
+  private async executePendingGcJobReclamation(input: {
+    jobUrn: string;
+    jobId: string;
+    pendingProperties: Record<string, unknown>;
+    pending: GcPendingReclamation;
+    conflictCode: string;
+  }): Promise<TimeAwareGcJobReclamationResult> {
+    const { jobUrn, jobId, pendingProperties, pending, conflictCode } = input;
+    const recordUrn = gcJobReclamationUrn(jobId, pending.reclamation_version);
+    let recordNode = await this.deps.graph.getNode(recordUrn);
+    let record: GcReclamationRecordSnapshot | null = null;
+    if (recordNode) {
+      record = parseGcJobReclamationRecord(recordNode, {
+        jobId,
+        jobUrn,
+        version: pending.reclamation_version,
+      });
+      if (
+        !record ||
+        record.plan_digest !== pending.plan_digest ||
+        record.source_execution_version !== pending.source_execution_version ||
+        record.author !== pending.author ||
+        record.recorded_at !== pending.recorded_at ||
+        canonicalJsonString(record.candidates) !== canonicalJsonString(pending.candidates)
+      ) {
+        throw new TimeAwareRegistryError(
+          conflictCode,
+          `GC job reclamation version ${pending.reclamation_version} conflicts with the pending claim.`,
+        );
+      }
+    } else {
+      const results: GcReclamationResultEntry[] = [];
+      for (const candidate of pending.candidates) {
+        let outcome: GcReclamationOutcome;
+        let detail: string | undefined;
+        try {
+          const attempt = await deleteCasObjectIfSafe({
+            graph: this.reclamationGraphSources(),
+            cas: this.deps.cas,
+            sha256: candidate.sha256,
+          });
+          if (attempt.deleted) {
+            outcome = 'deleted';
+          } else if (attempt.status === 'not_found') {
+            outcome = 'not_found';
+          } else if (attempt.status === 'locked') {
+            outcome = 'locked';
+            detail =
+              attempt.blockers
+                .map((blocker) => describeCasReclamationBlocker(blocker))
+                .join('; ') || 'Object deletion is locked.';
+          } else if (attempt.status === 'unsupported') {
+            outcome = 'unsupported';
+            detail =
+              attempt.blockers
+                .map((blocker) => describeCasReclamationBlocker(blocker))
+                .join('; ') || 'CAS store does not support deletion.';
+          } else {
+            outcome = 'failed';
+            detail =
+              attempt.blockers
+                .map((blocker) => describeCasReclamationBlocker(blocker))
+                .join('; ') || 'CAS deletion was blocked.';
+          }
+        } catch (err) {
+          outcome = 'failed';
+          detail = err instanceof Error ? err.message : String(err);
+        }
+        if (outcome === 'deleted' || outcome === 'not_found') {
+          const tombstoned = await this.markGcBlobReclaimed(
+            candidate.urn,
+            candidate.sha256,
+            recordUrn,
+            pending.author,
+            pending.recorded_at,
+          );
+          if (!tombstoned) {
+            outcome = 'failed';
+            detail = 'Failed to persist reclaimed blob tombstone metadata.';
+          }
+        }
+        const result: GcReclamationResultEntry = {
+          urn: candidate.urn,
+          sha256: candidate.sha256,
+          size_bytes: candidate.size_bytes,
+          outcome,
+          ...(detail ? { detail } : {}),
+        };
+        results.push(result);
+      }
+      const deletedCount = results.filter((entry) => entry.outcome === 'deleted').length;
+      const notFoundCount = results.filter((entry) => entry.outcome === 'not_found').length;
+      const failedCount = results.length - deletedCount - notFoundCount;
+      const reclaimedBytes = results
+        .filter((entry) => entry.outcome === 'deleted')
+        .reduce((total, entry) => total + entry.size_bytes, 0);
+      const status: GcReclamationRecordSnapshot['status'] =
+        failedCount === 0
+          ? 'succeeded'
+          : deletedCount + notFoundCount > 0
+            ? 'partial'
+            : 'failed';
+      const recordProperties: GcReclamationRecordSnapshot = {
+        job_id: jobId,
+        job_urn: jobUrn,
+        reclamation_version: pending.reclamation_version,
+        source_execution_version: pending.source_execution_version,
+        plan_digest: pending.plan_digest,
+        author: pending.author,
+        recorded_at: pending.recorded_at,
+        status,
+        candidate_count: pending.candidates.length,
+        deleted_count: deletedCount,
+        not_found_count: notFoundCount,
+        failed_count: failedCount,
+        reclaimed_bytes: reclaimedBytes,
+        candidates: pending.candidates,
+        results,
+      };
+      const allocation = await this.deps.graph.insertNodeIfAbsent({
+        urn: recordUrn,
+        entity_type: 'GC_JOB_RECLAMATION',
+        properties: recordProperties,
+      });
+      if (allocation.created) {
+        recordNode = allocation.node;
+        record = recordProperties;
+      } else {
+        recordNode = allocation.node ?? (await this.deps.graph.getNode(recordUrn));
+        record = recordNode
+          ? parseGcJobReclamationRecord(recordNode, {
+              jobId,
+              jobUrn,
+              version: pending.reclamation_version,
+            })
+          : null;
+        if (
+          !record ||
+          !recordNode ||
+          record.plan_digest !== pending.plan_digest ||
+          record.source_execution_version !== pending.source_execution_version
+        ) {
+          throw new TimeAwareRegistryError(
+            conflictCode,
+            `GC job reclamation version ${pending.reclamation_version} conflicts with an existing record.`,
+          );
+        }
+      }
+    }
+    if (!record || !recordNode) {
+      throw new TimeAwareRegistryError(conflictCode, 'GC job reclamation record is missing.');
+    }
+
+    const clearedProperties = omitGcJobInternalProperties(pendingProperties);
+    const succeeded = record.status === 'succeeded';
+    const finalProperties = {
+      ...clearedProperties,
+      status: succeeded ? 'reclaimed' : 'completed',
+      reclamation_version: record.reclamation_version,
+      latest_reclamation_urn: recordUrn,
+      last_reclamation_status: record.status,
+      ...(succeeded
+        ? { reclaimed_at: record.recorded_at, reclaimed_by: record.author }
+        : {}),
+    };
+    const cas = await this.deps.graph.replaceNodeIfUnchanged(
+      { urn: jobUrn, entity_type: 'GC_JOB', properties: finalProperties },
+      { entity_type: 'GC_JOB', properties: pendingProperties },
+    );
+    if (cas.updated) {
+      return {
+        value: toSummary({ urn: jobUrn, entity_type: 'GC_JOB', properties: finalProperties }),
+        changed: true,
+        reclamation_version: record.reclamation_version,
+        reclamation_entry: toSummary({
+          urn: recordUrn,
+          entity_type: 'GC_JOB_RECLAMATION',
+          properties: record,
+        }),
+      };
+    }
+    const current = cas.node ?? (await this.deps.graph.getNode(jobUrn));
+    if (
+      current &&
+      current.entity_type === 'GC_JOB' &&
+      !hasGcPendingReclamation(current.properties) &&
+      readGcJobReclamationVersion(current.properties) === record.reclamation_version &&
+      current.properties['latest_reclamation_urn'] === recordUrn
+    ) {
+      return {
+        value: toSummary(stripGcJobInternalProperties(current)),
+        changed: false,
+        reclamation_version: record.reclamation_version,
+        reclamation_entry: toSummary({
+          urn: recordUrn,
+          entity_type: 'GC_JOB_RECLAMATION',
+          properties: record,
+        }),
+      };
+    }
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job changed concurrently while finalizing reclamation.',
+    );
   }
 
   private async ensureWorkspaceHistoryNode(input: {
@@ -2899,22 +3753,342 @@ function omitPendingGcExecutionSnapshot(
 function stripGcJobInternalProperties(node: GraphNode): GraphNode {
   if (
     node.entity_type !== 'GC_JOB' ||
-    !hasGcPendingExecutionSnapshot(node.properties)
+    (!hasGcPendingExecutionSnapshot(node.properties) &&
+      !hasGcPendingReclamation(node.properties))
   ) {
     return node;
   }
   return {
     urn: node.urn,
     entity_type: node.entity_type,
-    properties: omitPendingGcExecutionSnapshot(node.properties),
+    properties: omitGcJobInternalProperties(node.properties),
   };
 }
 
 function stripGcJobInternalSummary(summary: TimeAwareSummary): TimeAwareSummary {
-  if (!hasGcPendingExecutionSnapshot(summary.properties)) return summary;
+  if (
+    !hasGcPendingExecutionSnapshot(summary.properties) &&
+    !hasGcPendingReclamation(summary.properties)
+  ) {
+    return summary;
+  }
   return {
     urn: summary.urn,
-    properties: omitPendingGcExecutionSnapshot(summary.properties),
+    properties: omitGcJobInternalProperties(summary.properties),
+  };
+}
+
+function omitGcJobInternalProperties(
+  properties: Record<string, unknown>,
+): Record<string, unknown> {
+  const withoutExecution = omitPendingGcExecutionSnapshot(properties);
+  const { [GC_JOB_PENDING_RECLAMATION_KEY]: _reclamation, ...rest } = withoutExecution;
+  return rest;
+}
+
+function isGcJobExecutionBearingStatus(value: unknown): boolean {
+  return value === 'completed' || value === 'reclaimed' || value === 'reclaiming';
+}
+
+type GcReclamationOutcome = 'deleted' | 'not_found' | 'failed' | 'locked' | 'unsupported';
+
+type GcReclamationResultEntry = {
+  urn: string;
+  sha256: string;
+  size_bytes: number;
+  outcome: GcReclamationOutcome;
+  detail?: string;
+};
+
+type GcPendingReclamation = {
+  reclamation_version: number;
+  source_execution_version: number;
+  plan_digest: string;
+  author: string;
+  recorded_at: string;
+  candidates: TimeAwareGcReclamationCandidate[];
+};
+
+type GcReclamationRecordSnapshot = {
+  job_id: string;
+  job_urn: string;
+  reclamation_version: number;
+  source_execution_version: number;
+  plan_digest: string;
+  author: string;
+  recorded_at: string;
+  status: 'succeeded' | 'partial' | 'failed';
+  candidate_count: number;
+  deleted_count: number;
+  not_found_count: number;
+  failed_count: number;
+  reclaimed_bytes: number;
+  candidates: TimeAwareGcReclamationCandidate[];
+  results: GcReclamationResultEntry[];
+};
+
+const GC_JOB_PENDING_RECLAMATION_KEY = 'pending_reclamation';
+const MAX_GC_JOB_RECLAMATION_VERSION = 10_000;
+const GC_JOB_RECLAMATION_RECORD_KEYS = [
+  'author',
+  'candidate_count',
+  'candidates',
+  'deleted_count',
+  'failed_count',
+  'job_id',
+  'job_urn',
+  'not_found_count',
+  'plan_digest',
+  'reclaimed_bytes',
+  'reclamation_version',
+  'recorded_at',
+  'results',
+  'source_execution_version',
+  'status',
+].join(',');
+const GC_PENDING_RECLAMATION_KEYS = [
+  'author',
+  'candidates',
+  'plan_digest',
+  'reclamation_version',
+  'recorded_at',
+  'source_execution_version',
+].join(',');
+const GC_RECLAMATION_CANDIDATE_KEYS = ['sha256', 'size_bytes', 'urn'].join(',');
+const GC_RECLAMATION_RESULT_KEYS = ['outcome', 'sha256', 'size_bytes', 'urn'].join(',');
+
+function hasGcPendingReclamation(properties: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(properties, GC_JOB_PENDING_RECLAMATION_KEY);
+}
+
+function readGcJobReclamationVersion(properties: Record<string, unknown>): number | null {
+  const raw = properties['reclamation_version'];
+  if (raw === undefined) return 0;
+  return Number.isSafeInteger(raw) && (raw as number) >= 0 && (raw as number) <= MAX_GC_JOB_RECLAMATION_VERSION
+    ? (raw as number)
+    : null;
+}
+
+function describeCasReclamationBlocker(blocker: CasReclamationBlocker): string {
+  switch (blocker.code) {
+    case 'INVALID_DIGEST':
+      return blocker.detail;
+    case 'REFERENCED':
+      return `Referenced by ${blocker.references.length} graph record(s).`;
+    case 'WORM_LEGAL_HOLD':
+      return 'Active legal hold blocks deletion.';
+    case 'WORM_RETENTION_ACTIVE':
+      return 'Active object-lock retention blocks deletion.';
+    case 'WORM_RETENTION_UNVERIFIABLE':
+      return blocker.detail;
+    case 'DELETE_UNSUPPORTED':
+      return 'Artifact store does not support guarded deletion.';
+  }
+}
+
+function parseGcReclamationCandidates(value: unknown): TimeAwareGcReclamationCandidate[] | null {
+  if (!Array.isArray(value)) return null;
+  const candidates: TimeAwareGcReclamationCandidate[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (!isPlainRecord(raw)) return null;
+    if (Object.keys(raw).sort().join(',') !== GC_RECLAMATION_CANDIDATE_KEYS) return null;
+    const urn = raw['urn'];
+    const sha256 = raw['sha256'];
+    const sizeBytes = raw['size_bytes'];
+    if (
+      typeof urn !== 'string' ||
+      urn.length === 0 ||
+      typeof sha256 !== 'string' ||
+      !SHA256_PATTERN.test(sha256) ||
+      !isNonNegativeSafeInteger(sizeBytes)
+    ) {
+      return null;
+    }
+    const key = `${urn}:${sha256}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    candidates.push({ urn, sha256, size_bytes: sizeBytes });
+  }
+  return candidates;
+}
+
+function parseGcReclamationResults(
+  value: unknown,
+  candidates: TimeAwareGcReclamationCandidate[],
+): GcReclamationResultEntry[] | null {
+  if (!Array.isArray(value) || value.length !== candidates.length) return null;
+  const results: GcReclamationResultEntry[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const raw = value[index];
+    if (!isPlainRecord(raw)) return null;
+    const keys = Object.keys(raw).sort();
+    const baseKeys = GC_RECLAMATION_RESULT_KEYS.split(',');
+    if (
+      keys.join(',') !== GC_RECLAMATION_RESULT_KEYS &&
+      keys.join(',') !== [...baseKeys, 'detail'].sort().join(',')
+    ) {
+      return null;
+    }
+    const candidate = candidates[index]!;
+    const outcome = raw['outcome'];
+    if (
+      raw['urn'] !== candidate.urn ||
+      raw['sha256'] !== candidate.sha256 ||
+      raw['size_bytes'] !== candidate.size_bytes ||
+      (outcome !== 'deleted' &&
+        outcome !== 'not_found' &&
+        outcome !== 'failed' &&
+        outcome !== 'locked' &&
+        outcome !== 'unsupported')
+    ) {
+      return null;
+    }
+    const detail = raw['detail'];
+    if (detail !== undefined && typeof detail !== 'string') return null;
+    results.push({
+      urn: candidate.urn,
+      sha256: candidate.sha256,
+      size_bytes: candidate.size_bytes,
+      outcome,
+      ...(detail !== undefined ? { detail } : {}),
+    });
+  }
+  return results;
+}
+
+function parseGcPendingReclamation(
+  job: GraphNode,
+  conflictCode: string,
+): GcPendingReclamation {
+  requireGcJobIdentity(job, undefined, conflictCode);
+  if (job.properties['status'] !== 'reclaiming') {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job pending reclamation requires reclaiming status.');
+  }
+  const raw = job.properties[GC_JOB_PENDING_RECLAMATION_KEY];
+  if (!isPlainRecord(raw)) {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job pending reclamation state is invalid.');
+  }
+  if (Object.keys(raw).sort().join(',') !== GC_PENDING_RECLAMATION_KEYS) {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job pending reclamation state is invalid.');
+  }
+  const reclamationVersion = raw['reclamation_version'];
+  const sourceVersion = raw['source_execution_version'];
+  const planDigest = raw['plan_digest'];
+  const author = raw['author'];
+  const recordedAt = raw['recorded_at'];
+  const candidates = parseGcReclamationCandidates(raw['candidates']);
+  if (
+    typeof reclamationVersion !== 'number' ||
+    !Number.isSafeInteger(reclamationVersion) ||
+    reclamationVersion < 1 ||
+    reclamationVersion > MAX_GC_JOB_RECLAMATION_VERSION ||
+    !isNonNegativeSafeInteger(sourceVersion) ||
+    sourceVersion > MAX_GC_JOB_EXECUTION_VERSION ||
+    typeof planDigest !== 'string' ||
+    !SHA256_PATTERN.test(planDigest) ||
+    typeof author !== 'string' ||
+    author.length === 0 ||
+    author.length > 200 ||
+    !isIsoTimestampString(recordedAt) ||
+    !candidates
+  ) {
+    throw new TimeAwareRegistryError(conflictCode, 'GC job pending reclamation state is invalid.');
+  }
+  const currentReclamationVersion = readGcJobReclamationVersion(job.properties);
+  const currentExecutionVersion = readGcJobCommittedExecutionVersion(job.properties);
+  if (
+    currentReclamationVersion === null ||
+    currentExecutionVersion === null ||
+    reclamationVersion !== currentReclamationVersion + 1 ||
+    sourceVersion !== currentExecutionVersion
+  ) {
+    throw new TimeAwareRegistryError(
+      conflictCode,
+      'GC job pending reclamation does not match current job versions.',
+    );
+  }
+  return {
+    reclamation_version: reclamationVersion,
+    source_execution_version: sourceVersion,
+    plan_digest: planDigest,
+    author,
+    recorded_at: recordedAt,
+    candidates,
+  };
+}
+
+function parseGcJobReclamationRecord(
+  node: GraphNode,
+  expected: { jobId: string; jobUrn: string; version: number },
+): GcReclamationRecordSnapshot | null {
+  if (node.entity_type !== 'GC_JOB_RECLAMATION') return null;
+  if (node.urn !== gcJobReclamationUrn(expected.jobId, expected.version)) return null;
+  const properties = node.properties;
+  if (Object.keys(properties).sort().join(',') !== GC_JOB_RECLAMATION_RECORD_KEYS) return null;
+  if (properties['job_id'] !== expected.jobId) return null;
+  if (properties['job_urn'] !== expected.jobUrn) return null;
+  if (properties['reclamation_version'] !== expected.version) return null;
+  const sourceVersion = properties['source_execution_version'];
+  const planDigest = properties['plan_digest'];
+  const author = properties['author'];
+  const recordedAt = properties['recorded_at'];
+  const status = properties['status'];
+  if (
+    !isNonNegativeSafeInteger(sourceVersion) ||
+    sourceVersion > MAX_GC_JOB_EXECUTION_VERSION ||
+    typeof planDigest !== 'string' ||
+    !SHA256_PATTERN.test(planDigest) ||
+    typeof author !== 'string' ||
+    author.length === 0 ||
+    author.length > 200 ||
+    !isIsoTimestampString(recordedAt) ||
+    (status !== 'succeeded' && status !== 'partial' && status !== 'failed')
+  ) {
+    return null;
+  }
+  const candidates = parseGcReclamationCandidates(properties['candidates']);
+  if (!candidates) return null;
+  const results = parseGcReclamationResults(properties['results'], candidates);
+  if (!results) return null;
+  const deletedCount = results.filter((entry) => entry.outcome === 'deleted').length;
+  const notFoundCount = results.filter((entry) => entry.outcome === 'not_found').length;
+  const failedCount = results.length - deletedCount - notFoundCount;
+  const reclaimedBytes = results
+    .filter((entry) => entry.outcome === 'deleted')
+    .reduce((total, entry) => total + entry.size_bytes, 0);
+  const expectedStatus =
+    failedCount === 0
+      ? 'succeeded'
+      : deletedCount + notFoundCount > 0
+        ? 'partial'
+        : 'failed';
+  if (
+    properties['candidate_count'] !== candidates.length ||
+    properties['deleted_count'] !== deletedCount ||
+    properties['not_found_count'] !== notFoundCount ||
+    properties['failed_count'] !== failedCount ||
+    properties['reclaimed_bytes'] !== reclaimedBytes ||
+    status !== expectedStatus
+  ) {
+    return null;
+  }
+  return {
+    job_id: expected.jobId,
+    job_urn: expected.jobUrn,
+    reclamation_version: expected.version,
+    source_execution_version: sourceVersion,
+    plan_digest: planDigest,
+    author,
+    recorded_at: recordedAt,
+    status,
+    candidate_count: candidates.length,
+    deleted_count: deletedCount,
+    not_found_count: notFoundCount,
+    failed_count: failedCount,
+    reclaimed_bytes: reclaimedBytes,
+    candidates,
+    results,
   };
 }
 
@@ -3172,7 +4346,7 @@ function gcJobLatestStateMatchesSnapshot(
   version: number,
 ): boolean {
   return (
-    properties['status'] === 'completed' &&
+    isGcJobExecutionBearingStatus(properties['status']) &&
     properties['execution_version'] === version &&
     properties['execution_count'] === version &&
     properties['latest_execution_urn'] ===

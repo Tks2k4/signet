@@ -7,9 +7,12 @@ import { buildAppDependencies } from '../../src/app/dependencies.js';
 import { buildApp } from '../../src/app/server.js';
 import { loadEnv } from '../../src/infrastructure/config/env.js';
 import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/json-file-graph-store.js';
+import { artifactBlobUrn } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/urn.js';
 import { TimeAwareGcJobExecutionsSchema } from '../../src/contracts/time-aware/common.js';
 import {
   CreateGcJobInputSchema,
+  ReclaimGcJobInputSchema,
+  ReclaimGcJobOutputSchema,
   ReplanGcJobInputSchema,
   ReplanGcJobOutputSchema,
 } from '../../src/contracts/time-aware/gc-jobs.js';
@@ -445,6 +448,54 @@ describe('durable GC job seam', () => {
         retention_root_ids: ['root-1'],
       }).success,
     ).toBe(false);
+    const planDigest = 'a'.repeat(64);
+    expect(
+      ReclaimGcJobInputSchema.safeParse({
+        author: 'pablo',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        confirm_job_id: 'job-1',
+      }).success,
+    ).toBe(true);
+    expect(
+      ReclaimGcJobInputSchema.safeParse({
+        author: 'pablo',
+        expected_execution_version: 10_000,
+        expected_plan_digest: planDigest,
+        confirm_job_id: 'job-1',
+      }).success,
+    ).toBe(true);
+    for (const payload of [
+      {
+        author: 'pablo',
+        expected_execution_version: 1,
+        expected_plan_digest: planDigest,
+        confirm_job_id: 'job-1',
+        unexpected: true,
+      },
+      {
+        author: 'pablo',
+        expected_execution_version: 10_001,
+        expected_plan_digest: planDigest,
+        confirm_job_id: 'job-1',
+      },
+      {
+        author: 'pablo',
+        expected_execution_version: 1,
+        expected_plan_digest: 'not-a-digest',
+        confirm_job_id: 'job-1',
+      },
+    ]) {
+      expect(ReclaimGcJobInputSchema.safeParse(payload).success).toBe(false);
+    }
+    expect(
+      ReclaimGcJobOutputSchema.safeParse({
+        gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
+        reclamation_version: 1,
+        changed: true,
+        reclamation_entry: { urn: 'urn:sg:gc-job-reclamation:job-1:v1', properties: {} },
+      }).success,
+    ).toBe(true);
     expect(
       ReplanGcJobOutputSchema.safeParse({
         gc_job: { urn: 'urn:sg:gc-job:job-1', properties: {} },
@@ -558,6 +609,290 @@ describe('durable GC job seam', () => {
     await expect(res.json()).resolves.toMatchObject({
       error: { code: 'VALIDATION_ERROR' },
     });
+  });
+
+
+  it('previews, reclaims, replays, and audits HTTP physical GC reclamation', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'signet-api-gc-reclaim-'));
+    try {
+      const stateFile = path.join(tmp, 'time-aware.json');
+      const objectsDir = path.join(tmp, 'objects');
+      const env = loadEnv({
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        DATABASE_URL: ':memory:',
+        REGISTRY_GRAPH_BACKEND: 'memory',
+        TIME_AWARE_GRAPH_BACKEND: 'json_file',
+        TIME_AWARE_GRAPH_STATE_FILE: stateFile,
+        TIME_AWARE_OBJECTS_DIR: objectsDir,
+      });
+      const deps = buildAppDependencies(env);
+      await deps.ready();
+      const { token } = await deps.apiKeys.create({ owner_label: 'GC Reclaimer' });
+      const app = buildApp(deps);
+      const headers = { 'content-type': 'application/json', Authorization: `Bearer ${token}` };
+      await deps.timeAwareCore.createRetentionRoot({
+        root_id: 'root-http-reclaim',
+        root_kind: 'release',
+      });
+      const blob = await deps.timeAwareCas.put({
+        bytes: Buffer.from('http reclaimable blob', 'utf8'),
+        media_type: 'text/plain',
+      });
+      const blobUrn = artifactBlobUrn(blob.sha256);
+      const externalGraph = new JsonFileGraphStore({ state_file: stateFile });
+      await externalGraph.upsertNode({
+        urn: blobUrn,
+        entity_type: 'ARTIFACT_BLOB',
+        properties: { sha256: blob.sha256, size_bytes: blob.size_bytes },
+      });
+
+      const jobId = 'http-reclaim-gc';
+      const created = await app.request('/v1/time-aware/gc-jobs', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          job_id: jobId,
+          author: 'pablo',
+          retention_root_ids: ['root-http-reclaim'],
+        }),
+      });
+      expect(created.status).toBe(201);
+      const executed = await app.request(`/v1/time-aware/gc-jobs/${jobId}/execute`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ author: 'pablo' }),
+      });
+      expect(executed.status).toBe(200);
+
+      const previewRes = await app.request(
+        `/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`,
+      );
+      expect(previewRes.status).toBe(200);
+      const preview = (await previewRes.json()) as {
+        plan_digest: string;
+        candidate_count: number;
+        candidate_blobs: Array<{ urn: string; sha256: string; size_bytes: number }>;
+        reclaimable: boolean;
+        execution_version: number;
+      };
+      expect(preview).toMatchObject({
+        execution_version: 1,
+        reclamation_version: 0,
+        reclaimable: true,
+        candidate_count: 1,
+        candidate_bytes: blob.size_bytes,
+        blockers: [],
+        guard_blockers: [],
+        grace_period_days: 0,
+        grace_period_elapsed: true,
+      });
+      expect(preview.candidate_blobs).toEqual([
+        { urn: blobUrn, sha256: blob.sha256, size_bytes: blob.size_bytes },
+      ]);
+      expect(preview.plan_digest).toMatch(/^[0-9a-f]{64}$/);
+
+      const reclaimBody = {
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: preview.plan_digest,
+        confirm_job_id: jobId,
+      };
+      const { token: readOnlyToken } = await deps.apiKeys.create({
+        owner_label: 'read only',
+        scopes: ['read'],
+      });
+      const readOnlyReclaim = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${readOnlyToken}`,
+        },
+        body: JSON.stringify(reclaimBody),
+      });
+      expect(readOnlyReclaim.status).toBe(403);
+      const badConfirm = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...reclaimBody, confirm_job_id: 'wrong-job' }),
+      });
+      expect(badConfirm.status).toBe(400);
+      await expect(badConfirm.json()).resolves.toMatchObject({
+        error: { code: 'GC_RECLAMATION_CONFIRMATION_REQUIRED' },
+      });
+      const badPayload = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...reclaimBody, unexpected: true }),
+      });
+      expect(badPayload.status).toBe(400);
+      await expect(badPayload.json()).resolves.toMatchObject({
+        error: { code: 'VALIDATION_ERROR' },
+      });
+
+      const reclaimed = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(reclaimBody),
+      });
+      expect(reclaimed.status).toBe(200);
+      const reclaimedBody = (await reclaimed.json()) as {
+        gc_job: { properties: Record<string, unknown> };
+        reclamation_version: number;
+        changed: boolean;
+        reclamation_entry: { urn: string; properties: Record<string, unknown> };
+      };
+      expect(reclaimedBody).toMatchObject({
+        gc_job: {
+          properties: {
+            status: 'reclaimed',
+            reclamation_version: 1,
+            executed_by: 'pablo',
+            reclaimed_by: 'bob',
+            last_reclamation_status: 'succeeded',
+          },
+        },
+        reclamation_version: 1,
+        changed: true,
+        reclamation_entry: {
+          urn: `urn:sg:gc-job-reclamation:${jobId}:v1`,
+          properties: {
+            status: 'succeeded',
+            author: 'bob',
+            source_execution_version: 1,
+            candidate_count: 1,
+            deleted_count: 1,
+            not_found_count: 0,
+            failed_count: 0,
+            reclaimed_bytes: blob.size_bytes,
+          },
+        },
+      });
+      await expect(deps.timeAwareCas.getBySha256(blob.sha256)).resolves.toBeNull();
+
+      const replay = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(reclaimBody),
+      });
+      expect(replay.status).toBe(200);
+      await expect(replay.json()).resolves.toMatchObject({
+        reclamation_version: 1,
+        changed: false,
+        reclamation_entry: { urn: `urn:sg:gc-job-reclamation:${jobId}:v1` },
+      });
+      const history = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamations`);
+      expect(history.status).toBe(200);
+      await expect(history.json()).resolves.toMatchObject({
+        reclamation_version: 1,
+        reclamations: [{ urn: `urn:sg:gc-job-reclamation:${jobId}:v1` }],
+      });
+      const afterPreview = await app.request(
+        `/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`,
+      );
+      expect(afterPreview.status).toBe(200);
+      await expect(afterPreview.json()).resolves.toMatchObject({
+        reclaimable: false,
+        candidate_count: 0,
+      });
+      const executeAfter = await app.request(`/v1/time-aware/gc-jobs/${jobId}/execute`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ author: 'pablo' }),
+      });
+      expect(executeAfter.status).toBe(409);
+      await expect(executeAfter.json()).resolves.toMatchObject({
+        error: { code: 'GC_JOB_RECLAIMED_CONFLICT' },
+      });
+      const replanAfter = await app.request(`/v1/time-aware/gc-jobs/${jobId}/replan`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ author: 'pablo', expected_version: 1 }),
+      });
+      expect(replanAfter.status).toBe(409);
+      await expect(replanAfter.json()).resolves.toMatchObject({
+        error: { code: 'GC_JOB_RECLAIMED_CONFLICT' },
+      });
+      const missingPreview = await app.request(
+        '/v1/time-aware/gc-jobs/missing/reclamation-preview',
+      );
+      expect(missingPreview.status).toBe(404);
+      const missingHistory = await app.request(
+        '/v1/time-aware/gc-jobs/missing/reclamations',
+      );
+      expect(missingHistory.status).toBe(404);
+      const missingReclaim = await app.request('/v1/time-aware/gc-jobs/missing/reclaim', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...reclaimBody, confirm_job_id: 'missing' }),
+      });
+      expect(missingReclaim.status).toBe(404);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks HTTP reclamation when manifest guard references protect candidate blobs', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = { 'content-type': 'application/json', Authorization: `Bearer ${token}` };
+    await deps.timeAwareCore.createRetentionRoot({
+      root_id: 'root-http-blocked',
+      root_kind: 'release',
+    });
+    const manifest = await deps.timeAwareCore.createArtifactManifest({
+      manifest_id: 'manifest-http-blocked',
+      author: 'pablo',
+      artifact_blobs: [{ content: 'manifest blocked blob', encoding: 'utf8' }],
+    });
+    const details = await deps.timeAwareCore.getArtifactManifestDetails({
+      manifest_urn: manifest.value.urn,
+    });
+    const sha = String(details?.blobs[0]?.properties['sha256']);
+    const jobId = 'http-blocked-reclaim-gc';
+    const created = await app.request('/v1/time-aware/gc-jobs', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        job_id: jobId,
+        author: 'pablo',
+        retention_root_ids: ['root-http-blocked'],
+      }),
+    });
+    expect(created.status).toBe(201);
+    const executed = await app.request(`/v1/time-aware/gc-jobs/${jobId}/execute`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ author: 'pablo' }),
+    });
+    expect(executed.status).toBe(200);
+    const previewRes = await app.request(
+      `/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`,
+    );
+    expect(previewRes.status).toBe(200);
+    const preview = (await previewRes.json()) as {
+      plan_digest: string;
+      reclaimable: boolean;
+      guard_blockers: Array<{ sha256: string; code: string }>;
+    };
+    expect(preview.reclaimable).toBe(false);
+    expect(preview.guard_blockers).toEqual(
+      expect.arrayContaining([expect.objectContaining({ sha256: sha, code: 'REFERENCED' })]),
+    );
+    const reclaim = await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclaim`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        author: 'bob',
+        expected_execution_version: 1,
+        expected_plan_digest: preview.plan_digest,
+        confirm_job_id: jobId,
+      }),
+    });
+    expect(reclaim.status).toBe(409);
+    await expect(reclaim.json()).resolves.toMatchObject({
+      error: { code: 'GC_RECLAMATION_BLOCKED' },
+    });
+    expect((await deps.timeAwareCas.getBySha256(sha))?.digest_verified).toBe(true);
   });
 
 

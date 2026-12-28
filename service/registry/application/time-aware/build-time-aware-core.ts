@@ -5,10 +5,14 @@ import { DefaultTimeAwareRegistry } from './services/default-time-aware-registry
 export function buildTimeAwareCore(input: {
   graph: GraphStore;
   cas: ArtifactStore;
+  additional_reclamation_graphs?: readonly GraphStore[];
 }) {
   const service = new DefaultTimeAwareRegistry({
     graph: input.graph,
     cas: input.cas,
+    ...(input.additional_reclamation_graphs
+      ? { additional_reclamation_graphs: input.additional_reclamation_graphs }
+      : {}),
   });
 
   return {

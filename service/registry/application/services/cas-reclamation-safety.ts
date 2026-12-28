@@ -126,14 +126,17 @@ export async function findCasReferences(
         urn: node.urn,
       });
     }
-    collectPropertyReferences(node.properties, sha256, 'properties', (path) => {
-      addReference({
-        kind: 'node_property',
-        entity_type: node.entity_type,
-        urn: node.urn,
-        property_path: path,
+    if (node.entity_type !== 'GC_JOB_RECLAMATION') {
+      const scannedProperties = projectInternalNodeProperties(node);
+      collectPropertyReferences(scannedProperties, sha256, 'properties', (path) => {
+        addReference({
+          kind: 'node_property',
+          entity_type: node.entity_type,
+          urn: node.urn,
+          property_path: path,
+        });
       });
-    });
+    }
   }
 
   const processedEdges = new Set<string>();
@@ -319,9 +322,13 @@ export async function assessCasReclamationSafety(input: {
 }
 
 /**
- * Guarded single-object deletion foundation for future reclamation flows.
- * Not wired to an HTTP route in this slice. Refuses before touching storage
- * whenever any reference, WORM, or capability blocker is present.
+ * Guarded single-object deletion used by reclamation flows. Refuses before
+ * touching storage whenever any reference, WORM, or capability blocker is
+ * present. The assessment is repeated immediately before deletion to catch
+ * references/locks introduced while the first scan/probe was awaiting;
+ * because graph and object storage are not transactional, callers must still
+ * serialize concurrent graph writers or accept a bounded point-in-time race
+ * between the final scan and the store delete.
  */
 export async function deleteCasObjectIfSafe(input: {
   graph: CasGraphSource;
@@ -330,6 +337,25 @@ export async function deleteCasObjectIfSafe(input: {
   now_ms?: number;
 }): Promise<GuardedCasDeleteResult> {
   const assessment = await assessCasReclamationSafety(input);
+  if (assessment.eligible) {
+    const confirmation = await assessCasReclamationSafety(input);
+    if (!confirmation.eligible) {
+      const wormBlocked = confirmation.blockers.some((blocker) =>
+        blocker.code.startsWith('WORM_'),
+      );
+      const unsupported = confirmation.blockers.some(
+        (blocker) => blocker.code === 'DELETE_UNSUPPORTED',
+      );
+      return {
+        sha256: input.sha256,
+        deleted: false,
+        status: wormBlocked ? 'locked' : unsupported ? 'unsupported' : 'blocked',
+        blockers: confirmation.blockers,
+        references: confirmation.references,
+        assessment: confirmation,
+      };
+    }
+  }
   if (!assessment.eligible) {
     const wormBlocked = assessment.blockers.some((blocker) =>
       blocker.code.startsWith('WORM_'),
@@ -428,6 +454,17 @@ export async function deleteCasObjectIfSafe(input: {
     assessment,
     delete_result: deleteResult,
   };
+}
+
+function projectInternalNodeProperties(node: GraphNode): Record<string, unknown> {
+  if (node.entity_type !== 'GC_JOB') return node.properties;
+  const internalKeys = ['pending_execution_snapshot', 'pending_reclamation'];
+  if (!internalKeys.some((key) => Object.prototype.hasOwnProperty.call(node.properties, key))) {
+    return node.properties;
+  }
+  const projected = { ...node.properties };
+  for (const key of internalKeys) delete projected[key];
+  return projected;
 }
 
 function normalizeGraphSources(source: CasGraphSource): readonly GraphStore[] {

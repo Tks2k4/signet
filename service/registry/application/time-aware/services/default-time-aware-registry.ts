@@ -664,6 +664,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
   async createWorkspace(input: TimeAwareWorkspaceInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = workspaceUrn(input.workspace_id);
     const temporal = validatedTemporalProperties(input);
+    const expiresAt = validatedWorkspaceExpiry(input.expires_at);
     const existing = await this.deps.graph.getNode(urn);
     if (existing) {
       const existingEdges = await this.deps.graph.listEdgesFrom(urn, 'sg:basedOnCommit');
@@ -671,7 +672,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         existing.entity_type === 'WORKSPACE' &&
         existing.properties['workspace_id'] === input.workspace_id &&
         existing.properties['owner'] === input.owner &&
-        optionalPropertyMatches(existing.properties, 'expires_at', input.expires_at) &&
+        optionalPropertyMatches(existing.properties, 'expires_at', expiresAt) &&
         optionalPropertyMatches(existing.properties, 'promotion_path', input.promotion_path) &&
         temporalPropertiesMatch(existing.properties, temporal) &&
         workspaceStatusOf(existing.properties) === 'active' &&
@@ -717,7 +718,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     const properties = {
       workspace_id: input.workspace_id,
       owner: input.owner,
-      ...(input.expires_at ? { expires_at: input.expires_at } : {}),
+      ...(expiresAt ? { expires_at: expiresAt } : {}),
       ...(input.promotion_path ? { promotion_path: input.promotion_path } : {}),
       status: 'active',
       pointer_version: 1,
@@ -754,6 +755,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
 
   async createDraftWorkspaceFromRef(input: DraftWorkspaceFromRefInput): Promise<CreateResult<TimeAwareSummary>> {
     const temporal = validatedTemporalProperties(input);
+    const expiresAt = validatedWorkspaceExpiry(input.expires_at);
     const ref = await this.deps.graph.getNode(refUrn(input.ref_name));
     if (!ref) {
       throw new TimeAwareRegistryError('REF_NOT_FOUND', `Ref not found: ${input.ref_name}`);
@@ -773,7 +775,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       workspace_id: input.workspace_id,
       base_commit_urn: commit,
       owner: input.owner,
-      ...(input.expires_at ? { expires_at: input.expires_at } : {}),
+      ...(expiresAt ? { expires_at: expiresAt } : {}),
       ...(input.promotion_path ? { promotion_path: input.promotion_path } : {}),
       ...temporal,
     });
@@ -855,7 +857,8 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     if (
       input.status !== 'active' &&
       input.status !== 'promoted' &&
-      input.status !== 'abandoned'
+      input.status !== 'abandoned' &&
+      input.status !== 'expired'
     ) {
       throw new TimeAwareRegistryError(
         'WORKSPACE_LIFECYCLE_CONFLICT',
@@ -884,7 +887,8 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     if (
       rawCurrentStatus !== 'active' &&
       rawCurrentStatus !== 'promoted' &&
-      rawCurrentStatus !== 'abandoned'
+      rawCurrentStatus !== 'abandoned' &&
+      rawCurrentStatus !== 'expired'
     ) {
       throw new TimeAwareRegistryError(
         'WORKSPACE_LIFECYCLE_CONFLICT',
@@ -892,7 +896,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
     const currentStatus: TimeAwareWorkspaceStatus =
-      rawCurrentStatus === 'promoted' || rawCurrentStatus === 'abandoned'
+      rawCurrentStatus === 'promoted' ||
+      rawCurrentStatus === 'abandoned' ||
+      rawCurrentStatus === 'expired'
         ? rawCurrentStatus
         : 'active';
     const desiredVersion = input.expected_version + 1;
@@ -909,7 +915,10 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         pointerHistoryUrn('workspace', input.workspace_id, version),
       );
       const priorStatus = prior?.properties['status'];
-      return priorStatus === 'promoted' || priorStatus === 'abandoned' || priorStatus === 'active'
+      return priorStatus === 'promoted' ||
+        priorStatus === 'abandoned' ||
+        priorStatus === 'expired' ||
+        priorStatus === 'active'
         ? priorStatus
         : 'active';
     };
@@ -984,6 +993,9 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         'WORKSPACE_LIFECYCLE_CONFLICT',
         `WORKSPACE is already ${currentStatus}.`,
       );
+    }
+    if (input.status === 'expired') {
+      assertWorkspaceExpiryElapsed(workspace);
     }
 
     await this.ensureCurrentWorkspaceHistory({
@@ -3743,7 +3755,10 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         node.properties['pointer_version'] === version &&
         node.properties['target_commit_urn'] === input.baseCommitUrn &&
         node.properties['operation'] === 'transition' &&
-        (status === 'active' || status === 'promoted' || status === 'abandoned') &&
+        (status === 'active' ||
+          status === 'promoted' ||
+          status === 'abandoned' ||
+          status === 'expired') &&
         (version !== input.currentVersion || status === input.currentStatus);
       if (!valid) {
         throw new TimeAwareRegistryError(
@@ -5453,7 +5468,7 @@ function workspaceStatusOf(properties: Record<string, unknown>): unknown {
 // stop blocking GC; legacy workspaces (no status) and unknown values still block.
 function workspaceBlocksGc(properties: Record<string, unknown>): boolean {
   const status = workspaceStatusOf(properties);
-  return status !== 'promoted' && status !== 'abandoned';
+  return status !== 'promoted' && status !== 'abandoned' && status !== 'expired';
 }
 
 function optionalPropertyMatches(
@@ -5675,6 +5690,44 @@ function requiredSummary(node: GraphNode | null, code: string): TimeAwareSummary
 
 function sameProperties(a: Record<string, unknown>, b: Record<string, unknown>) {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function validatedWorkspaceExpiry(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 100 ||
+    parseInstant(value) === null
+  ) {
+    throw new TimeAwareRegistryError(
+      'WORKSPACE_EXPIRY_INVALID',
+      'expires_at must be an ISO-like datetime of at most 100 characters.',
+    );
+  }
+  return value;
+}
+
+function assertWorkspaceExpiryElapsed(workspace: GraphNode): void {
+  const expiresAt = workspace.properties['expires_at'];
+  if (
+    typeof expiresAt !== 'string' ||
+    expiresAt.length === 0 ||
+    expiresAt.length > 100 ||
+    parseInstant(expiresAt) === null
+  ) {
+    throw new TimeAwareRegistryError(
+      'WORKSPACE_EXPIRY_CONFLICT',
+      'Workspace cannot expire without a valid expires_at.',
+    );
+  }
+  const now = parseInstant(nowIso());
+  if (now === null || now < parseInstant(expiresAt)!) {
+    throw new TimeAwareRegistryError(
+      'WORKSPACE_EXPIRY_CONFLICT',
+      'Workspace has not reached expires_at yet.',
+    );
+  }
 }
 
 function validatedTemporalProperties(input: {

@@ -1168,4 +1168,215 @@ describe('time-aware routes', () => {
     });
   });
 
+  it('expires workspaces only after expires_at with replay, history, and audit', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = {
+      'content-type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+    const c0 = await deps.timeAwareCore.createCommit({
+      commit_id: 'c0-expiry',
+      author: 'pablo',
+      message: 'base',
+    });
+    await deps.timeAwareCore.createRef({
+      ref_name: 'main-expiry',
+      commit_urn: c0.value.urn,
+      author: 'pablo',
+    });
+
+    const invalidCreate = await app.request('/v1/time-aware/workspaces', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workspace_id: 'bad-expiry-http',
+        base_commit_urn: c0.value.urn,
+        owner: 'alpha',
+        expires_at: 'not-a-date',
+      }),
+    });
+    expect(invalidCreate.status).toBe(400);
+    await expect(invalidCreate.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_EXPIRY_INVALID' },
+    });
+    const invalidDraft = await app.request(
+      '/v1/time-aware/refs/main-expiry/workspaces/bad-draft-expiry/draft',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ owner: 'alpha', expires_at: 'not-a-date' }),
+      },
+    );
+    expect(invalidDraft.status).toBe(400);
+    await expect(invalidDraft.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_EXPIRY_INVALID' },
+    });
+
+    const futureCreate = await app.request('/v1/time-aware/workspaces', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workspace_id: 'future-expiry-http',
+        base_commit_urn: c0.value.urn,
+        owner: 'alpha',
+        expires_at: '2999-01-01T00:00:00Z',
+      }),
+    });
+    expect(futureCreate.status).toBe(201);
+    const futureExpire = await app.request(
+      '/v1/time-aware/workspaces/future-expiry-http/transition',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          status: 'expired',
+          author: 'bob',
+          expected_version: 1,
+        }),
+      },
+    );
+    expect(futureExpire.status).toBe(409);
+    await expect(futureExpire.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_EXPIRY_CONFLICT' },
+    });
+
+    const pastCreate = await app.request('/v1/time-aware/workspaces', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workspace_id: 'past-expiry-http',
+        base_commit_urn: c0.value.urn,
+        owner: 'alpha',
+        expires_at: '2000-01-01T00:00:00Z',
+      }),
+    });
+    expect(pastCreate.status).toBe(201);
+    const expirePayload = {
+      status: 'expired',
+      author: 'bob',
+      expected_version: 1,
+      transaction_time: '2026-03-10T00:00:00Z',
+      valid_from: '2026-03-10T00:00:00Z',
+    };
+    const expired = await app.request(
+      '/v1/time-aware/workspaces/past-expiry-http/transition',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(expirePayload),
+      },
+    );
+    expect(expired.status, await expired.clone().text()).toBe(200);
+    await expect(expired.json()).resolves.toMatchObject({
+      workspace: {
+        urn: 'urn:sg:workspace:past-expiry-http',
+        properties: {
+          status: 'expired',
+          pointer_version: 2,
+          expires_at: '2000-01-01T00:00:00Z',
+          transaction_time: '2026-03-10T00:00:00Z',
+        },
+      },
+      pointer_version: 2,
+      changed: true,
+      history_entry: {
+        urn: 'urn:sg:pointer-history:workspace:past-expiry-http:v2',
+        properties: {
+          operation: 'transition',
+          previous_status: 'active',
+          status: 'expired',
+          author: 'bob',
+          transaction_time: '2026-03-10T00:00:00Z',
+        },
+      },
+    });
+    const replay = await app.request(
+      '/v1/time-aware/workspaces/past-expiry-http/transition',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(expirePayload),
+      },
+    );
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toMatchObject({
+      pointer_version: 2,
+      changed: false,
+      history_entry: {
+        urn: 'urn:sg:pointer-history:workspace:past-expiry-http:v2',
+      },
+    });
+    const terminal = await app.request(
+      '/v1/time-aware/workspaces/past-expiry-http/transition',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          status: 'abandoned',
+          author: 'carol',
+          expected_version: 2,
+        }),
+      },
+    );
+    expect(terminal.status).toBe(409);
+    await expect(terminal.json()).resolves.toMatchObject({
+      error: { code: 'WORKSPACE_LIFECYCLE_CONFLICT' },
+    });
+    const history = await app.request(
+      '/v1/time-aware/workspaces/past-expiry-http/history',
+    );
+    expect(history.status).toBe(200);
+    await expect(history.json()).resolves.toMatchObject({
+      workspace: { properties: { status: 'expired', pointer_version: 2 } },
+      pointer_version: 2,
+      history: [
+        { properties: { pointer_version: 1, status: 'active' } },
+        { properties: { pointer_version: 2, status: 'expired' } },
+      ],
+    });
+
+    const db = await deps.db.getDb();
+    const auditRows = await db.all<
+      Array<{ path: string; policy_effect: string; policy_reason: string; error_code: string | null }>
+    >(
+      `SELECT path, policy_effect, policy_reason, error_code
+       FROM audit_events
+       WHERE event_type = 'api_write' AND method = 'POST'
+         AND (path LIKE '/v1/time-aware/workspaces%'
+           OR path LIKE '/v1/time-aware/refs/%/workspaces/%/draft')`,
+    );
+    expect(auditRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: '/v1/time-aware/workspaces',
+          policy_effect: 'deny',
+          policy_reason: 'WORKSPACE_EXPIRY_INVALID',
+          error_code: 'WORKSPACE_EXPIRY_INVALID',
+        }),
+        expect.objectContaining({
+          path: '/v1/time-aware/refs/main-expiry/workspaces/bad-draft-expiry/draft',
+          policy_effect: 'deny',
+          policy_reason: 'WORKSPACE_EXPIRY_INVALID',
+          error_code: 'WORKSPACE_EXPIRY_INVALID',
+        }),
+        expect.objectContaining({
+          path: '/v1/time-aware/workspaces/future-expiry-http/transition',
+          policy_effect: 'deny',
+          policy_reason: 'WORKSPACE_EXPIRY_CONFLICT',
+          error_code: 'WORKSPACE_EXPIRY_CONFLICT',
+        }),
+        expect.objectContaining({
+          path: '/v1/time-aware/workspaces/past-expiry-http/transition',
+          policy_effect: 'allow',
+          policy_reason: 'transitioned',
+        }),
+        expect.objectContaining({
+          path: '/v1/time-aware/workspaces/past-expiry-http/transition',
+          policy_effect: 'allow',
+          policy_reason: 'idempotent',
+        }),
+      ]),
+    );
+  });
+
 });

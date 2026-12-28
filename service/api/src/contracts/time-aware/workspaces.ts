@@ -50,7 +50,12 @@ export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
 export type CreateWorkspaceOutput = z.infer<typeof CreateWorkspaceOutputSchema>;
 export type CreateDraftWorkspaceFromRefInput = z.infer<typeof CreateDraftWorkspaceFromRefInputSchema>;
 
-export const WorkspaceLifecycleStatusSchema = z.enum(['active', 'promoted', 'abandoned']);
+export const WorkspaceLifecycleStatusSchema = z.enum([
+  'active',
+  'promoted',
+  'abandoned',
+  'expired',
+]);
 
 export const TransitionWorkspaceInputSchema = z.object({
   status: WorkspaceLifecycleStatusSchema,

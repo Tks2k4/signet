@@ -18908,7 +18908,7 @@ export interface paths {
                 content: {
                     "application/json": {
                         /** @enum {string} */
-                        status: "active" | "promoted" | "abandoned";
+                        status: "active" | "promoted" | "abandoned" | "expired";
                         author: string;
                         expected_version: number;
                         promotion_path?: string;

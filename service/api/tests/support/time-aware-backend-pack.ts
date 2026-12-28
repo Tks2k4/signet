@@ -102,6 +102,23 @@ export async function runTimeAwareBackendPack(
   });
   assert.equal(root.value.urn, rootUrn);
   assert.equal(createdCommit.value.urn, commit);
+  const workspaceId = `pack-ws-${suffix}`;
+  const workspace = await core.createWorkspace({
+    workspace_id: workspaceId,
+    base_commit_urn: createdCommit.value.urn,
+    owner: 'pack-author',
+    expires_at: '2000-01-01T00:00:00Z',
+  });
+  assert.equal(workspace.created, true);
+  const expiredWorkspace = await core.transitionWorkspace({
+    workspace_id: workspaceId,
+    status: 'expired',
+    author: 'pack-author',
+    expected_version: 1,
+  });
+  assert.equal(expiredWorkspace.changed, true);
+  assert.equal(expiredWorkspace.value.properties['status'], 'expired');
+  assert.equal(expiredWorkspace.value.properties['pointer_version'], 2);
 
   const orphan = await options.cas.put({
     bytes: Buffer.from(`pack orphan candidate ${suffix}`, 'utf8'),
@@ -138,6 +155,10 @@ export async function runTimeAwareBackendPack(
   assert.equal(preview.approval_policy_id, 'pack-quorum');
   assert.equal(preview.approval_satisfied, false);
   assert.deepEqual(preview.approval_approvers, []);
+  assert.ok(
+    !preview.blockers.some((blocker) => blocker.blocker_kind === 'WORKSPACE'),
+    'expired workspace must not block GC',
+  );
   assert.ok(
     preview.candidate_blobs.some(
       (candidate) => candidate.urn === orphanUrn && candidate.sha256 === orphan.sha256,
@@ -281,6 +302,19 @@ export async function runTimeAwareBackendPack(
     assert.equal(protectedPersisted?.digest_verified, true);
     const roots = await reopenedCore.listRetentionRoots();
     assert.ok(roots.retention_roots.some((entry) => entry.urn === rootUrn));
+    const persistedWorkspace = await reopenedCore.getWorkspaceDetails({
+      workspace_urn: workspace.value.urn,
+    });
+    assert.equal(persistedWorkspace?.workspace.properties['status'], 'expired');
+    assert.equal(persistedWorkspace?.workspace.properties['pointer_version'], 2);
+    const persistedWorkspaceHistory = await reopenedCore.getWorkspaceHistory({
+      workspace_urn: workspace.value.urn,
+    });
+    assert.equal(persistedWorkspaceHistory?.pointer_version, 2);
+    assert.deepEqual(
+      persistedWorkspaceHistory?.history.map((entry) => entry.properties['status']),
+      ['active', 'expired'],
+    );
     const manifests = await reopenedCore.listArtifactManifests();
     assert.ok(
       manifests.manifests.some((entry) => entry.urn === manifest.value.urn),

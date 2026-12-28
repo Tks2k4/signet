@@ -1040,6 +1040,15 @@ export function registerTimeAwareRoutes(
         ...(typeof parsed.data.reclamation_approval_policy_id === 'string'
           ? { reclamation_approval_policy_id: parsed.data.reclamation_approval_policy_id }
           : {}),
+        ...(typeof parsed.data.reclamation_approval_policy_version === 'string'
+          ? { reclamation_approval_policy_version: parsed.data.reclamation_approval_policy_version }
+          : {}),
+        ...(typeof parsed.data.reclamation_approval_require_signatures === 'boolean'
+          ? {
+              reclamation_approval_require_signatures:
+                parsed.data.reclamation_approval_require_signatures,
+            }
+          : {}),
       });
 
       if (principal) {
@@ -1270,6 +1279,9 @@ export function registerTimeAwareRoutes(
         expected_execution_version: parsed.data.expected_execution_version,
         expected_plan_digest: parsed.data.expected_plan_digest,
         ...(parsed.data.note !== undefined ? { note: parsed.data.note } : {}),
+        ...(parsed.data.signature !== undefined
+          ? { signature: parsed.data.signature }
+          : {}),
       });
       if (principal) {
         await auditApiWrite({
@@ -1745,6 +1757,10 @@ function toTimeAwareApiError(err: unknown): ApiError {
       case 'GC_RECLAMATION_BLOCKED':
         return new ApiError(err.code, 409, err.message);
       case 'GC_RECLAMATION_APPROVAL_REQUIRED':
+        return new ApiError(err.code, 409, err.message);
+      case 'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_REQUIRED':
+      case 'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID':
+      case 'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_CONFLICT':
         return new ApiError(err.code, 409, err.message);
       default:
         if (err.code.endsWith('_NOT_FOUND')) {

@@ -13,6 +13,12 @@ export const PolicyPackageGatesSchema = z.object({
   required_ontology_version: z.string().nullable(),
 });
 
+export const PolicyReclamationApprovalRuleSchema = z.object({
+  quorum: z.number().int().min(1).max(10),
+  require_signed_approvals: z.boolean(),
+  allowed_approver_key_refs: z.array(z.string().min(1).max(500)).optional(),
+});
+
 export const PolicyPackageDetailsSchema = z.object({
   artifact_urn: z.string(),
   sha256: z.string(),
@@ -23,6 +29,7 @@ export const PolicyPackageDetailsSchema = z.object({
   shapes_format: PolicyShapesFormatSchema,
   shapes: z.unknown(),
   gates: PolicyPackageGatesSchema.nullable(),
+  reclamation_approval: PolicyReclamationApprovalRuleSchema.nullable(),
 });
 
 export type PolicyPackageDetails = z.infer<typeof PolicyPackageDetailsSchema>;

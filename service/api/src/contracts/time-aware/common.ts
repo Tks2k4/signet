@@ -152,6 +152,14 @@ export const TimeAwareGcReclamationGuardBlockerSchema = z.object({
   detail: z.string(),
 });
 
+export const TimeAwareGcReclamationApprovalSignatureSchema = z.object({
+  key_ref: z.string().min(1).max(500),
+  algorithm: z.string().min(1).max(100),
+  signature: z.string().min(1).max(20_000),
+  payload_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  verified: z.boolean(),
+});
+
 export const TimeAwareGcReclamationApprovalSummarySchema = z.object({
   approval_version: z.number().int().positive(),
   execution_version: z.number().int().min(0),
@@ -159,6 +167,7 @@ export const TimeAwareGcReclamationApprovalSummarySchema = z.object({
   author: z.string().min(1).max(200),
   decision: z.enum(['approved', 'rejected']),
   note: z.string().min(1).max(1000).optional(),
+  signature: TimeAwareGcReclamationApprovalSignatureSchema.optional(),
   recorded_at: z.string(),
 });
 
@@ -173,6 +182,10 @@ export const TimeAwareGcJobReclamationPreviewSchema = z.object({
   approval_quorum: z.number().int().min(0).max(10),
   approval_approvers: z.array(z.string().min(1).max(200)),
   approval_policy_id: z.string().min(1).max(100).nullable(),
+  approval_policy_version: z.string().min(1).max(200).nullable(),
+  approval_policy_sha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  approval_require_signatures: z.boolean(),
+  approval_allowed_key_refs: z.array(z.string().min(1).max(500)),
   approval_satisfied: z.boolean(),
   approval: TimeAwareGcReclamationApprovalSummarySchema.nullable(),
   candidate_blobs: z.array(TimeAwareGcReclamationCandidateSchema),

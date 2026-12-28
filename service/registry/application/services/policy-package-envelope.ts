@@ -19,6 +19,10 @@
 
 import { parseShapeDocument, ShapeDocumentError, type ShapeDocument } from './shacl-like-validator.js';
 import { parseTurtlePolicyShapes, TurtlePolicyError } from './shacl-turtle-policy.js';
+import {
+  parseGcReclamationApprovalRule,
+  type GcReclamationApprovalRule,
+} from './gc-reclamation-approval-rule.js';
 
 export type PolicyShapesFormat = 'legacy-json-v1' | 'shacl-turtle';
 
@@ -57,6 +61,8 @@ export type ParsedPolicyPackageEnvelope = {
   /** Raw Turtle for authored-shape execution; null for legacy envelopes. */
   shapes_turtle: string | null;
   gates: PolicyGateFields;
+  /** Optional GC reclamation approval rule (envelope metadata for both formats). */
+  reclamation_approval: GcReclamationApprovalRule | null;
 };
 
 export function parsePolicyPackageEnvelope(raw: unknown): ParsedPolicyPackageEnvelope {
@@ -65,6 +71,10 @@ export function parsePolicyPackageEnvelope(raw: unknown): ParsedPolicyPackageEnv
   }
   const record = raw as Record<string, unknown>;
   const format = record['shapes_format'];
+  const reclamationApproval =
+    record['reclamation_approval'] === undefined
+      ? null
+      : parseGcReclamationApprovalRule(record['reclamation_approval']);
 
   if (format === 'shacl-turtle') {
     const shapes = record['shapes'];
@@ -97,7 +107,14 @@ export function parsePolicyPackageEnvelope(raw: unknown): ParsedPolicyPackageEnv
     if (typeof requiredOntologyVersion === 'string') {
       gates.required_ontology_version = requiredOntologyVersion;
     }
-    return { shapes_format: 'shacl-turtle', shapes, document: null, shapes_turtle: shapes, gates };
+    return {
+      shapes_format: 'shacl-turtle',
+      shapes,
+      document: null,
+      shapes_turtle: shapes,
+      gates,
+      reclamation_approval: reclamationApproval,
+    };
   }
 
   if (format !== undefined && format !== 'legacy-json-v1') {
@@ -114,5 +131,12 @@ export function parsePolicyPackageEnvelope(raw: unknown): ParsedPolicyPackageEnv
   if (document.required_ontology_version !== undefined) {
     gates.required_ontology_version = document.required_ontology_version;
   }
-  return { shapes_format: 'legacy-json-v1', shapes: document, document, shapes_turtle: null, gates };
+  return {
+    shapes_format: 'legacy-json-v1',
+    shapes: document,
+    document,
+    shapes_turtle: null,
+    gates,
+    reclamation_approval: reclamationApproval,
+  };
 }

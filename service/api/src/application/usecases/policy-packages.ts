@@ -11,6 +11,25 @@ export class PolicyPackageUseCase {
       shapes: input.shapes,
       ...(input.shapes_format ? { shapes_format: input.shapes_format } : {}),
       ...(input.description ? { description: input.description } : {}),
+      ...(input.reclamation_approval
+        ? {
+            reclamation_approval: {
+              quorum: input.reclamation_approval.quorum,
+              ...(input.reclamation_approval.require_signed_approvals !== undefined
+                ? {
+                    require_signed_approvals:
+                      input.reclamation_approval.require_signed_approvals,
+                  }
+                : {}),
+              ...(input.reclamation_approval.allowed_approver_key_refs !== undefined
+                ? {
+                    allowed_approver_key_refs:
+                      input.reclamation_approval.allowed_approver_key_refs,
+                  }
+                : {}),
+            },
+          }
+        : {}),
       ...(input.require_human_review !== undefined ? { require_human_review: input.require_human_review } : {}),
       ...(input.require_validation !== undefined ? { require_validation: input.require_validation } : {}),
       ...(input.require_signature !== undefined ? { require_signature: input.require_signature } : {}),

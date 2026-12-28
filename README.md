@@ -165,10 +165,11 @@ For the readiness battery and safe-to-use read surfaces, see
   transitions (including validated `expires_at` and expiry-guarded terminal
   `expired`) with append-only `POINTER_HISTORY` and versioned history reads, plus immutable GC
   job execution history, explicit plan-only replanning, guarded physical blob
-  reclamation with optional two-person approval and an in-process write gate
-  serializing reclamation deletion against wrapped graph/CAS writes, and
-  read-only reclamation preview/history parity), and per-artifact WORM
-  reporting.
+  reclamation with optional policy-package-backed approval rules, signed
+  approval evidence (verified/re-verified with revocation fail-closed), and
+  an in-process write gate serializing reclamation deletion against wrapped
+  graph/CAS writes, and read-only reclamation preview/history parity), and
+  per-artifact WORM reporting.
 - Canonical management API with generated OpenAPI 3.1 spec and Swagger UI
   (`GET /v1/openapi.json`, `GET /v1/docs`).
 - Read-only AI-facing MCP gateway (`service/mcp`) with `registry.*` tools,

@@ -135,6 +135,20 @@ export type TimeAwareGcReclamationGuardBlocker = {
 
 export type TimeAwareGcReclamationApprovalDecision = 'approved' | 'rejected';
 
+export type TimeAwareGcReclamationApprovalSignatureInput = {
+  key_ref: string;
+  algorithm: string;
+  signature: string;
+};
+
+export type TimeAwareGcReclamationApprovalSignatureSummary = {
+  key_ref: string;
+  algorithm: string;
+  signature: string;
+  payload_sha256: string;
+  verified: boolean;
+};
+
 export type TimeAwareGcReclamationApprovalSummary = {
   approval_version: number;
   execution_version: number;
@@ -142,6 +156,7 @@ export type TimeAwareGcReclamationApprovalSummary = {
   author: string;
   decision: TimeAwareGcReclamationApprovalDecision;
   note?: string;
+  signature?: TimeAwareGcReclamationApprovalSignatureSummary;
   recorded_at: string;
 };
 
@@ -158,6 +173,10 @@ export type TimeAwareGcJobReclamationPreview = {
   approval_quorum: number;
   approval_approvers: string[];
   approval_policy_id: string | null;
+  approval_policy_version: string | null;
+  approval_policy_sha256: string | null;
+  approval_require_signatures: boolean;
+  approval_allowed_key_refs: string[];
   approval_satisfied: boolean;
   approval: TimeAwareGcReclamationApprovalSummary | null;
   candidate_blobs: TimeAwareGcReclamationCandidate[];
@@ -176,6 +195,7 @@ export type TimeAwareGcJobReclamationApprovalInput = {
   expected_execution_version: number;
   expected_plan_digest: string;
   note?: string;
+  signature?: TimeAwareGcReclamationApprovalSignatureInput;
 };
 
 export type TimeAwareGcJobReclamationApprovalResult = {
@@ -314,6 +334,8 @@ export type TimeAwareGcJobInput = {
   reclamation_approval_required?: boolean;
   reclamation_approval_quorum?: number;
   reclamation_approval_policy_id?: string;
+  reclamation_approval_policy_version?: string;
+  reclamation_approval_require_signatures?: boolean;
 };
 
 export type DraftWorkspaceFromRefInput = TimeAwareTemporalMetadataInput & {

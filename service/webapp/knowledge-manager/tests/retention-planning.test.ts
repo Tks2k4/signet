@@ -209,6 +209,10 @@ const gcJobReclamationPreviewFixture: TimeAwareGcJobReclamationPreview = {
   approval_quorum: 2,
   approval_approvers: ['bob', 'carol'],
   approval_policy_id: 'release-quorum',
+  approval_policy_version: null,
+  approval_policy_sha256: null,
+  approval_require_signatures: true,
+  approval_allowed_key_refs: ['kms://gc/bob', 'kms://gc/carol'],
   approval_satisfied: false,
   approval: {
     approval_version: 1,
@@ -217,6 +221,13 @@ const gcJobReclamationPreviewFixture: TimeAwareGcJobReclamationPreview = {
     author: 'approver',
     decision: 'rejected',
     note: 'hold for review',
+    signature: {
+      key_ref: 'kms://gc/approver',
+      algorithm: 'ed25519',
+      signature: 'base64:AAAA',
+      payload_sha256: 'e'.repeat(64),
+      verified: true,
+    },
     recorded_at: '2026-03-10T00:00:00Z',
   },
   candidate_blobs: [
@@ -677,7 +688,17 @@ describe('GET /retention', () => {
     expect(html).toContain('bob, carol');
     expect(html).toContain('Approval policy');
     expect(html).toContain('release-quorum');
+    expect(html).toContain('Approval policy version');
+    expect(html).toContain('Approval policy digest');
+    expect(html).toContain('Approval signatures required');
+    expect(html).toContain('Allowed approval signer keys');
+    expect(html).toContain('kms://gc/bob');
+    expect(html).toContain('kms://gc/carol');
     expect(html).toContain('Approval satisfied');
+    expect(html).toContain('Signature key');
+    expect(html).toContain('kms://gc/approver');
+    expect(html).toContain('Signature payload SHA-256');
+    expect(html).toContain('Signature verified');
     expect(html).toContain('id="retention-gc-reclamation-approval"');
     expect(html).toContain('approver');
     expect(html).toContain('rejected');
@@ -1255,6 +1276,10 @@ describe('GET /retention', () => {
       approval_quorum: 2,
       approval_approvers: ['<script>alert(33)</script>'],
       approval_policy_id: '<script>alert(34)</script>',
+      approval_policy_version: '<script>alert(35)</script>',
+      approval_policy_sha256: '<script>alert(36)</script>',
+      approval_require_signatures: true,
+      approval_allowed_key_refs: ['<script>alert(37)</script>'],
       approval_satisfied: false,
       approval: {
         approval_version: 1,
@@ -1263,6 +1288,13 @@ describe('GET /retention', () => {
         author: '<script>alert(29)</script>',
         decision: 'rejected',
         note: '<script>alert(30)</script>',
+        signature: {
+          key_ref: '<script>alert(38)</script>',
+          algorithm: 'ed25519',
+          signature: 'base64:AAAA',
+          payload_sha256: '<script>alert(39)</script>',
+          verified: false,
+        },
         recorded_at: '2026-03-10T00:00:00Z',
       },
       candidate_blobs: [
@@ -1328,7 +1360,7 @@ describe('GET /retention', () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).not.toContain('<script>alert(');
-    for (let marker = 17; marker <= 34; marker += 1) {
+    for (let marker = 17; marker <= 39; marker += 1) {
       expect(html).toContain(`&lt;script&gt;alert(${marker})&lt;/script&gt;`);
     }
   });

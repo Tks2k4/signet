@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign as signBytes } from 'node:crypto';
 
 import { buildTimeAwareCore } from '../../../registry/application/time-aware/build-time-aware-core.js';
+import { gcReclamationApprovalSignaturePayload } from '../../../registry/application/time-aware/gc-reclamation-approval-policy.js';
 import {
   sha256Hex,
   type ArtifactStore,
@@ -62,16 +64,56 @@ export async function runTimeAwareBackendPack(
   const rootUrn = retentionRootUrn(ids.root);
   const commit = commitUrn(ids.commit);
   const jobUrn = gcJobUrn(ids.job);
+  const policyVersion = 'pack-quorum-policy/v1';
+  const policySha = sha256Hex(Buffer.from('pack-quorum-policy/v1', 'utf8'));
+  const bobKey = generateKeyPairSync('ed25519');
+  const carolKey = generateKeyPairSync('ed25519');
+  const bobPem = bobKey.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const carolPem = carolKey.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const signPackApproval = (
+    input: {
+      author: string;
+      decision: 'approved' | 'rejected';
+      expected_execution_version: number;
+      expected_plan_digest: string;
+      note?: string;
+    },
+    keyRef: string,
+    privateKey: typeof bobKey.privateKey,
+  ) => {
+    const payload = gcReclamationApprovalSignaturePayload({
+      job_id: ids.job,
+      ...input,
+    });
+    return {
+      key_ref: keyRef,
+      algorithm: 'ed25519',
+      signature: `base64:${signBytes(null, Buffer.from(payload, 'utf8'), privateKey).toString('base64')}`,
+    };
+  };
   const buildCore = (graph: GraphStore) =>
     buildTimeAwareCore({
       graph,
       cas: options.cas,
       additional_reclamation_graphs: [],
-      reclamation_approval_policies: {
-        'pack-quorum': {
-          quorum: 2,
-          description: 'Validation pack two-person quorum',
-        },
+      reclamation_approval_policy_resolver: async (version) =>
+        version === policyVersion
+          ? {
+              policy_version: policyVersion,
+              policy_sha256: policySha,
+              quorum: 2,
+              require_signed_approvals: true,
+              allowed_approver_key_refs: ['pack-key-carol', 'pack-key-bob'],
+            }
+          : null,
+      reclamation_approval_key_resolver: async ({ key_ref }) => {
+        if (key_ref === 'pack-key-bob') {
+          return { algorithm: 'ed25519', public_key_pem: bobPem };
+        }
+        if (key_ref === 'pack-key-carol') {
+          return { algorithm: 'ed25519', public_key_pem: carolPem };
+        }
+        return null;
       },
       ...(options.reclamation_write_gate
         ? { reclamation_write_gate: options.reclamation_write_gate }
@@ -137,12 +179,18 @@ export async function runTimeAwareBackendPack(
     job_id: ids.job,
     author: 'pack-alice',
     retention_root_urns: [root.value.urn],
-    reclamation_approval_policy_id: 'pack-quorum',
+    reclamation_approval_policy_version: policyVersion,
   });
   assert.equal(createdJob.created, true);
   assert.equal(createdJob.value.properties['reclamation_approval_required'], true);
   assert.equal(createdJob.value.properties['reclamation_approval_quorum'], 2);
-  assert.equal(createdJob.value.properties['reclamation_approval_policy_id'], 'pack-quorum');
+  assert.equal(createdJob.value.properties['reclamation_approval_policy_version'], policyVersion);
+  assert.equal(createdJob.value.properties['reclamation_approval_policy_sha256'], policySha);
+  assert.equal(createdJob.value.properties['reclamation_approval_require_signatures'], true);
+  assert.deepEqual(createdJob.value.properties['reclamation_approval_allowed_key_refs'], [
+    'pack-key-bob',
+    'pack-key-carol',
+  ]);
 
   await core.executeGcJob({ job_id: ids.job, author: 'pack-alice' });
   const preview = await core.getGcJobReclamationPreview({ gc_job_urn: jobUrn });
@@ -152,7 +200,11 @@ export async function runTimeAwareBackendPack(
   assert.equal(preview.approval_required, true);
   assert.equal(preview.approval_mode, 'quorum');
   assert.equal(preview.approval_quorum, 2);
-  assert.equal(preview.approval_policy_id, 'pack-quorum');
+  assert.equal(preview.approval_policy_id, null);
+  assert.equal(preview.approval_policy_version, policyVersion);
+  assert.equal(preview.approval_policy_sha256, policySha);
+  assert.equal(preview.approval_require_signatures, true);
+  assert.deepEqual(preview.approval_allowed_key_refs, ['pack-key-bob', 'pack-key-carol']);
   assert.equal(preview.approval_satisfied, false);
   assert.deepEqual(preview.approval_approvers, []);
   assert.ok(
@@ -177,13 +229,28 @@ export async function runTimeAwareBackendPack(
     expected_execution_version: 1,
     expected_plan_digest: planDigest,
   };
+  const bobSignature = signPackApproval(
+    { author: 'pack-bob', decision: 'approved', ...{
+      expected_execution_version: 1,
+      expected_plan_digest: planDigest,
+    } },
+    'pack-key-bob',
+    bobKey.privateKey,
+  );
   const bob = await core.submitGcJobReclamationApproval({
     ...approvalBase,
     author: 'pack-bob',
+    signature: bobSignature,
   });
   assert.equal(bob.changed, true);
   assert.equal(bob.approval_version, 1);
   assert.equal(bob.approval_entry.urn, gcJobReclamationApprovalUrn(ids.job, 1));
+  assert.equal(
+    bob.approval_entry.properties['signature']
+      ? (bob.approval_entry.properties['signature'] as Record<string, unknown>)['key_ref']
+      : null,
+    'pack-key-bob',
+  );
   await assert.rejects(
     () =>
       core.reclaimGcJob({
@@ -199,16 +266,29 @@ export async function runTimeAwareBackendPack(
       'code' in error &&
       (error as { code?: unknown }).code === 'GC_RECLAMATION_APPROVAL_REQUIRED',
   );
+  const carolSignature = signPackApproval(
+    {
+      author: 'pack-carol',
+      decision: 'approved',
+      expected_execution_version: 1,
+      expected_plan_digest: planDigest,
+      note: 'second packet',
+    },
+    'pack-key-carol',
+    carolKey.privateKey,
+  );
   const carol = await core.submitGcJobReclamationApproval({
     ...approvalBase,
     author: 'pack-carol',
     note: 'second packet',
+    signature: carolSignature,
   });
   assert.equal(carol.changed, true);
   assert.equal(carol.approval_version, 2);
   const bobReplay = await core.submitGcJobReclamationApproval({
     ...approvalBase,
     author: 'pack-bob',
+    signature: bobSignature,
   });
   assert.equal(bobReplay.changed, false);
   assert.equal(bobReplay.approval_version, 1);
@@ -216,6 +296,9 @@ export async function runTimeAwareBackendPack(
   assert.ok(satisfied);
   assert.deepEqual(satisfied.approval_approvers, ['pack-bob', 'pack-carol']);
   assert.equal(satisfied.approval_satisfied, true);
+  assert.equal(satisfied.approval_require_signatures, true);
+  assert.equal(satisfied.approval?.signature?.key_ref, 'pack-key-carol');
+  assert.equal(satisfied.approval?.signature?.verified, true);
 
   const reclaimed = await core.reclaimGcJob({
     job_id: ids.job,
@@ -297,6 +380,12 @@ export async function runTimeAwareBackendPack(
     assert.ok(persistedPreview);
     assert.equal(persistedPreview.reclaimable, false);
     assert.equal(persistedPreview.candidate_count, 0);
+    assert.equal(persistedPreview.approval_require_signatures, true);
+    assert.equal(persistedPreview.approval_policy_version, policyVersion);
+    assert.equal(persistedPreview.approval_policy_sha256, policySha);
+    assert.equal(persistedPreview.approval_satisfied, false);
+    assert.deepEqual(persistedPreview.approval_approvers, []);
+    assert.equal(persistedPreview.approval?.signature?.verified, true);
     assert.equal(await options.cas.getBySha256(orphan.sha256), null);
     const protectedPersisted = await options.cas.getBySha256(protectedSha);
     assert.equal(protectedPersisted?.digest_verified, true);

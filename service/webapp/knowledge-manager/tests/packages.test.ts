@@ -48,6 +48,11 @@ const policyFixture: PolicyPackageDetails = {
     require_pqc_signature: true,
     required_ontology_version: 'skill-area/v2',
   },
+  reclamation_approval: {
+    quorum: 2,
+    require_signed_approvals: true,
+    allowed_approver_key_refs: ['kms://gc/bob', 'kms://gc/carol'],
+  },
 };
 
 const legacyPolicyFixture: PolicyPackageDetails = {
@@ -315,6 +320,10 @@ describe('GET /packages', () => {
     expect(html).toContain('<code>skill-area/v2</code>');
     expect(html).toContain('<pre class="code-block">@prefix sh: &lt;http://www.w3.org/ns/shacl#&gt; .');
     expect(html).toContain('example:Shape a sh:NodeShape .</pre>');
+    expect(html).toContain('GC reclamation approval rule');
+    expect(html).toContain('Signed approvals required');
+    expect(html).toContain('kms://gc/bob');
+    expect(html).toContain('kms://gc/carol');
     expect(html).toContain(
       '<a role="button" class="secondary" href="/packages">Clear selection</a>',
     );

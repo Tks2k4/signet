@@ -37,6 +37,15 @@ export const CreateGcJobInputSchema = z.object({
       message: 'reclamation_approval_policy_id has an invalid format.',
     })
     .optional(),
+  reclamation_approval_policy_version: z
+    .string()
+    .min(1)
+    .max(200)
+    .refine((value) => !hasLoneSurrogate(value), {
+      message: 'reclamation_approval_policy_version must be well-formed Unicode.',
+    })
+    .optional(),
+  reclamation_approval_require_signatures: z.boolean().optional(),
 });
 
 export const ExecuteGcJobInputSchema = z.object({
@@ -90,6 +99,32 @@ export const ReclaimGcJobOutputSchema = z.object({
   reclamation_entry: TimeAwareSummarySchema,
 });
 
+const ApprovalSignatureInputSchema = z
+  .object({
+    key_ref: z
+      .string()
+      .min(1)
+      .max(500)
+      .refine((value) => !hasLoneSurrogate(value), {
+        message: 'key_ref must be well-formed Unicode.',
+      }),
+    algorithm: z
+      .string()
+      .min(1)
+      .max(100)
+      .refine((value) => !hasLoneSurrogate(value), {
+        message: 'algorithm must be well-formed Unicode.',
+      }),
+    signature: z
+      .string()
+      .min(1)
+      .max(20_000)
+      .refine((value) => !hasLoneSurrogate(value), {
+        message: 'signature must be well-formed Unicode.',
+      }),
+  })
+  .strict();
+
 export const SubmitGcJobReclamationApprovalInputSchema = z
   .object({
     author: z
@@ -110,6 +145,7 @@ export const SubmitGcJobReclamationApprovalInputSchema = z
         message: 'note must be well-formed Unicode.',
       })
       .optional(),
+    signature: ApprovalSignatureInputSchema.optional(),
   })
   .strict();
 

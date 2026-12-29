@@ -931,6 +931,7 @@ describe('TUF root/targets profile validation', () => {
     rekeyRoot(wrongRsaScheme, wrongRsaScheme.rootKeys[0]!, wrongRsaScheme.rootKeys[0]!);
     expectCode(() => parseRoot(wrongRsaScheme), 'TUF_KEY_ALGORITHM_INVALID');
 
+    // codeql[js/insufficient-key-size] Intentionally weak key verifies the 2048-bit modulus floor fails closed.
     const weakRsa = generateKeyPairSync('rsa', { modulusLength: 1024 });
     const weakRsaFixture = makeFixture('rsa', 'rsa');
     const weakRsaId = computeTufKeyId(weakRsaFixture.rootKeys[0]!.key);

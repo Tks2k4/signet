@@ -13,7 +13,7 @@ from typing import Any, Iterator
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, mldsa, padding, rsa
 
 from signet_registry import (
     TufClientState,
@@ -155,15 +155,46 @@ def generate_key(algorithm: str) -> GeneratedKey:
             },
             private_key=private_key,
         )
-    if algorithm == "ml-dsa-65":
-        private_key = mldsa.MLDSA65PrivateKey.generate()
+    if algorithm == "ed448":
+        private_key = ed448.Ed448PrivateKey.generate()
+        public_hex = private_key.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        ).hex()
+        return GeneratedKey(
+            key={
+                "keytype": "ed448",
+                "scheme": "ed448",
+                "keyval": {"public": public_hex},
+            },
+            private_key=private_key,
+        )
+    if algorithm in ("ml-dsa-44", "ml-dsa-65", "ml-dsa-87"):
+        classes = {
+            "ml-dsa-44": mldsa.MLDSA44PrivateKey,
+            "ml-dsa-65": mldsa.MLDSA65PrivateKey,
+            "ml-dsa-87": mldsa.MLDSA87PrivateKey,
+        }
+        private_key = classes[algorithm].generate()
         public_pem = private_key.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         ).decode("utf-8")
         return GeneratedKey(
             key={
-                "keytype": "ml-dsa-65",
-                "scheme": "ml-dsa-65",
+                "keytype": algorithm,
+                "scheme": algorithm,
+                "keyval": {"public": public_pem},
+            },
+            private_key=private_key,
+        )
+    if algorithm == "rsa":
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public_pem = private_key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        ).decode("utf-8")
+        return GeneratedKey(
+            key={
+                "keytype": "rsa",
+                "scheme": "rsassa-pss-sha256",
                 "keyval": {"public": public_pem},
             },
             private_key=private_key,
@@ -193,8 +224,23 @@ def key_id(key: dict[str, Any]) -> str:
 
 def signature_for(entry: GeneratedKey, signed: Any) -> dict[str, str]:
     data = canonical_json(signed).encode("utf-8")
-    if entry.key["keytype"] in ("ed25519", "ml-dsa-65"):
+    if entry.key["keytype"] in (
+        "ed25519",
+        "ed448",
+        "ml-dsa-44",
+        "ml-dsa-65",
+        "ml-dsa-87",
+    ):
         sig = entry.private_key.sign(data).hex()
+    elif entry.key["keytype"] == "rsa":
+        sig = entry.private_key.sign(
+            data,
+            padding.PSS(
+                mgf=padding.MGF1(hashes.SHA256()),
+                salt_length=padding.PSS.DIGEST_LENGTH,
+            ),
+            hashes.SHA256(),
+        ).hex()
     else:
         hash_algorithm = (
             hashes.SHA384()
@@ -1499,6 +1545,64 @@ class TestVerifyTufTargetsMetadata:
                 now=NOW,
             )
             assert wrong_length_result.valid is False
+            assert wrong_length_result.reason == "TUF_SIGNATURE_INVALID"
+
+    def test_supports_ed448_rsa_pss_and_ml_dsa_44_87_keys(self):
+        for algorithm, signature_bytes in (
+            ("ed448", 114),
+            ("rsa", 256),
+            ("ml-dsa-44", 2420),
+            ("ml-dsa-87", 4627),
+        ):
+            root_key = generate_key(algorithm)
+            targets_key = generate_key(algorithm)
+            root = create_root_document(root_keys=[root_key], targets_keys=[targets_key])
+            targets = create_targets_document(root=root, targets_keys=[targets_key])
+            root_result = verify_tuf_root_metadata(
+                root=root["text"],
+                expected_sha256=root["document_sha256"],
+                now=NOW,
+            )
+            assert root_result.valid is True, algorithm
+            assert root_result.reason == "verified"
+            targets_result = verify_tuf_targets_metadata(
+                root=root["text"],
+                targets=targets["text"],
+                expected_root_sha256=root["document_sha256"],
+                now=NOW,
+            )
+            assert targets_result.valid is True, algorithm
+            assert targets_result.reason == "verified"
+
+            raw_default = _raw_verify_tuf_root_metadata(
+                root=root["text"],
+                expected_sha256=root["document_sha256"],
+                now=NOW,
+            )
+            if algorithm.startswith("ml-dsa"):
+                assert raw_default.valid is True
+            else:
+                assert raw_default.valid is False
+                assert raw_default.reason == "TUF_PQC_THRESHOLD_NOT_MET"
+
+            wrong_length = serialize(
+                {
+                    "signed": root["signed"],
+                    "signatures": [
+                        {
+                            "keyid": key_id(root_key.key),
+                            "sig": "00"
+                            * (signature_bytes - 1 if algorithm == "rsa" else signature_bytes + 1),
+                        }
+                    ],
+                }
+            )
+            wrong_length_result = verify_tuf_root_metadata(
+                root=wrong_length["text"],
+                expected_sha256=wrong_length["document_sha256"],
+                now=NOW,
+            )
+            assert wrong_length_result.valid is False, algorithm
             assert wrong_length_result.reason == "TUF_SIGNATURE_INVALID"
 
     def test_rejects_non_ascii_digits_and_invalid_now(self):

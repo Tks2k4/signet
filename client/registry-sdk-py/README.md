@@ -251,8 +251,8 @@ What you get:
   verified mirror/fetch/update/refresh helpers below) require PQC-only
   thresholds by default (`require_pqc=True`): every role threshold—including
   both old and new root thresholds during rotation—must be met by valid
-  ML-DSA-65 signatures alone. Classical signatures are still verified/reported
-  but do not count; insufficient PQC fails closed with
+  ML-DSA (FIPS 204: ML-DSA-44/65/87) signatures alone. Classical signatures are
+  still verified/reported but do not count; insufficient PQC fails closed with
   `TUF_PQC_THRESHOLD_NOT_MET`. Pass `require_pqc=False` only as an explicit
   interoperability/testing opt-out for classical signatures. `require_pqc` must
   be a boolean (`TUF_OPTION_INVALID` otherwise). These helpers reproduce the

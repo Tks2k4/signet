@@ -88,7 +88,7 @@ export function mapTufReadError(
       return new DomainError({
         code: ErrorCode.TufPqcThresholdNotMet,
         httpStatus: 409,
-        safeMessage: 'TUF signature threshold was not met by valid ML-DSA-65 signatures.',
+        safeMessage: 'TUF signature threshold was not met by valid ML-DSA (FIPS 204) signatures.',
       });
     case 'TUF_TARGETS_ROOT_MISMATCH':
       return new DomainError({

@@ -34,6 +34,7 @@ import {
   createTufRepositoryWithSnapshotRoles,
   sha256Text,
   type TufTestDocument,
+  type TufTestKeyAlgorithm,
 } from '../helpers/tuf-fixtures.js';
 
 const tempDirs: string[] = [];
@@ -602,6 +603,64 @@ describe('TUF root/targets HTTP integration', () => {
       timestamp_valid: true,
       mirrors_valid: true,
     });
+  });
+
+  it('accepts Ed448, RSA-PSS, and ML-DSA-44/65/87 role keys through TUF writes and reads', async () => {
+    const algorithms: TufTestKeyAlgorithm[] = [
+      'ed448',
+      'rsa',
+      'ml-dsa-44',
+      'ml-dsa-65',
+      'ml-dsa-87',
+    ];
+    for (const algorithm of algorithms) {
+      const repositoryId = `signet-${algorithm}`;
+      const rootKey = createTufKey(algorithm);
+      const targetsKey = createTufKey(algorithm);
+      const root = createRootDocument({
+        repository_id: repositoryId,
+        root_keys: [rootKey],
+        targets_keys: [targetsKey],
+      });
+      const targets = createTargetsDocument({ root, targets_keys: [targetsKey] });
+      const pqc = algorithm.startsWith('ml-dsa');
+
+      if (!pqc) {
+        const strict = await buildTufApp({ root, requirePqc: true });
+        const strictWriter = await createScopedKey(
+          strict.deps,
+          `tuf-${algorithm}-strict-writer`,
+          ['tuf:write'],
+        );
+        await expectHttpError(
+          await postTuf(
+            strict.app,
+            repositoryId,
+            'bootstrap',
+            strictWriter.token,
+            root.text,
+          ),
+          409,
+          'TUF_PQC_THRESHOLD_NOT_MET',
+        );
+      }
+
+      const { app, deps } = await buildTufApp({ root, requirePqc: pqc });
+      const writer = await createScopedKey(deps, `tuf-${algorithm}-writer`, ['tuf:write']);
+      await bootstrap(app, repositoryId, root, writer.token);
+      await expectStatus(
+        await postTuf(app, repositoryId, 'targets', writer.token, targets.text),
+        201,
+        `submit ${algorithm} targets`,
+      );
+      const status = await app.request(`/v1/tuf/repositories/${repositoryId}/status`);
+      await expectStatus(status, 200, `read ${algorithm} repository status`);
+      await expect(status.json()).resolves.toMatchObject({
+        repository_id: repositoryId,
+        root_valid: true,
+        targets_valid: true,
+      });
+    }
   });
 
   it('pins raw wire bytes and rejects BOM-prefixed or malformed-UTF-8 uploads', async () => {

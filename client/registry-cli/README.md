@@ -1130,8 +1130,9 @@ registry-operator tuf prune-unrecorded-entries \
 Every offline `verify tuf-*` command and every verified fetch/update/refresh
 command (`tuf fetch|update-root|refresh|update|sync-metadata|fetch-target|fetch-targets`)
 requires PQC-only thresholds by default: every role threshold—including both
-old and new root thresholds during rotation—must be met by valid ML-DSA-65
-signatures alone. Classical signatures are still verified and reported, but
+old and new root thresholds during rotation—must be met by valid ML-DSA
+(FIPS 204: ML-DSA-44/65/87) signatures alone. Classical signatures are still
+verified and reported, but
 they do not count toward a threshold; insufficient PQC fails closed with
 `TUF_PQC_THRESHOLD_NOT_MET`. Pass `--allow-classical` (a valueless flag) only
 as an explicit interoperability/testing opt-out for classical signatures.

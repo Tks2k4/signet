@@ -1,4 +1,10 @@
-import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import {
+  constants as cryptoConstants,
+  createHash,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
@@ -45,7 +51,15 @@ const REPOSITORY_ID = 'signet-test';
 const EXPIRES = '2035-01-02T03:04:05Z';
 const SHA256_DIGEST = 'ab'.repeat(32);
 
-type Algorithm = 'ed25519' | 'ecdsa' | 'ecdsa-p384' | 'ml-dsa-65';
+type Algorithm =
+  | 'ed25519'
+  | 'ed448'
+  | 'ecdsa'
+  | 'ecdsa-p384'
+  | 'rsa'
+  | 'ml-dsa-44'
+  | 'ml-dsa-65'
+  | 'ml-dsa-87';
 type GeneratedKey = { key: TufKey; privateKey: KeyObject; publicDer: Buffer };
 type Fixture = {
   rootSigned: TufRootSigned;
@@ -69,12 +83,39 @@ function generateKey(algorithm: Algorithm): GeneratedKey {
     };
     return { key, privateKey, publicDer };
   }
-  if (algorithm === 'ml-dsa-65') {
-    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+  if (
+    algorithm === 'ml-dsa-44' ||
+    algorithm === 'ml-dsa-65' ||
+    algorithm === 'ml-dsa-87'
+  ) {
+    const { privateKey, publicKey } = generateKeyPairSync(algorithm);
     const publicDer = Buffer.from(publicKey.export({ format: 'der', type: 'spki' }));
     const key: TufKey = {
-      keytype: 'ml-dsa-65',
-      scheme: 'ml-dsa-65',
+      keytype: algorithm,
+      scheme: algorithm,
+      keyval: { public: publicKey.export({ format: 'pem', type: 'spki' }).toString(), detail: 'preserved-keyval-extension' },
+      extension: { source: 'runtime-test' },
+    };
+    return { key, privateKey, publicDer };
+  }
+  if (algorithm === 'ed448') {
+    const { privateKey, publicKey } = generateKeyPairSync('ed448');
+    const publicDer = Buffer.from(publicKey.export({ format: 'der', type: 'spki' }));
+    const publicHex = publicDer.subarray(publicDer.length - 57).toString('hex');
+    const key: TufKey = {
+      keytype: 'ed448',
+      scheme: 'ed448',
+      keyval: { public: publicHex, detail: 'preserved-keyval-extension' },
+      extension: { source: 'runtime-test' },
+    };
+    return { key, privateKey, publicDer };
+  }
+  if (algorithm === 'rsa') {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const publicDer = Buffer.from(publicKey.export({ format: 'der', type: 'spki' }));
+    const key: TufKey = {
+      keytype: 'rsa',
+      scheme: 'rsassa-pss-sha256',
       keyval: { public: publicKey.export({ format: 'pem', type: 'spki' }).toString(), detail: 'preserved-keyval-extension' },
       extension: { source: 'runtime-test' },
     };
@@ -96,9 +137,32 @@ function generateKey(algorithm: Algorithm): GeneratedKey {
 
 function signatureFor(key: GeneratedKey, signed: unknown, extension: Record<string, unknown> = {}): TufSignature {
   const bytes = Buffer.from(canonicalJsonString(signed), 'utf8');
-  const sig = key.key.keytype === 'ed25519' || key.key.keytype === 'ml-dsa-65'
-    ? sign(null, bytes, key.privateKey).toString('hex')
-    : sign(key.key.scheme === 'ecdsa-sha2-nistp384' ? 'sha384' : 'sha256', bytes, key.privateKey).toString('hex');
+  let sig: string;
+  if (
+    key.key.keytype === 'ed25519' ||
+    key.key.keytype === 'ed448' ||
+    key.key.keytype === 'ml-dsa-44' ||
+    key.key.keytype === 'ml-dsa-65' ||
+    key.key.keytype === 'ml-dsa-87'
+  ) {
+    sig = sign(null, bytes, key.privateKey).toString('hex');
+  } else if (key.key.keytype === 'rsa') {
+    sig = sign(
+      'sha256',
+      bytes,
+      {
+        key: key.privateKey,
+        padding: cryptoConstants.RSA_PKCS1_PSS_PADDING,
+        saltLength: cryptoConstants.RSA_PSS_SALTLEN_DIGEST,
+      },
+    ).toString('hex');
+  } else {
+    sig = sign(
+      key.key.scheme === 'ecdsa-sha2-nistp384' ? 'sha384' : 'sha256',
+      bytes,
+      key.privateKey,
+    ).toString('hex');
+  }
   return { keyid: computeTufKeyId(key.key), sig, ...extension };
 }
 
@@ -189,7 +253,16 @@ function rekeyRoot(fixture: Fixture, previousKey: GeneratedKey, replacement: Gen
 }
 
 describe('TUF key identity and strict JSON parsing', () => {
-  it.each<Algorithm>(['ed25519', 'ecdsa', 'ecdsa-p384', 'ml-dsa-65'])('derives key IDs from JCS of the complete %s key object', (algorithm) => {
+  it.each<Algorithm>([
+    'ed25519',
+    'ed448',
+    'ecdsa',
+    'ecdsa-p384',
+    'rsa',
+    'ml-dsa-44',
+    'ml-dsa-65',
+    'ml-dsa-87',
+  ])('derives key IDs from JCS of the complete %s key object', (algorithm) => {
     const { key, publicDer } = generateKey(algorithm);
     const expected = createHash('sha256')
       .update(canonicalJsonString(key), 'utf8')
@@ -314,6 +387,10 @@ describe('TUF root/targets profile validation', () => {
     ['ed25519', 'ecdsa-p384'],
     ['ml-dsa-65', 'ml-dsa-65'],
     ['ed25519', 'ml-dsa-65'],
+    ['ed448', 'ed448'],
+    ['rsa', 'rsa'],
+    ['ml-dsa-44', 'ml-dsa-65'],
+    ['ml-dsa-87', 'ml-dsa-44'],
   ] as Array<[Algorithm, Algorithm]>)('verifies exact thresholds with %s root and %s targets keys', (rootAlgorithm, targetsAlgorithm) => {
     const fixture = makeFixture(rootAlgorithm, targetsAlgorithm);
     const root = parseRoot(fixture);
@@ -800,43 +877,76 @@ describe('TUF root/targets profile validation', () => {
     expect(wrongHashVerdict.signatures.map((entry) => entry.status)).toEqual(['invalid', 'valid']);
   });
 
-  it('supports ML-DSA-65 keys and pure FIPS 204 signatures', () => {
-    const fixture = makeFixture('ml-dsa-65', 'ml-dsa-65');
-    const root = parseRoot(fixture);
-    const rootVerdict = verifyTufThreshold(root.envelope, root.signed, root.signed.roles.root, 'root');
-    expect(rootVerdict).toMatchObject({ role: 'root', threshold: 2, verified: true });
-    const targets = parseTargets(fixture);
-    const targetsVerdict = verifyTufThreshold(
-      targets.envelope,
-      targets.signed,
-      fixture.rootSigned.roles.targets,
-      'targets',
-      fixture.rootSigned.keys,
-    );
-    expect(targetsVerdict).toMatchObject({ role: 'targets', threshold: 1, verified: true });
+  it('supports ED448, RSA-PSS, and ML-DSA-44/65/87 keys and strict signature encodings', () => {
+    const cases: Array<[Algorithm, number]> = [
+      ['ed448', 114],
+      ['rsa', 256],
+      ['ml-dsa-44', 2420],
+      ['ml-dsa-65', 3309],
+      ['ml-dsa-87', 4627],
+    ];
+    for (const [algorithm, signatureBytes] of cases) {
+      const fixture = makeFixture(algorithm, algorithm);
+      const root = parseRoot(fixture);
+      const rootVerdict = verifyTufThreshold(root.envelope, root.signed, root.signed.roles.root, 'root');
+      expect(rootVerdict, algorithm).toMatchObject({ role: 'root', threshold: 2, verified: true });
+      const targets = parseTargets(fixture);
+      const targetsVerdict = verifyTufThreshold(
+        targets.envelope,
+        targets.signed,
+        fixture.rootSigned.roles.targets,
+        'targets',
+        fixture.rootSigned.keys,
+      );
+      expect(targetsVerdict, algorithm).toMatchObject({ role: 'targets', threshold: 1, verified: true });
 
-    const tampered = makeFixture('ml-dsa-65', 'ml-dsa-65');
-    const sigBytes = Buffer.from(tampered.rootEnvelope.signatures[0]!.sig, 'hex');
-    sigBytes[sigBytes.length - 1] = (sigBytes[sigBytes.length - 1]! ^ 0xff) & 0xff;
-    tampered.rootEnvelope.signatures[0]!.sig = sigBytes.toString('hex');
-    const parsedTampered = parseRoot(tampered);
-    const tamperedVerdict = verifyTufThreshold(
-      parsedTampered.envelope,
-      parsedTampered.signed,
-      parsedTampered.signed.roles.root,
-      'root',
-    );
-    expect(tamperedVerdict.verified).toBe(false);
-    expect(tamperedVerdict.signatures.map((entry) => entry.status)).toEqual(['invalid', 'valid']);
+      const tampered = makeFixture(algorithm, algorithm);
+      const sigBytes = Buffer.from(tampered.rootEnvelope.signatures[0]!.sig, 'hex');
+      sigBytes[sigBytes.length - 1] = (sigBytes[sigBytes.length - 1]! ^ 0xff) & 0xff;
+      tampered.rootEnvelope.signatures[0]!.sig = sigBytes.toString('hex');
+      const parsedTampered = parseRoot(tampered);
+      const tamperedVerdict = verifyTufThreshold(
+        parsedTampered.envelope,
+        parsedTampered.signed,
+        parsedTampered.signed.roles.root,
+        'root',
+      );
+      expect(tamperedVerdict.verified, algorithm).toBe(false);
+      expect(tamperedVerdict.signatures.map((entry) => entry.status)).toEqual(['invalid', 'valid']);
 
-    for (const length of [3308, 3310]) {
-      const wrongLength = makeFixture('ml-dsa-65', 'ml-dsa-65');
-      wrongLength.rootEnvelope.signatures[0]!.sig = '00'.repeat(length);
-      expectCode(() => parseRoot(wrongLength), 'TUF_SIGNATURE_INVALID');
+      for (const length of [signatureBytes - 1, signatureBytes + 1]) {
+        const wrongLength = makeFixture(algorithm, algorithm);
+        wrongLength.rootEnvelope.signatures[0]!.sig = '00'.repeat(length);
+        expectCode(() => parseRoot(wrongLength), 'TUF_SIGNATURE_INVALID');
+      }
     }
+
+    const wrongEd448Scheme = makeFixture('ed448', 'ed448');
+    wrongEd448Scheme.rootKeys[0]!.key.scheme = 'ed25519';
+    rekeyRoot(wrongEd448Scheme, wrongEd448Scheme.rootKeys[0]!, wrongEd448Scheme.rootKeys[0]!);
+    expectCode(() => parseRoot(wrongEd448Scheme), 'TUF_KEY_ALGORITHM_INVALID');
+
+    const wrongRsaScheme = makeFixture('rsa', 'rsa');
+    wrongRsaScheme.rootKeys[0]!.key.scheme = 'rsassa-pss-sha384' as never;
+    rekeyRoot(wrongRsaScheme, wrongRsaScheme.rootKeys[0]!, wrongRsaScheme.rootKeys[0]!);
+    expectCode(() => parseRoot(wrongRsaScheme), 'TUF_KEY_ALGORITHM_INVALID');
+
+    const weakRsa = generateKeyPairSync('rsa', { modulusLength: 1024 });
+    const weakRsaFixture = makeFixture('rsa', 'rsa');
+    const weakRsaId = computeTufKeyId(weakRsaFixture.rootKeys[0]!.key);
+    weakRsaFixture.rootKeys[0]!.key.keyval['public'] = weakRsa.publicKey
+      .export({ format: 'pem', type: 'spki' })
+      .toString();
+    weakRsaFixture.rootSigned.keys[weakRsaId] = weakRsaFixture.rootKeys[0]!.key;
+    expectCode(() => parseRoot(weakRsaFixture), 'TUF_KEY_PUBLIC_INVALID');
+
+    const wrongMlDsa44Scheme = makeFixture('ml-dsa-44', 'ml-dsa-44');
+    wrongMlDsa44Scheme.rootKeys[0]!.key.scheme = 'ml-dsa-65';
+    rekeyRoot(wrongMlDsa44Scheme, wrongMlDsa44Scheme.rootKeys[0]!, wrongMlDsa44Scheme.rootKeys[0]!);
+    expectCode(() => parseRoot(wrongMlDsa44Scheme), 'TUF_KEY_ALGORITHM_INVALID');
   });
 
-  it('requires ML-DSA-65-only threshold counts when requirePqc is enabled', () => {
+  it('requires ML-DSA FIPS 204 threshold counts when requirePqc is enabled', () => {
     const targetsKey = generateKey('ed25519');
     const classicalA = generateKey('ed25519');
     const pqcA = generateKey('ml-dsa-65');
@@ -1006,18 +1116,20 @@ describe('TUF root/targets profile validation', () => {
       'TUF_PQC_THRESHOLD_NOT_MET',
     );
 
-    const pqcTargets = makeFixture('ml-dsa-65', 'ml-dsa-65');
-    const pqcTargetsParsed = parseTargets(pqcTargets);
-    expect(
-      verifyTufThreshold(
-        pqcTargetsParsed.envelope,
-        pqcTargetsParsed.signed,
-        pqcTargets.rootSigned.roles.targets,
-        'targets',
-        pqcTargets.rootSigned.keys,
-        { requirePqc: true },
-      ).verified,
-    ).toBe(true);
+    for (const algorithm of ['ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87'] as const) {
+      const pqcTargets = makeFixture(algorithm, algorithm);
+      const pqcTargetsParsed = parseTargets(pqcTargets);
+      expect(
+        verifyTufThreshold(
+          pqcTargetsParsed.envelope,
+          pqcTargetsParsed.signed,
+          pqcTargets.rootSigned.roles.targets,
+          'targets',
+          pqcTargets.rootSigned.keys,
+          { requirePqc: true },
+        ).verified,
+      ).toBe(true);
+    }
 
     expectCode(
       () => verifyTufThreshold(

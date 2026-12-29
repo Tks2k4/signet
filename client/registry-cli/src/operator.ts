@@ -2746,33 +2746,33 @@ async function runSignGcApprovalKeyless(
   env: Env,
   args: Record<string, string | boolean | string[] | undefined>,
 ) {
-  const jobId = requireStringArg(args, 'job-id');
-  const author = requireStringArg(args, 'author');
-  const decision = requireStringArg(args, 'decision');
-  const expectedExecutionVersionRaw = requireStringArg(args, 'expected-execution-version');
-  const expectedPlanDigest = requireStringArg(args, 'expected-plan-digest');
+  const jobId = asString(args['job-id']);
+  const author = asString(args['author']);
+  const decision = asString(args['decision']);
+  const expectedExecutionVersionRaw = asString(args['expected-execution-version']);
+  const expectedPlanDigest = asString(args['expected-plan-digest']);
   const apiToken = requireStringArg(args, 'api-token');
   const note = asString(args['note']);
   const fulcioUrl = asString(args['fulcio-url']);
   const rekorUrl = asString(args['rekor-url']);
   const oidcToken = asString(args['oidc-token']);
-  if (jobId.length > 200) {
+  if (!jobId || jobId.length > 200) {
     throw new Error('Missing or invalid --job-id argument (1-200 characters).');
   }
-  if (author.length > 200) {
+  if (!author || author.length > 200) {
     throw new Error('Missing or invalid --author argument (1-200 characters).');
   }
   if (decision !== 'approved' && decision !== 'rejected') {
     throw new Error('Missing or invalid --decision argument (approved or rejected).');
   }
-  if (!/^\d+$/.test(expectedExecutionVersionRaw)) {
+  if (!expectedExecutionVersionRaw || !/^\d+$/.test(expectedExecutionVersionRaw)) {
     throw new Error('Missing or invalid --expected-execution-version argument (non-negative integer).');
   }
   const expectedExecutionVersion = Number(expectedExecutionVersionRaw);
   if (!Number.isSafeInteger(expectedExecutionVersion) || expectedExecutionVersion > 10_000) {
     throw new Error('Missing or invalid --expected-execution-version argument (non-negative integer).');
   }
-  if (!/^[0-9a-f]{64}$/.test(expectedPlanDigest)) {
+  if (!expectedPlanDigest || !/^[0-9a-f]{64}$/.test(expectedPlanDigest)) {
     throw new Error('Missing or invalid --expected-plan-digest argument (64 lowercase hex).');
   }
   if (note !== undefined && (note.length === 0 || note.length > 1000)) {

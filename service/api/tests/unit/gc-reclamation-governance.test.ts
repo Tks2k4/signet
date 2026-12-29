@@ -1,5 +1,14 @@
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
-import { generateKeyPairSync, sign as signBytes, type KeyObject } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  generateKeyPairSync,
+  sign as signBytes,
+  type KeyObject,
+} from 'node:crypto';
 
 import { buildAppDependencies } from '../../src/app/dependencies.js';
 import { buildApp } from '../../src/app/server.js';
@@ -32,13 +41,26 @@ const POLICY_SHAPES = {
   ],
 };
 
-async function buildTestApp() {
+const KEYLESS_FIXTURES = path.resolve('tests/fixtures/keyless');
+const KEYLESS_RELEASE_IDENTITY =
+  'https://github.com/therandomsecurityguy/signet/.github/workflows/release.yaml@refs/tags/v0.1.28';
+const KEYLESS_EMAIL_IDENTITY = 'release-bot@example.com';
+const KEYLESS_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
+const KEYLESS_ENV = {
+  KEYLESS_TRUSTED_ROOTS: `${KEYLESS_FIXTURES}/intermediate.pem,${KEYLESS_FIXTURES}/root.pem`,
+  KEYLESS_ALLOWED_ISSUERS: KEYLESS_OIDC_ISSUER,
+  KEYLESS_ALLOWED_SUBJECTS:
+    '^https://github\\.com/therandomsecurityguy/signet/|^release-bot@example\\.com$',
+};
+
+async function buildTestApp(overrides: NodeJS.ProcessEnv = {}) {
   const env = loadEnv({
     NODE_ENV: 'test',
     LOG_LEVEL: 'silent',
     DATABASE_URL: ':memory:',
     REGISTRY_GRAPH_BACKEND: 'memory',
     TIME_AWARE_GRAPH_BACKEND: 'memory',
+    ...overrides,
   });
   const deps = buildAppDependencies(env);
   await deps.ready();
@@ -85,6 +107,109 @@ function approvalSignature(input: {
   });
   const signature = signBytes(null, Buffer.from(payload, 'utf8'), privateKey).toString('base64');
   return { key_ref: keyRef, algorithm: 'ed25519', signature: `base64:${signature}` };
+}
+
+function approvalPayload(input: {
+  job_id: string;
+  author: string;
+  decision: 'approved' | 'rejected';
+  expected_execution_version: number;
+  expected_plan_digest: string;
+  note?: string;
+}): string {
+  return canonicalJsonString({
+    type: 'signet.gc-reclamation-approval.v1',
+    job_id: input.job_id,
+    author: input.author,
+    decision: input.decision,
+    expected_execution_version: input.expected_execution_version,
+    expected_plan_digest: input.expected_plan_digest,
+    ...(input.note !== undefined ? { note: input.note } : {}),
+  });
+}
+
+function keylessFixturePem(name: string): string {
+  return readFileSync(path.join(KEYLESS_FIXTURES, `${name}.pem`), 'utf8');
+}
+
+function keylessCertDerBase64(name: string): string {
+  return Buffer.from(
+    keylessFixturePem(name)
+      .replace(/-----(BEGIN|END) CERTIFICATE-----/g, '')
+      .replace(/\s+/g, ''),
+    'base64',
+  ).toString('base64');
+}
+
+function keylessApprovalSignatureBundle(
+  leafName: string,
+  signedBytes: Buffer,
+): Record<string, unknown> {
+  const digest = createHash('sha256').update(signedBytes).digest('base64');
+  const signature = signBytes(
+    'sha256',
+    signedBytes,
+    createPrivateKey(keylessFixturePem(`${leafName}-key`)),
+  ).toString('base64');
+  return {
+    mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json',
+    verificationMaterial: {
+      certificate: { rawBytes: keylessCertDerBase64(leafName) },
+      tlogEntries: [],
+    },
+    messageSignature: {
+      messageDigest: { algorithm: 'SHA2_256', digest },
+      signature,
+    },
+  };
+}
+
+async function createExecutedApprovalJob(
+  app: ReturnType<typeof buildApp>,
+  token: string,
+  input: {
+    jobId: string;
+    rootId: string;
+    quorum?: number;
+    policyVersion?: string;
+    requireSignatures?: boolean;
+  },
+) {
+  const headers = authHeaders(token);
+  const root = await app.request('/v1/time-aware/retention-roots', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ root_id: input.rootId, root_kind: 'release' }),
+  });
+  expect(root.status, await root.clone().text()).toBe(201);
+  const created = await app.request('/v1/time-aware/gc-jobs', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      job_id: input.jobId,
+      author: 'alice',
+      retention_root_ids: [input.rootId],
+      reclamation_approval_required: true,
+      ...(input.quorum !== undefined ? { reclamation_approval_quorum: input.quorum } : {}),
+      ...(input.policyVersion !== undefined
+        ? { reclamation_approval_policy_version: input.policyVersion }
+        : {}),
+      ...(input.requireSignatures !== undefined
+        ? { reclamation_approval_require_signatures: input.requireSignatures }
+        : {}),
+    }),
+  });
+  expect(created.status, await created.clone().text()).toBe(201);
+  const executed = await app.request(`/v1/time-aware/gc-jobs/${input.jobId}/execute`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ author: 'alice' }),
+  });
+  expect(executed.status, await executed.clone().text()).toBe(200);
+  const preview = (await (
+    await app.request(`/v1/time-aware/gc-jobs/${input.jobId}/reclamation-preview`)
+  ).json()) as { plan_digest: string };
+  return { plan_digest: preview.plan_digest };
 }
 
 describe('GC reclamation governance', () => {
@@ -194,11 +319,32 @@ describe('GC reclamation governance', () => {
         decision: 'approved',
         expected_execution_version: 1,
         expected_plan_digest: 'a'.repeat(64),
+        signature: { keyless_bundle: { mediaType: 'application/json' } },
+      }).success,
+    ).toBe(true);
+    expect(
+      SubmitGcJobReclamationApprovalInputSchema.safeParse({
+        author: 'bob',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: 'a'.repeat(64),
         signature: {
           key_ref: 'kms://gc/bob',
           algorithm: 'ed25519',
           signature: 'base64:AAAA',
           extra: true,
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      SubmitGcJobReclamationApprovalInputSchema.safeParse({
+        author: 'bob',
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: 'a'.repeat(64),
+        signature: {
+          keyless_bundle: { mediaType: 'application/json' },
+          key_ref: 'kms://gc/bob',
         },
       }).success,
     ).toBe(false);
@@ -785,6 +931,354 @@ describe('GC reclamation governance', () => {
     ).json();
     expect(afterCarol).toMatchObject({
       approval_approvers: ['carol'],
+      approval_satisfied: true,
+    });
+  });
+
+  it('accepts keyless/Fulcio approval bundles with CAS-backed re-verification', async () => {
+    const { app, deps, token } = await buildTestApp(KEYLESS_ENV);
+    const headers = authHeaders(token);
+    const jobId = 'gc-keyless-quorum';
+    const { plan_digest } = await createExecutedApprovalJob(app, token, {
+      jobId,
+      rootId: 'root-gc-keyless-quorum',
+      quorum: 2,
+      requireSignatures: true,
+    });
+    const submitApproval = async (input: {
+      author: string;
+      decision?: 'approved' | 'rejected';
+      signature: Record<string, unknown>;
+    }) =>
+      await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          author: input.author,
+          decision: input.decision ?? 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: plan_digest,
+          signature: input.signature,
+        }),
+      });
+    const bundleForAuthor = (leafName: string, author: string) =>
+      keylessApprovalSignatureBundle(
+        leafName,
+        Buffer.from(
+          approvalPayload({
+            job_id: jobId,
+            author,
+            decision: 'approved',
+            expected_execution_version: 1,
+            expected_plan_digest: plan_digest,
+          }),
+          'utf8',
+        ),
+      );
+
+    const bobBundle = bundleForAuthor('leaf', 'bob');
+    const bobApproved = await submitApproval({
+      author: 'bob',
+      signature: { keyless_bundle: bobBundle },
+    });
+    expect(bobApproved.status, await bobApproved.clone().text()).toBe(200);
+    const bobBody = (await bobApproved.json()) as {
+      approval_version: number;
+      changed: boolean;
+      approval_entry: {
+        properties: {
+          signature: {
+            key_ref: string;
+            algorithm: string;
+            signature: string;
+            payload_sha256: string;
+            keyless?: {
+              identity: string;
+              issuer: string;
+              bundle_sha256: string;
+              bundle?: unknown;
+            };
+          };
+        };
+      };
+    };
+    expect(bobBody).toMatchObject({
+      approval_version: 1,
+      changed: true,
+      approval_entry: {
+        properties: {
+          signature: {
+            key_ref: KEYLESS_RELEASE_IDENTITY,
+            algorithm: 'ecdsa-p256-sha256',
+            keyless: {
+              identity: KEYLESS_RELEASE_IDENTITY,
+              issuer: KEYLESS_OIDC_ISSUER,
+              bundle_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            },
+          },
+        },
+      },
+    });
+    expect(bobBody.approval_entry.properties.signature.keyless?.bundle).toBeUndefined();
+
+    const afterBob = await (
+      await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`)
+    ).json();
+    expect(afterBob).toMatchObject({
+      approval_approvers: ['bob'],
+      approval_satisfied: false,
+      approval: {
+        author: 'bob',
+        signature: {
+          key_ref: KEYLESS_RELEASE_IDENTITY,
+          verified: true,
+          keyless: {
+            identity: KEYLESS_RELEASE_IDENTITY,
+            issuer: KEYLESS_OIDC_ISSUER,
+          },
+        },
+      },
+    });
+
+    const bobReplay = await submitApproval({
+      author: 'bob',
+      signature: { keyless_bundle: bobBundle },
+    });
+    expect(bobReplay.status, await bobReplay.clone().text()).toBe(200);
+    await expect(bobReplay.json()).resolves.toMatchObject({
+      approval_version: 1,
+      changed: false,
+    });
+
+    const sameIdentityConflict = await submitApproval({
+      author: 'carol',
+      signature: { keyless_bundle: bundleForAuthor('leaf-v2', 'carol') },
+    });
+    expect(sameIdentityConflict.status).toBe(409);
+    await expect(sameIdentityConflict.json()).resolves.toMatchObject({
+      error: { code: 'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_CONFLICT' },
+    });
+
+    const carolApproved = await submitApproval({
+      author: 'carol',
+      signature: { keyless_bundle: bundleForAuthor('leaf-email', 'carol') },
+    });
+    expect(carolApproved.status, await carolApproved.clone().text()).toBe(200);
+    await expect(carolApproved.json()).resolves.toMatchObject({
+      approval_version: 2,
+      changed: true,
+    });
+    const afterCarol = await (
+      await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`)
+    ).json();
+    expect(afterCarol).toMatchObject({
+      approval_approvers: ['bob', 'carol'],
+      approval_satisfied: true,
+      approval: {
+        author: 'carol',
+        signature: {
+          key_ref: KEYLESS_EMAIL_IDENTITY,
+          verified: true,
+          keyless: { identity: KEYLESS_EMAIL_IDENTITY },
+        },
+      },
+    });
+
+    const history = (await (
+      await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`)
+    ).json()) as {
+      approvals: Array<{
+        properties: { signature: { keyless: { bundle_sha256: string } } };
+      }>;
+    };
+    expect(history.approvals).toHaveLength(2);
+    for (const approval of history.approvals) {
+      const bundleSha = approval.properties.signature.keyless.bundle_sha256;
+      const deleteBySha256 = deps.timeAwareCas.deleteBySha256;
+      if (!deleteBySha256) throw new Error('Time-aware CAS delete unavailable.');
+      const deletion = await deleteBySha256.call(deps.timeAwareCas, bundleSha);
+      expect(deletion.status).toBe('deleted');
+    }
+    const afterBundleRemoval = await (
+      await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`)
+    ).json();
+    expect(afterBundleRemoval).toMatchObject({
+      approval_approvers: [],
+      approval_satisfied: false,
+      approval: { signature: { verified: false } },
+    });
+  });
+
+  it('rejects invalid and unconfigured keyless approval bundles fail-closed', async () => {
+    const { app, token } = await buildTestApp(KEYLESS_ENV);
+    const headers = authHeaders(token);
+    const jobId = 'gc-keyless-reject';
+    const { plan_digest } = await createExecutedApprovalJob(app, token, {
+      jobId,
+      rootId: 'root-gc-keyless-reject',
+      quorum: 1,
+      requireSignatures: true,
+    });
+    const base = {
+      author: 'bob',
+      decision: 'approved' as const,
+      expected_execution_version: 1,
+      expected_plan_digest: plan_digest,
+    };
+    const submit = async (signature: Record<string, unknown>) =>
+      await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...base, signature }),
+      });
+    const correctBytes = Buffer.from(
+      approvalPayload({ job_id: jobId, ...base }),
+      'utf8',
+    );
+    const wrongBytes = Buffer.from(
+      approvalPayload({ job_id: jobId, ...base, author: 'carol' }),
+      'utf8',
+    );
+
+    for (const bundle of [
+      keylessApprovalSignatureBundle('leaf', wrongBytes),
+      keylessApprovalSignatureBundle('leaf-other-root', correctBytes),
+      keylessApprovalSignatureBundle('leaf-other-issuer', correctBytes),
+      keylessApprovalSignatureBundle('leaf-other-subject', correctBytes),
+    ]) {
+      const rejected = await submit({ keyless_bundle: bundle });
+      expect(rejected.status).toBe(409);
+      await expect(rejected.json()).resolves.toMatchObject({
+        error: { code: 'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID' },
+      });
+    }
+
+    for (const malformed of [
+      { keyless_bundle: 'not-an-object' },
+      {
+        key_ref: 'kms://gc/bob',
+        algorithm: 'ed25519',
+        signature: 'base64:AAAA',
+        keyless_bundle: keylessApprovalSignatureBundle('leaf', correctBytes),
+      },
+    ]) {
+      const invalid = await submit(malformed);
+      expect(invalid.status).toBe(400);
+      await expect(invalid.json()).resolves.toMatchObject({
+        error: { code: 'VALIDATION_ERROR' },
+      });
+    }
+
+    const unconfigured = await buildTestApp();
+    const unconfiguredJobId = 'gc-keyless-unconfigured';
+    const unconfiguredPlan = await createExecutedApprovalJob(
+      unconfigured.app,
+      unconfigured.token,
+      {
+        jobId: unconfiguredJobId,
+        rootId: 'root-gc-keyless-unconfigured',
+        quorum: 1,
+        requireSignatures: true,
+      },
+    );
+    const unconfiguredBase = {
+      author: 'bob',
+      decision: 'approved' as const,
+      expected_execution_version: 1,
+      expected_plan_digest: unconfiguredPlan.plan_digest,
+    };
+    const unconfiguredAttempt = await unconfigured.app.request(
+      `/v1/time-aware/gc-jobs/${unconfiguredJobId}/reclamation-approvals`,
+      {
+        method: 'POST',
+        headers: authHeaders(unconfigured.token),
+        body: JSON.stringify({
+          ...unconfiguredBase,
+          signature: {
+            keyless_bundle: keylessApprovalSignatureBundle(
+              'leaf',
+              Buffer.from(
+                approvalPayload({ job_id: unconfiguredJobId, ...unconfiguredBase }),
+                'utf8',
+              ),
+            ),
+          },
+        }),
+      },
+    );
+    expect(unconfiguredAttempt.status).toBe(409);
+    await expect(unconfiguredAttempt.json()).resolves.toMatchObject({
+      error: {
+        code: 'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+        message: expect.stringContaining('not configured'),
+      },
+    });
+  });
+
+  it('applies policy-package allowed approver refs to keyless identities', async () => {
+    const { app, token } = await buildTestApp(KEYLESS_ENV);
+    const headers = authHeaders(token);
+    const policyVersion = 'gc-policy/keyless/v1';
+    const packageCreated = await app.request('/v1/policy-packages', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        policy_version: policyVersion,
+        author: 'pablo',
+        shapes: POLICY_SHAPES,
+        reclamation_approval: {
+          quorum: 1,
+          require_signed_approvals: true,
+          allowed_approver_key_refs: [KEYLESS_RELEASE_IDENTITY],
+        },
+      }),
+    });
+    expect(packageCreated.status, await packageCreated.clone().text()).toBe(201);
+    const jobId = 'gc-keyless-allowlist';
+    const { plan_digest } = await createExecutedApprovalJob(app, token, {
+      jobId,
+      rootId: 'root-gc-keyless-allowlist',
+      policyVersion,
+    });
+    const submitAs = async (author: string, leafName: string) => {
+      const payload = approvalPayload({
+        job_id: jobId,
+        author,
+        decision: 'approved',
+        expected_execution_version: 1,
+        expected_plan_digest: plan_digest,
+      });
+      return await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-approvals`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          author,
+          decision: 'approved',
+          expected_execution_version: 1,
+          expected_plan_digest: plan_digest,
+          signature: {
+            keyless_bundle: keylessApprovalSignatureBundle(
+              leafName,
+              Buffer.from(payload, 'utf8'),
+            ),
+          },
+        }),
+      });
+    };
+
+    const disallowedIdentity = await submitAs('carol', 'leaf-email');
+    expect(disallowedIdentity.status).toBe(409);
+    await expect(disallowedIdentity.json()).resolves.toMatchObject({
+      error: { code: 'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID' },
+    });
+
+    const allowedIdentity = await submitAs('bob', 'leaf');
+    expect(allowedIdentity.status, await allowedIdentity.clone().text()).toBe(200);
+    const preview = await (
+      await app.request(`/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`)
+    ).json();
+    expect(preview).toMatchObject({
+      approval_approvers: ['bob'],
       approval_satisfied: true,
     });
   });

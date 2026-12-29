@@ -1529,6 +1529,11 @@ describe('RegistryClient', () => {
       decision: 'approved',
       expected_execution_version: 1,
       expected_plan_digest: 'a'.repeat(64),
+      signature: {
+        keyless_bundle: {
+          mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json',
+        },
+      },
     });
     await client.reclaimGcJob('job/1', {
       author: 'reclaimer',
@@ -1574,6 +1579,11 @@ describe('RegistryClient', () => {
       author: 'approver',
       decision: 'approved',
       expected_plan_digest: 'a'.repeat(64),
+      signature: {
+        keyless_bundle: {
+          mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json',
+        },
+      },
     });
     expect(seen[16]?.body).toEqual({
       author: 'reclaimer',

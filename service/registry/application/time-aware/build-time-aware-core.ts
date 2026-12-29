@@ -5,6 +5,7 @@ import type {
   GcReclamationApprovalPolicies,
   GcReclamationApprovalPolicyPackageResolver,
 } from './gc-reclamation-approval-policy.js';
+import type { KeylessTrustPolicy } from '../services/keyless-verification.js';
 import type { GraphWriteGate } from '../services/graph-write-gate.js';
 import {
   wrapArtifactStoreWithWriteGate,
@@ -22,6 +23,8 @@ export function buildTimeAwareCore(input: {
   reclamation_approval_policy_resolver?: GcReclamationApprovalPolicyPackageResolver;
   /** Optional trusted-key resolver for signed reclamation approval evidence. */
   reclamation_approval_key_resolver?: GcReclamationApprovalKeyResolver;
+  /** Optional keyless (sigstore/Fulcio) trust policy for approval bundles. */
+  keyless?: KeylessTrustPolicy;
   /**
    * Optional shared write barrier. When set, the time-aware graph and CAS
    * writes are wrapped and guarded reclamation deletion holds this gate's
@@ -52,6 +55,7 @@ export function buildTimeAwareCore(input: {
     ...(input.reclamation_approval_key_resolver
       ? { reclamation_approval_key_resolver: input.reclamation_approval_key_resolver }
       : {}),
+    ...(input.keyless ? { keyless: input.keyless } : {}),
     ...(input.reclamation_write_gate
       ? { reclamation_write_gate: input.reclamation_write_gate }
       : {}),

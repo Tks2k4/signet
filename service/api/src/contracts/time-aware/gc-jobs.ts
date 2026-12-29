@@ -99,7 +99,7 @@ export const ReclaimGcJobOutputSchema = z.object({
   reclamation_entry: TimeAwareSummarySchema,
 });
 
-const ApprovalSignatureInputSchema = z
+const ApprovalKeyedSignatureInputSchema = z
   .object({
     key_ref: z
       .string()
@@ -124,6 +124,17 @@ const ApprovalSignatureInputSchema = z
       }),
   })
   .strict();
+
+const ApprovalKeylessSignatureInputSchema = z
+  .object({
+    keyless_bundle: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+
+const ApprovalSignatureInputSchema = z.union([
+  ApprovalKeyedSignatureInputSchema,
+  ApprovalKeylessSignatureInputSchema,
+]);
 
 export const SubmitGcJobReclamationApprovalInputSchema = z
   .object({

@@ -5438,6 +5438,26 @@ function renderRetentionGcJobReclamationPreviewPanel(
                   'Signature algorithm',
                   `<code>${escapeHtml(input.approval.signature.algorithm)}</code>`,
                 ],
+                ...(input.approval.signature.keyless
+                  ? ([
+                      [
+                        'Signature kind',
+                        '<code>keyless</code>',
+                      ],
+                      [
+                        'Signature identity',
+                        `<code>${escapeHtml(input.approval.signature.keyless.identity)}</code>`,
+                      ],
+                      [
+                        'Signature issuer',
+                        `<code>${escapeHtml(input.approval.signature.keyless.issuer)}</code>`,
+                      ],
+                      [
+                        'Signature bundle SHA-256',
+                        renderDigestValue(input.approval.signature.keyless.bundle_sha256),
+                      ],
+                    ] as Array<[string, string]>)
+                  : []),
                 [
                   'Signature payload SHA-256',
                   renderDigestValue(input.approval.signature.payload_sha256),

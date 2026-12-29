@@ -692,7 +692,7 @@ export class ToolRegistry {
         name: ToolName.RegistryGetGcJobReclamationPreview,
         version: '1.0.0',
         description:
-          'Read-only time-aware GC job reclamation preview for job_id: deterministic candidate blobs (excluding tombstoned reclaimed blobs), candidate byte totals, plan blockers, CAS reference/WORM guard blockers across composed graphs, grace-period state, reclaimable flag, optional approval posture (approval_required, approval_mode none/latest/quorum, approval_quorum, qualifying approval_approvers, approval_policy_id, approval_policy_version, approval_policy_sha256, approval_require_signatures, approval_allowed_key_refs, approval_satisfied, and latest recorded approval decision summary including optional signature evidence verification), and SHA-256 plan digest. Missing jobs return GC_JOB_NOT_FOUND; corrupted state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, approval recording, reclamation execution, or deletion.',
+          'Read-only time-aware GC job reclamation preview for job_id: deterministic candidate blobs (excluding tombstoned reclaimed blobs), candidate byte totals, plan blockers, CAS reference/WORM guard blockers across composed graphs, grace-period state, reclaimable flag, optional approval posture (approval_required, approval_mode none/latest/quorum, approval_quorum, qualifying approval_approvers, approval_policy_id, approval_policy_version, approval_policy_sha256, approval_require_signatures, approval_allowed_key_refs, approval_satisfied, and latest recorded approval decision summary including optional trusted-key or keyless signature evidence verification), and SHA-256 plan digest. Missing jobs return GC_JOB_NOT_FOUND; corrupted state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, approval recording, reclamation execution, or deletion.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetGcJobReclamationPreviewInputSchema,
         outputSchema: RegistryGetGcJobReclamationPreviewOutputSchema,
@@ -710,7 +710,7 @@ export class ToolRegistry {
         name: ToolName.RegistryListGcJobReclamationApprovals,
         version: '1.0.0',
         description:
-          'Read-only time-aware GC job reclamation approval decision history for job_id: current GC job summary plus approval_version and version-ascending immutable GC_JOB_RECLAMATION_APPROVAL records (approval_version, execution_version, plan_digest, approver author, approved/rejected decision, optional note, optional signature evidence {key_ref, algorithm, signature, payload_sha256}, recorded_at). Missing jobs return GC_JOB_NOT_FOUND; corrupted approval state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, approval recording, reclamation execution, or deletion.',
+          'Read-only time-aware GC job reclamation approval decision history for job_id: current GC job summary plus approval_version and version-ascending immutable GC_JOB_RECLAMATION_APPROVAL records (approval_version, execution_version, plan_digest, approver author, approved/rejected decision, optional note, optional signature evidence {key_ref, algorithm, signature, payload_sha256, optional keyless {identity, issuer, bundle_sha256}}, recorded_at). Missing jobs return GC_JOB_NOT_FOUND; corrupted approval state fails closed with GC_JOB_RECLAMATION_CONFLICT; no writes, approval recording, reclamation execution, or deletion.',
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryListGcJobReclamationApprovalsInputSchema,
         outputSchema: RegistryListGcJobReclamationApprovalsOutputSchema,

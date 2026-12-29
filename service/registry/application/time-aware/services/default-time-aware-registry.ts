@@ -28,6 +28,10 @@ import {
 import type { GraphWriteGate } from '../../services/graph-write-gate.js';
 import { canonicalJsonString } from '../../services/canonical-json.js';
 import { parseGcReclamationApprovalRule } from '../../services/gc-reclamation-approval-rule.js';
+import {
+  verifyKeylessBundle,
+  type KeylessTrustPolicy,
+} from '../../services/keyless-verification.js';
 import { verifyDetachedSignatureBytes } from '../../services/signature-verification.js';
 import { TimeAwareRegistryError } from '../errors/time-aware-registry-error.js';
 import {
@@ -59,6 +63,7 @@ import type {
   TimeAwareGcJobReplanInput,
   TimeAwareGcJobReplanResult,
   TimeAwareGcReclamationApprovalDecision,
+  TimeAwareGcReclamationApprovalKeylessSignatureInput,
   TimeAwareGcReclamationApprovalMode,
   TimeAwareGcReclamationApprovalSummary,
   TimeAwareGcReclamationCandidate,
@@ -101,6 +106,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       reclamation_approval_policies?: GcReclamationApprovalPolicies;
       reclamation_approval_policy_resolver?: GcReclamationApprovalPolicyPackageResolver;
       reclamation_approval_key_resolver?: GcReclamationApprovalKeyResolver;
+      keyless?: KeylessTrustPolicy;
       reclamation_write_gate?: GraphWriteGate;
     },
   ) {}
@@ -2053,7 +2059,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     ) {
       throw new TimeAwareRegistryError(
         'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
-        'Approval signature must provide key_ref, algorithm, and signature within bounds.',
+        'Approval signature must provide key_ref, algorithm, and signature, or a bounded keyless_bundle.',
       );
     }
     const initial = await this.findGcJobNodeById(input.job_id);
@@ -2257,38 +2263,6 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       return undefined;
     }
     const signature = input.signature;
-    if (
-      config.allowedKeyRefs.length > 0 &&
-      !config.allowedKeyRefs.includes(signature.key_ref)
-    ) {
-      throw new TimeAwareRegistryError(
-        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
-        'Approval signature key is not allowed by the reclamation approval policy.',
-      );
-    }
-    const resolver = this.deps.reclamation_approval_key_resolver;
-    if (!resolver) {
-      throw new TimeAwareRegistryError(
-        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
-        'Trusted public-key resolution is unavailable for reclamation approval signatures.',
-      );
-    }
-    let material;
-    try {
-      material = await resolver({
-        key_ref: signature.key_ref,
-        at: nowIso(),
-        require_current: true,
-      });
-    } catch {
-      material = null;
-    }
-    if (!material || material.algorithm !== signature.algorithm) {
-      throw new TimeAwareRegistryError(
-        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
-        'Approval signature key does not resolve to a currently trusted public key.',
-      );
-    }
     const payload = gcReclamationApprovalSignaturePayload({
       job_id: input.job_id,
       author: input.author,
@@ -2298,25 +2272,150 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       ...(input.note !== undefined ? { note: input.note } : {}),
     });
     const payloadSha = sha256Hex(Buffer.from(payload, 'utf8'));
-    if (
-      !verifyDetachedSignatureBytes({
+    let snapshot: GcReclamationApprovalSignatureSnapshot;
+    if (isGcApprovalKeylessSignatureInput(signature)) {
+      const bundleBytes = serializeGcApprovalKeylessBundle(signature.keyless_bundle);
+      if (!bundleBytes) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Keyless approval signature bundle must be a bounded JSON object.',
+        );
+      }
+      const bundle = JSON.parse(bundleBytes.toString('utf8')) as Record<string, unknown>;
+      const outcome = verifyKeylessBundle({
+        bundle,
+        signed_bytes: Buffer.from(payload, 'utf8'),
+        policy: this.deps.keyless ?? null,
+        at: new Date(),
+        require_valid_at: new Date(),
+      });
+      if (
+        !outcome.verified ||
+        !outcome.identity ||
+        !outcome.issuer ||
+        !isValidGcApprovalKeylessIdentity(outcome.identity) ||
+        !isValidGcApprovalKeylessIssuer(outcome.issuer)
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          `Keyless approval signature rejected: ${outcome.error ?? 'verification failed'}.`,
+        );
+      }
+      if (
+        config.allowedKeyRefs.length > 0 &&
+        !config.allowedKeyRefs.includes(outcome.identity)
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Approval signature key is not allowed by the reclamation approval policy.',
+        );
+      }
+      const messageSignature =
+        (bundle['messageSignature'] as Record<string, unknown> | undefined) ?? {};
+      const signatureValue =
+        typeof messageSignature['signature'] === 'string'
+          ? `base64:${messageSignature['signature']}`
+          : 'keyless';
+      const algorithm = outcome.algorithm ?? 'keyless';
+      if (
+        !isValidGcApprovalKeylessAlgorithm(algorithm) ||
+        !isValidGcApprovalKeylessSignatureValue(signatureValue)
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Keyless approval signature metadata is out of bounds.',
+        );
+      }
+      const bundleSha = sha256Hex(bundleBytes);
+      let stored;
+      try {
+        stored = await this.deps.cas.put({
+          bytes: bundleBytes,
+          media_type: 'application/json',
+          original_path: 'generated/gc-reclamation-approval/keyless-bundle.json',
+        });
+      } catch {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Keyless approval signature bundle could not be stored.',
+        );
+      }
+      if (stored.sha256 !== bundleSha) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Keyless approval signature bundle digest mismatch.',
+        );
+      }
+      snapshot = {
+        key_ref: outcome.identity,
+        algorithm,
+        signature: signatureValue,
+        payload_sha256: payloadSha,
+        keyless: {
+          identity: outcome.identity,
+          issuer: outcome.issuer,
+          bundle_sha256: bundleSha,
+        },
+      };
+    } else {
+      if (
+        config.allowedKeyRefs.length > 0 &&
+        !config.allowedKeyRefs.includes(signature.key_ref)
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Approval signature key is not allowed by the reclamation approval policy.',
+        );
+      }
+      const resolver = this.deps.reclamation_approval_key_resolver;
+      if (!resolver) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Trusted public-key resolution is unavailable for reclamation approval signatures.',
+        );
+      }
+      let material;
+      try {
+        material = await resolver({
+          key_ref: signature.key_ref,
+          at: nowIso(),
+          require_current: true,
+        });
+      } catch {
+        material = null;
+      }
+      if (!material || material.algorithm !== signature.algorithm) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Approval signature key does not resolve to a currently trusted public key.',
+        );
+      }
+      if (
+        !verifyDetachedSignatureBytes({
+          algorithm: signature.algorithm,
+          public_key_pem: material.public_key_pem,
+          message: payload,
+          signature: signature.signature,
+        })
+      ) {
+        throw new TimeAwareRegistryError(
+          'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
+          'Approval signature failed cryptographic verification over the canonical approval payload.',
+        );
+      }
+      snapshot = {
+        key_ref: signature.key_ref,
         algorithm: signature.algorithm,
-        public_key_pem: material.public_key_pem,
-        message: payload,
         signature: signature.signature,
-      })
-    ) {
-      throw new TimeAwareRegistryError(
-        'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_INVALID',
-        'Approval signature failed cryptographic verification over the canonical approval payload.',
-      );
+        payload_sha256: payloadSha,
+      };
     }
     for (const record of records) {
       if (
         record.execution_version === input.expected_execution_version &&
         record.plan_digest === input.expected_plan_digest &&
         record.author !== input.author &&
-        record.signature?.key_ref === signature.key_ref
+        record.signature?.key_ref === snapshot.key_ref
       ) {
         throw new TimeAwareRegistryError(
           'GC_JOB_RECLAMATION_APPROVAL_SIGNATURE_CONFLICT',
@@ -2324,12 +2423,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
         );
       }
     }
-    return {
-      key_ref: signature.key_ref,
-      algorithm: signature.algorithm,
-      signature: signature.signature,
-      payload_sha256: payloadSha,
-    };
+    return snapshot;
   }
 
   async reclaimGcJob(input: TimeAwareGcJobReclamationInput): Promise<TimeAwareGcJobReclamationResult> {
@@ -3446,8 +3540,6 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     ) {
       return false;
     }
-    const resolver = this.deps.reclamation_approval_key_resolver;
-    if (!resolver) return false;
     const payload = gcReclamationApprovalSignaturePayload({
       job_id: record.job_id,
       author: record.author,
@@ -3458,6 +3550,30 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     });
     const payloadSha = sha256Hex(Buffer.from(payload, 'utf8'));
     if (payloadSha !== signature.payload_sha256) return false;
+    if (signature.keyless) {
+      if (!this.deps.keyless) return false;
+      const bundle = await this.readGcApprovalKeylessBundle(signature.keyless.bundle_sha256);
+      if (!bundle) return false;
+      const recordedAtMs = Date.parse(record.recorded_at);
+      const validityAnchor = Number.isNaN(recordedAtMs)
+        ? new Date()
+        : new Date(recordedAtMs);
+      const outcome = verifyKeylessBundle({
+        bundle,
+        signed_bytes: Buffer.from(payload, 'utf8'),
+        policy: this.deps.keyless,
+        at: validityAnchor,
+      });
+      return (
+        outcome.verified &&
+        outcome.identity === signature.keyless.identity &&
+        outcome.issuer === signature.keyless.issuer &&
+        signature.key_ref === signature.keyless.identity &&
+        (outcome.algorithm ?? 'keyless') === signature.algorithm
+      );
+    }
+    const resolver = this.deps.reclamation_approval_key_resolver;
+    if (!resolver) return false;
     let material;
     try {
       material = await resolver({
@@ -3475,6 +3591,32 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       message: payload,
       signature: signature.signature,
     });
+  }
+
+  private async readGcApprovalKeylessBundle(bundleSha256: string): Promise<unknown | null> {
+    if (!SHA256_PATTERN.test(bundleSha256)) return null;
+    let artifact;
+    try {
+      artifact = await this.deps.cas.getBySha256(bundleSha256);
+    } catch {
+      return null;
+    }
+    if (
+      !artifact ||
+      !artifact.digest_verified ||
+      artifact.computed_sha256 !== bundleSha256 ||
+      artifact.bytes.length > MAX_GC_APPROVAL_KEYLESS_BUNDLE_BYTES
+    ) {
+      return null;
+    }
+    const bytes = Buffer.from(artifact.bytes);
+    if (sha256Hex(bytes) !== bundleSha256) return null;
+    try {
+      const parsed = JSON.parse(bytes.toString('utf8')) as unknown;
+      return isPlainRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
   }
 
   private async validateGcJobReclamationChain(
@@ -5098,11 +5240,18 @@ type GcReclamationRecordSnapshot = {
   results: GcReclamationResultEntry[];
 };
 
+type GcReclamationApprovalKeylessSnapshot = {
+  identity: string;
+  issuer: string;
+  bundle_sha256: string;
+};
+
 type GcReclamationApprovalSignatureSnapshot = {
   key_ref: string;
   algorithm: string;
   signature: string;
   payload_sha256: string;
+  keyless?: GcReclamationApprovalKeylessSnapshot;
 };
 
 type GcPendingReclamationApproval = {
@@ -5129,6 +5278,7 @@ const GC_JOB_PENDING_RECLAMATION_KEY = 'pending_reclamation';
 const GC_JOB_PENDING_RECLAMATION_APPROVAL_KEY = 'pending_reclamation_approval';
 const MAX_GC_JOB_RECLAMATION_VERSION = 10_000;
 const MAX_GC_JOB_RECLAMATION_APPROVAL_VERSION = 10_000;
+const MAX_GC_APPROVAL_KEYLESS_BUNDLE_BYTES = 65_536;
 const GC_PENDING_APPROVAL_MANDATORY_KEYS = [
   'approval_version',
   'author',
@@ -5646,9 +5796,10 @@ function parseGcReclamationApprovalSignatureSnapshot(
   raw: unknown,
 ): GcReclamationApprovalSignatureSnapshot | null {
   if (!isPlainRecord(raw)) return null;
+  const keys = Object.keys(raw).sort().join(',');
   if (
-    Object.keys(raw).sort().join(',') !==
-    'algorithm,key_ref,payload_sha256,signature'
+    keys !== 'algorithm,key_ref,payload_sha256,signature' &&
+    keys !== 'algorithm,key_ref,keyless,payload_sha256,signature'
   ) {
     return null;
   }
@@ -5674,7 +5825,36 @@ function parseGcReclamationApprovalSignatureSnapshot(
   ) {
     return null;
   }
-  return { key_ref, algorithm, signature, payload_sha256 };
+  if (keys === 'algorithm,key_ref,payload_sha256,signature') {
+    return { key_ref, algorithm, signature, payload_sha256 };
+  }
+  const rawKeyless = raw['keyless'];
+  if (
+    !isPlainRecord(rawKeyless) ||
+    Object.keys(rawKeyless).sort().join(',') !==
+      'bundle_sha256,identity,issuer'
+  ) {
+    return null;
+  }
+  const identity = rawKeyless['identity'];
+  const issuer = rawKeyless['issuer'];
+  const bundle_sha256 = rawKeyless['bundle_sha256'];
+  if (
+    !isValidGcApprovalKeylessIdentity(identity) ||
+    !isValidGcApprovalKeylessIssuer(issuer) ||
+    typeof bundle_sha256 !== 'string' ||
+    !SHA256_PATTERN.test(bundle_sha256) ||
+    identity !== key_ref
+  ) {
+    return null;
+  }
+  return {
+    key_ref,
+    algorithm,
+    signature,
+    payload_sha256,
+    keyless: { identity, issuer, bundle_sha256 },
+  };
 }
 
 function parseGcReclamationApprovalFields(
@@ -5812,7 +5992,13 @@ function approvalSummaryFromRecord(
     ...(record.signature
       ? {
           signature: {
-            ...record.signature,
+            key_ref: record.signature.key_ref,
+            algorithm: record.signature.algorithm,
+            signature: record.signature.signature,
+            payload_sha256: record.signature.payload_sha256,
+            ...(record.signature.keyless
+              ? { keyless: { ...record.signature.keyless } }
+              : {}),
             verified: signatureVerified,
           },
         }
@@ -5827,6 +6013,15 @@ function gcApprovalSignatureInputMatchesSnapshot(
 ): boolean {
   if (!snapshot && !input) return true;
   if (!snapshot || !input) return false;
+  if (isGcApprovalKeylessSignatureInput(input)) {
+    if (!snapshot.keyless) return false;
+    const bundleBytes = serializeGcApprovalKeylessBundle(input.keyless_bundle);
+    return (
+      bundleBytes !== null &&
+      sha256Hex(bundleBytes) === snapshot.keyless.bundle_sha256
+    );
+  }
+  if (snapshot.keyless) return false;
   return (
     snapshot.key_ref === input.key_ref &&
     snapshot.algorithm === input.algorithm &&
@@ -5840,12 +6035,23 @@ function gcApprovalSignatureSnapshotsEqual(
 ): boolean {
   if (!left && !right) return true;
   if (!left || !right) return false;
-  return (
-    left.key_ref === right.key_ref &&
-    left.algorithm === right.algorithm &&
-    left.signature === right.signature &&
-    left.payload_sha256 === right.payload_sha256
-  );
+  if (
+    left.key_ref !== right.key_ref ||
+    left.algorithm !== right.algorithm ||
+    left.signature !== right.signature ||
+    left.payload_sha256 !== right.payload_sha256 ||
+    Boolean(left.keyless) !== Boolean(right.keyless)
+  ) {
+    return false;
+  }
+  if (left.keyless && right.keyless) {
+    return (
+      left.keyless.identity === right.keyless.identity &&
+      left.keyless.issuer === right.keyless.issuer &&
+      left.keyless.bundle_sha256 === right.keyless.bundle_sha256
+    );
+  }
+  return true;
 }
 
 function gcPendingReclamationApprovalMatchesInput(
@@ -5897,23 +6103,74 @@ function isValidGcApprovalSignatureInput(
   signature: TimeAwareGcJobReclamationApprovalInput['signature'],
 ): boolean {
   if (!isPlainRecord(signature)) return false;
-  if (
-    Object.keys(signature).sort().join(',') !== 'algorithm,key_ref,signature'
-  ) {
-    return false;
+  const record = signature as Record<string, unknown>;
+  const keys = Object.keys(record).sort().join(',');
+  if (keys === 'keyless_bundle') {
+    return serializeGcApprovalKeylessBundle(record['keyless_bundle']) !== null;
   }
-  const keyRef = signature['key_ref'];
-  const algorithm = signature['algorithm'];
-  const value = signature['signature'];
+  if (keys !== 'algorithm,key_ref,signature') return false;
+  const keyRef = record['key_ref'];
+  const algorithm = record['algorithm'];
+  const value = record['signature'];
   return (
-    typeof keyRef === 'string' &&
-    keyRef.length > 0 &&
-    keyRef.length <= 500 &&
-    !hasLoneSurrogate(keyRef) &&
-    typeof algorithm === 'string' &&
-    algorithm.length > 0 &&
-    algorithm.length <= 100 &&
-    !hasLoneSurrogate(algorithm) &&
+    isValidGcApprovalKeylessIdentity(keyRef) &&
+    isValidGcApprovalKeylessAlgorithm(algorithm) &&
+    isValidGcApprovalKeylessSignatureValue(value)
+  );
+}
+
+function isGcApprovalKeylessSignatureInput(
+  signature: TimeAwareGcJobReclamationApprovalInput['signature'],
+): signature is TimeAwareGcReclamationApprovalKeylessSignatureInput {
+  return (
+    isPlainRecord(signature) &&
+    Object.keys(signature).length === 1 &&
+    Object.prototype.hasOwnProperty.call(signature, 'keyless_bundle')
+  );
+}
+
+function serializeGcApprovalKeylessBundle(bundle: unknown): Buffer | null {
+  if (!isPlainRecord(bundle)) return null;
+  try {
+    const bytes = Buffer.from(canonicalJsonString(bundle), 'utf8');
+    if (bytes.length === 0 || bytes.length > MAX_GC_APPROVAL_KEYLESS_BUNDLE_BYTES) {
+      return null;
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function isValidGcApprovalKeylessIdentity(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 500 &&
+    !hasLoneSurrogate(value)
+  );
+}
+
+function isValidGcApprovalKeylessIssuer(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 500 &&
+    !hasLoneSurrogate(value)
+  );
+}
+
+function isValidGcApprovalKeylessAlgorithm(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 100 &&
+    !hasLoneSurrogate(value)
+  );
+}
+
+function isValidGcApprovalKeylessSignatureValue(value: unknown): value is string {
+  return (
     typeof value === 'string' &&
     value.length > 0 &&
     value.length <= 20_000 &&

@@ -57,6 +57,7 @@ import {
 } from './time-aware.js';
 import { runTufCommand } from './tuf.js';
 import {
+  canonicalJsonString,
   runVerifyTufClientStateCommand,
   runVerifyTufMirrorsCommand,
   runVerifyTufRootCommand,
@@ -104,7 +105,7 @@ type CliCommand =
   | { group: 'bootstrap'; action: 'test'; args: Record<string, string | boolean | string[] | undefined> }
   | { group: 'lock'; action: 'write'; args: Record<string, string | boolean | string[] | undefined> }
   | { group: 'pull'; action: 'run'; args: Record<string, string | boolean | string[] | undefined> }
-  | { group: 'sign'; action: 'keyless' | 'provenance-keyless'; args: Record<string, string | boolean | string[] | undefined> }
+  | { group: 'sign'; action: 'keyless' | 'provenance-keyless' | 'gc-approval-keyless'; args: Record<string, string | boolean | string[] | undefined> }
   | {
       group: 'ontology';
       action: 'current' | 'drift' | 'impact' | 'report-impact';
@@ -221,6 +222,7 @@ export async function runCli(argv: string[]) {
     case 'bootstrap':
       return await runBootstrapTest(env, command.args);
     case 'sign':
+      if (command.action === 'gc-approval-keyless') return await runSignGcApprovalKeyless(env, command.args);
       if (command.action === 'provenance-keyless') return await runSignProvenanceKeyless(env, command.args);
       return await runSignKeyless(env, command.args);
     case 'ontology':
@@ -356,7 +358,10 @@ export function parseArgs(argv: string[]): CliCommand {
   if (group === 'bootstrap' && action === 'test') {
     return { group: 'bootstrap', action, args };
   }
-  if (group === 'sign' && (action === 'keyless' || action === 'provenance-keyless')) {
+  if (
+    group === 'sign' &&
+    (action === 'keyless' || action === 'provenance-keyless' || action === 'gc-approval-keyless')
+  ) {
     return { group: 'sign', action, args };
   }
   if (
@@ -2724,6 +2729,96 @@ async function runSignProvenanceKeyless(env: Env, args: Record<string, string | 
         identity: signed.identity,
         issuer: signed.issuer,
         attached: true,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+// Keyless GC reclamation approval: the approver's CI OIDC identity is
+// exchanged at Fulcio for a short-lived certificate, the canonical approval
+// payload is signed, and the bundle is submitted with the approval decision.
+// The registry verifies it against the same keyless trust policy used for
+// publication/provenance signatures and re-verifies it on preview/reclaim
+// from the stored CAS bundle anchored at the recorded approval time.
+async function runSignGcApprovalKeyless(
+  env: Env,
+  args: Record<string, string | boolean | string[] | undefined>,
+) {
+  const jobId = requireStringArg(args, 'job-id');
+  const author = requireStringArg(args, 'author');
+  const decision = requireStringArg(args, 'decision');
+  const expectedExecutionVersionRaw = requireStringArg(args, 'expected-execution-version');
+  const expectedPlanDigest = requireStringArg(args, 'expected-plan-digest');
+  const apiToken = requireStringArg(args, 'api-token');
+  const note = asString(args['note']);
+  const fulcioUrl = asString(args['fulcio-url']);
+  const rekorUrl = asString(args['rekor-url']);
+  const oidcToken = asString(args['oidc-token']);
+  if (jobId.length > 200) {
+    throw new Error('Missing or invalid --job-id argument (1-200 characters).');
+  }
+  if (author.length > 200) {
+    throw new Error('Missing or invalid --author argument (1-200 characters).');
+  }
+  if (decision !== 'approved' && decision !== 'rejected') {
+    throw new Error('Missing or invalid --decision argument (approved or rejected).');
+  }
+  if (!/^\d+$/.test(expectedExecutionVersionRaw)) {
+    throw new Error('Missing or invalid --expected-execution-version argument (non-negative integer).');
+  }
+  const expectedExecutionVersion = Number(expectedExecutionVersionRaw);
+  if (!Number.isSafeInteger(expectedExecutionVersion) || expectedExecutionVersion > 10_000) {
+    throw new Error('Missing or invalid --expected-execution-version argument (non-negative integer).');
+  }
+  if (!/^[0-9a-f]{64}$/.test(expectedPlanDigest)) {
+    throw new Error('Missing or invalid --expected-plan-digest argument (64 lowercase hex).');
+  }
+  if (note !== undefined && (note.length === 0 || note.length > 1000)) {
+    throw new Error('Invalid --note argument (1-1000 characters).');
+  }
+  const payload = canonicalJsonString({
+    type: 'signet.gc-reclamation-approval.v1',
+    job_id: jobId,
+    author,
+    decision,
+    expected_execution_version: expectedExecutionVersion,
+    expected_plan_digest: expectedPlanDigest,
+    ...(note !== undefined ? { note } : {}),
+  });
+  const signed = await buildKeylessBundle({
+    data: Buffer.from(payload, 'utf8'),
+    ...(oidcToken ? { oidcToken } : {}),
+    ...(fulcioUrl ? { fulcioBaseURL: fulcioUrl } : {}),
+    ...(rekorUrl ? { rekorBaseURL: rekorUrl } : {}),
+  });
+  const api = new HttpRegistryOperatorApiClient({
+    apiOrigin: env.API_ORIGIN,
+    extraHeaders: cfAccessHeaders(env),
+  });
+  await api.submitGcJobReclamationApproval(
+    jobId,
+    {
+      author,
+      decision,
+      expected_execution_version: expectedExecutionVersion,
+      expected_plan_digest: expectedPlanDigest,
+      ...(note !== undefined ? { note } : {}),
+      signature: { keyless_bundle: signed.bundle },
+    },
+    apiToken,
+  );
+  // Print only values derived from CLI arguments and the Fulcio exchange.
+  console.log(
+    JSON.stringify(
+      {
+        job_id: jobId,
+        author,
+        decision,
+        identity: signed.identity,
+        issuer: signed.issuer,
+        submitted: true,
       },
       null,
       2,

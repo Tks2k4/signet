@@ -48853,6 +48853,30 @@
                               "type": "string",
                               "pattern": "^[0-9a-f]{64}$"
                             },
+                            "keyless": {
+                              "type": "object",
+                              "properties": {
+                                "identity": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 500
+                                },
+                                "issuer": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 500
+                                },
+                                "bundle_sha256": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                }
+                              },
+                              "required": [
+                                "identity",
+                                "issuer",
+                                "bundle_sha256"
+                              ]
+                            },
                             "verified": {
                               "type": "boolean"
                             }
@@ -49982,30 +50006,49 @@
                     "maxLength": 1000
                   },
                   "signature": {
-                    "type": "object",
-                    "properties": {
-                      "key_ref": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 500
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "key_ref": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                          },
+                          "algorithm": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                          },
+                          "signature": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 20000
+                          }
+                        },
+                        "required": [
+                          "key_ref",
+                          "algorithm",
+                          "signature"
+                        ],
+                        "additionalProperties": false
                       },
-                      "algorithm": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100
-                      },
-                      "signature": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 20000
+                      {
+                        "type": "object",
+                        "properties": {
+                          "keyless_bundle": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "nullable": true
+                            }
+                          }
+                        },
+                        "required": [
+                          "keyless_bundle"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "key_ref",
-                      "algorithm",
-                      "signature"
-                    ],
-                    "additionalProperties": false
+                    ]
                   }
                 },
                 "required": [

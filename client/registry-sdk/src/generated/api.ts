@@ -20471,6 +20471,11 @@ export interface paths {
                                     algorithm: string;
                                     signature: string;
                                     payload_sha256: string;
+                                    keyless?: {
+                                        identity: string;
+                                        issuer: string;
+                                        bundle_sha256: string;
+                                    };
                                     verified: boolean;
                                 };
                                 recorded_at: string;
@@ -21016,6 +21021,10 @@ export interface paths {
                             key_ref: string;
                             algorithm: string;
                             signature: string;
+                        } | {
+                            keyless_bundle: {
+                                [key: string]: unknown;
+                            };
                         };
                     };
                 };

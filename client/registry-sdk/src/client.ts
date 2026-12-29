@@ -842,7 +842,9 @@ export class RegistryClient {
       expected_execution_version: number;
       expected_plan_digest: string;
       note?: string;
-      signature?: { key_ref: string; algorithm: string; signature: string };
+      signature?:
+        | { key_ref: string; algorithm: string; signature: string }
+        | { keyless_bundle: Record<string, unknown> };
     },
   ) {
     return this.unwrap(

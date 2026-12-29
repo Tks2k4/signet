@@ -1060,11 +1060,18 @@ export type TimeAwareGcReclamationGuardBlocker = {
   detail: string;
 };
 
+export type TimeAwareGcReclamationApprovalKeylessSignature = {
+  identity: string;
+  issuer: string;
+  bundle_sha256: string;
+};
+
 export type TimeAwareGcReclamationApprovalSignature = {
   key_ref: string;
   algorithm: string;
   signature: string;
   payload_sha256: string;
+  keyless?: TimeAwareGcReclamationApprovalKeylessSignature;
   verified: boolean;
 };
 

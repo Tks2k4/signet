@@ -211,10 +211,24 @@ export type TimeAwareGcReclamationGuardBlocker = {
 
 export type TimeAwareGcReclamationApprovalDecision = 'approved' | 'rejected';
 
-export type TimeAwareGcReclamationApprovalSignatureInput = {
+export type TimeAwareGcReclamationApprovalKeyedSignatureInput = {
   key_ref: string;
   algorithm: string;
   signature: string;
+};
+
+export type TimeAwareGcReclamationApprovalKeylessSignatureInput = {
+  keyless_bundle: unknown;
+};
+
+export type TimeAwareGcReclamationApprovalSignatureInput =
+  | TimeAwareGcReclamationApprovalKeyedSignatureInput
+  | TimeAwareGcReclamationApprovalKeylessSignatureInput;
+
+export type TimeAwareGcReclamationApprovalKeylessSignatureSummary = {
+  identity: string;
+  issuer: string;
+  bundle_sha256: string;
 };
 
 export type TimeAwareGcReclamationApprovalSignatureSummary = {
@@ -223,6 +237,7 @@ export type TimeAwareGcReclamationApprovalSignatureSummary = {
   signature: string;
   payload_sha256: string;
   verified: boolean;
+  keyless?: TimeAwareGcReclamationApprovalKeylessSignatureSummary;
 };
 
 export type TimeAwareGcReclamationApprovalSummary = {

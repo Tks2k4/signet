@@ -384,6 +384,11 @@ Its first job is local-first bootstrap:
   in CI: prepare pins the canonical export digest, the exact N-Quads bytes
   are re-hashed locally and signed via Fulcio, and the bundle is attached
   with the prepared record (fail-closed if the trail grew in between)
+- `registry-operator sign gc-approval-keyless --job-id <id> --author <actor>
+  --decision approved|rejected --expected-execution-version <n>
+  --expected-plan-digest <sha256> --api-token <token> [--note <text>]` —
+  sign the canonical GC reclamation approval payload via Fulcio and submit
+  the approval decision with `signature: { keyless_bundle }`
 - `registry-operator bootstrap test`
 
 ### Ontology governance reads
@@ -551,6 +556,11 @@ registry-operator time-aware gc-jobs executions --job-id job-1
 registry-operator time-aware gc-jobs reclamation-preview --job-id job-1
 registry-operator time-aware gc-jobs reclamations --job-id job-1
 registry-operator time-aware gc-jobs reclamation-approvals --job-id job-1
+
+registry-operator sign gc-approval-keyless \
+  --job-id job-1 --author approver --decision approved \
+  --expected-execution-version 1 --expected-plan-digest <64-hex> \
+  --api-token "$REGISTRY_API_TOKEN"
 ```
 
 ### Trusted public-key records

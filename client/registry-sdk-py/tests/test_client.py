@@ -516,6 +516,11 @@ def test_time_aware_diff_and_opt_in_write_commands():
         1,
         "a" * 64,
         note="ticket-1",
+        signature={
+            "keyless_bundle": {
+                "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            }
+        },
     ) == {"gc_job": {}}
     assert client.reclaim_gc_job("job/1", "reclaimer", 1, "a" * 64, "job/1") == {"gc_job": {}}
 
@@ -568,6 +573,11 @@ def test_time_aware_diff_and_opt_in_write_commands():
         "expected_execution_version": 1,
         "expected_plan_digest": "a" * 64,
         "note": "ticket-1",
+        "signature": {
+            "keyless_bundle": {
+                "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            }
+        },
     }
     assert approval["decision"] == "approved"
 

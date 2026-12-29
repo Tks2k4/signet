@@ -189,11 +189,18 @@ export const TimeAwareGcReclamationGuardBlockerSchema = z.object({
   detail: z.string(),
 });
 
+export const TimeAwareGcReclamationApprovalKeylessSignatureSchema = z.object({
+  identity: z.string().min(1).max(500),
+  issuer: z.string().min(1).max(500),
+  bundle_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
 export const TimeAwareGcReclamationApprovalSignatureSchema = z.object({
   key_ref: z.string().min(1).max(500),
   algorithm: z.string().min(1).max(100),
   signature: z.string().min(1).max(20_000),
   payload_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  keyless: TimeAwareGcReclamationApprovalKeylessSignatureSchema.optional(),
   verified: z.boolean(),
 });
 

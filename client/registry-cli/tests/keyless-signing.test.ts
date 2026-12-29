@@ -562,4 +562,131 @@ describe('registry-operator sign keyless', () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('signs and submits a keyless GC reclamation approval through Fulcio', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'registry-operator-keyless-gc-'));
+    const previousEnv = { API_ORIGIN: process.env.API_ORIGIN };
+    try {
+      const apiEnv = loadApiEnv({
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        AUTH_MODE: 'api_key',
+        DATABASE_URL: `file:${path.join(tmp, 'api.db')}`,
+        REGISTRY_GRAPH_BACKEND: 'json_file',
+        REGISTRY_GRAPH_STATE_FILE: path.join(tmp, 'graph', 'registry-state.json'),
+        REGISTRY_OBJECTS_DIR: path.join(tmp, 'objects'),
+        TIME_AWARE_GRAPH_BACKEND: 'memory',
+        TIME_AWARE_OBJECTS_DIR: path.join(tmp, 'time-aware-objects'),
+        KEYLESS_TRUSTED_ROOTS: `${FIXTURES}/intermediate.pem,${FIXTURES}/root.pem`,
+        KEYLESS_ALLOWED_ISSUERS: OIDC_ISSUER,
+        KEYLESS_ALLOWED_SUBJECTS: '^https://github\\.com/therandomsecurityguy/signet/',
+      });
+      const apiDeps = buildApiDependencies(apiEnv);
+      await apiDeps.ready();
+      const api = buildApiApp(apiDeps);
+      const apiServer = await startServer(api.fetch as unknown as FetchHandler);
+      process.env.API_ORIGIN = apiServer.baseUrl;
+      const { token } = await apiDeps.apiKeys.create({ owner_label: 'keyless-gc-ci' });
+      const auth = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+      const root = await fetch(`${apiServer.baseUrl}/v1/time-aware/retention-roots`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ root_id: 'root-keyless-cli', root_kind: 'release' }),
+      });
+      expect(root.status, await root.clone().text()).toBe(201);
+      const jobId = 'gc-keyless-cli';
+      const job = await fetch(`${apiServer.baseUrl}/v1/time-aware/gc-jobs`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({
+          job_id: jobId,
+          author: 'alice',
+          retention_root_ids: ['root-keyless-cli'],
+          reclamation_approval_required: true,
+          reclamation_approval_quorum: 1,
+          reclamation_approval_require_signatures: true,
+        }),
+      });
+      expect(job.status, await job.clone().text()).toBe(201);
+      const execute = await fetch(
+        `${apiServer.baseUrl}/v1/time-aware/gc-jobs/${jobId}/execute`,
+        {
+          method: 'POST',
+          headers: auth,
+          body: JSON.stringify({ author: 'alice' }),
+        },
+      );
+      expect(execute.status, await execute.clone().text()).toBe(200);
+      const preview = (await (
+        await fetch(`${apiServer.baseUrl}/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`)
+      ).json()) as { plan_digest: string };
+      const fulcio = await startFakeFulcio();
+      const oidcToken = makeOidcJwt(OIDC_ISSUER, OIDC_SUBJECT);
+
+      const output: string[] = [];
+      const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+        output.push(args.map(String).join(' '));
+      });
+      try {
+        await runCli([
+          'sign',
+          'gc-approval-keyless',
+          '--job-id',
+          jobId,
+          '--author',
+          'bob',
+          '--decision',
+          'approved',
+          '--expected-execution-version',
+          '1',
+          '--expected-plan-digest',
+          preview.plan_digest,
+          '--api-token',
+          token,
+          '--fulcio-url',
+          fulcio.baseUrl,
+          '--oidc-token',
+          oidcToken,
+        ]);
+      } finally {
+        logSpy.mockRestore();
+      }
+      const printed = JSON.parse(output.join('\n')) as { submitted: boolean };
+      expect(printed).toEqual({ submitted: true });
+      expect(fulcio.state.requests).toBe(1);
+
+      const after = (await (
+        await fetch(`${apiServer.baseUrl}/v1/time-aware/gc-jobs/${jobId}/reclamation-preview`)
+      ).json()) as {
+        approval_approvers: string[];
+        approval_satisfied: boolean;
+        approval: {
+          signature?: {
+            verified: boolean;
+            key_ref: string;
+            keyless?: { identity: string; issuer: string; bundle_sha256: string };
+          };
+        };
+      };
+      expect(after).toMatchObject({
+        approval_approvers: ['bob'],
+        approval_satisfied: true,
+        approval: {
+          signature: {
+            verified: true,
+            key_ref: OIDC_SUBJECT,
+            keyless: {
+              identity: OIDC_SUBJECT,
+              issuer: OIDC_ISSUER,
+              bundle_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            },
+          },
+        },
+      });
+    } finally {
+      if (previousEnv.API_ORIGIN === undefined) delete process.env.API_ORIGIN;
+      else process.env.API_ORIGIN = previousEnv.API_ORIGIN;
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

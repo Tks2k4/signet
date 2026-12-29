@@ -137,6 +137,26 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
           });
         })())
       : undefined;
+  const keylessTrustPolicy =
+    env.KEYLESS_TRUSTED_ROOTS && env.KEYLESS_ALLOWED_ISSUERS && env.KEYLESS_ALLOWED_SUBJECTS
+      ? {
+          trusted_root_pems: env.KEYLESS_TRUSTED_ROOTS.split(',')
+            .map((entry) => readFileSync(entry.trim(), 'utf8'))
+            .filter((pem) => pem.includes('BEGIN CERTIFICATE')),
+          allowed_issuers: env.KEYLESS_ALLOWED_ISSUERS.split(',')
+            .map((value) => value.trim())
+            .filter(Boolean),
+          allowed_subject_patterns: env.KEYLESS_ALLOWED_SUBJECTS.split(',')
+            .map((value) => value.trim())
+            .filter(Boolean),
+          ...(env.KEYLESS_REKOR_PUBLIC_KEY && env.KEYLESS_REKOR_LOG_ID
+            ? {
+                rekor_public_key_pem: readFileSync(env.KEYLESS_REKOR_PUBLIC_KEY, 'utf8'),
+                rekor_log_id: env.KEYLESS_REKOR_LOG_ID,
+              }
+            : {}),
+        }
+      : undefined;
   const reclamationWriteGate = new GraphWriteGate();
   const registryCore = buildRegistryCore({
     graph_backend: env.REGISTRY_GRAPH_BACKEND,
@@ -172,27 +192,7 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
     ...(env.LLM_VALIDATOR_API_KEY ? { llm_validator_api_key: env.LLM_VALIDATOR_API_KEY } : {}),
     ...(env.LLM_VALIDATOR_JSON_MODE ? { llm_validator_json_mode: true } : {}),
     ...(env.SHACL_RUNTIME_TOKEN ? { shacl_runtime_token: env.SHACL_RUNTIME_TOKEN } : {}),
-    ...(env.KEYLESS_TRUSTED_ROOTS && env.KEYLESS_ALLOWED_ISSUERS && env.KEYLESS_ALLOWED_SUBJECTS
-      ? {
-          keyless: {
-            trusted_root_pems: env.KEYLESS_TRUSTED_ROOTS.split(',')
-              .map((entry) => readFileSync(entry.trim(), 'utf8'))
-              .filter((pem) => pem.includes('BEGIN CERTIFICATE')),
-            allowed_issuers: env.KEYLESS_ALLOWED_ISSUERS.split(',')
-              .map((value) => value.trim())
-              .filter(Boolean),
-            allowed_subject_patterns: env.KEYLESS_ALLOWED_SUBJECTS.split(',')
-              .map((value) => value.trim())
-              .filter(Boolean),
-            ...(env.KEYLESS_REKOR_PUBLIC_KEY && env.KEYLESS_REKOR_LOG_ID
-              ? {
-                  rekor_public_key_pem: readFileSync(env.KEYLESS_REKOR_PUBLIC_KEY, 'utf8'),
-                  rekor_log_id: env.KEYLESS_REKOR_LOG_ID,
-                }
-              : {}),
-          },
-        }
-      : {}),
+    ...(keylessTrustPolicy ? { keyless: keylessTrustPolicy } : {}),
     ...(env.TRANSPARENCY_APPEND_LOG_ID ? { transparency_append_log_id: env.TRANSPARENCY_APPEND_LOG_ID } : {}),
     ...(env.TESSERA_LOG_PUBLIC_KEY ? { tessera_log_public_key_pem: env.TESSERA_LOG_PUBLIC_KEY } : {}),
     ...(env.TESSERA_LOG_NOTE_VERIFIER ? { tessera_log_note_verifier: env.TESSERA_LOG_NOTE_VERIFIER } : {}),
@@ -290,6 +290,7 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
     ),
     reclamation_approval_policy_resolver: resolveReclamationApprovalPolicy,
     reclamation_approval_key_resolver: resolveReclamationApprovalKey,
+    ...(keylessTrustPolicy ? { keyless: keylessTrustPolicy } : {}),
     graph: buildGraphStore({
       backend: env.TIME_AWARE_GRAPH_BACKEND,
       ...(env.TIME_AWARE_GRAPH_STATE_FILE ? { state_file: env.TIME_AWARE_GRAPH_STATE_FILE } : {}),

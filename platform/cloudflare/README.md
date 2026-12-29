@@ -118,6 +118,14 @@ each against its own wrangler config, covering:
   (`DATABASE_URL=d1://…` — API keys, audit). No Cloudflare API token, no REST
   proxy, no Postgres. The Node services pass no overrides and keep the REST
   lane.
+- **Writer coordination across isolates.** `wrangler.api.toml` sets
+  `WRITE_GATE_LEASE_ENABLED=true`, so wrapped graph/CAS mutations and guarded
+  reclamation deletion take an exclusive `write_gate_leases` lease row in the
+  shared D1 database (atomic `INSERT ... ON CONFLICT ... RETURNING` /
+  owner-checked `UPDATE`/`DELETE`, heartbeat renewed). This serializes
+  cooperating Worker isolates and API replicas; direct out-of-band D1/R2
+  writers and lease TTL/clock assumptions remain outside that cooperative
+  fence.
 - **D1 semantics.** The binding client implements the shared `D1ClientLike`
   seam: single statements for reads/writes, `batch` for the transactional
   path. D1 has no interactive transactions, which is why the migrator applies

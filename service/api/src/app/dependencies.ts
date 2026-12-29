@@ -18,6 +18,7 @@ import { buildTimeAwareCore } from '../../../registry/application/time-aware/bui
 import { FsCasArtifactStore } from '../../../registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import type { Env } from '../infrastructure/config/env.js';
 import { createDbProvider } from '../infrastructure/persistence/db-provider.js';
+import { SqlGraphWriteLease } from '../infrastructure/persistence/sql-graph-write-lease.js';
 import { buildGraphStore } from '../infrastructure/registry/graph-backend-factory.js';
 import { GraphAgentRegistry } from '../infrastructure/registry/graph-agent-registry.js';
 import { GraphRegistrySearch } from '../infrastructure/registry/graph-registry-search.js';
@@ -157,7 +158,17 @@ export function buildAppDependencies(env: Env, overrides: AppDependencyOverrides
             : {}),
         }
       : undefined;
-  const reclamationWriteGate = new GraphWriteGate();
+  const reclamationWriteGate = new GraphWriteGate(
+    env.WRITE_GATE_LEASE_ENABLED
+      ? {
+          distributed_lease: new SqlGraphWriteLease(dbProvider),
+          lease_key: env.WRITE_GATE_LEASE_KEY,
+          lease_ttl_ms: env.WRITE_GATE_LEASE_TTL_MS,
+          lease_acquire_timeout_ms: env.WRITE_GATE_LEASE_ACQUIRE_TIMEOUT_MS,
+          lease_retry_ms: env.WRITE_GATE_LEASE_RETRY_MS,
+        }
+      : {},
+  );
   const registryCore = buildRegistryCore({
     graph_backend: env.REGISTRY_GRAPH_BACKEND,
     write_gate: reclamationWriteGate,

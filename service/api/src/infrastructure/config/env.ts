@@ -160,6 +160,27 @@ const EnvSchema = z.object({
   TIME_AWARE_SPARQL_USERNAME: z.string().optional(),
   TIME_AWARE_SPARQL_PASSWORD: z.string().optional(),
   TIME_AWARE_OBJECTS_DIR: z.string().default('../../data/registry/objects'),
+  // Optional storage-backed GraphWriteGate lease. When enabled, wrapped
+  // registry/time-aware graph mutations, CAS puts, and exclusive reclamation
+  // deletion serialize across independent API processes/Worker isolates that
+  // share the SQL database. Disabled by default (in-process gate only).
+  WRITE_GATE_LEASE_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => value === 'true'),
+  WRITE_GATE_LEASE_KEY: z
+    .string()
+    .min(1)
+    .max(200)
+    .default('signet:graph-write-gate'),
+  WRITE_GATE_LEASE_TTL_MS: z.coerce.number().int().min(100).max(600_000).default(30_000),
+  WRITE_GATE_LEASE_ACQUIRE_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(600_000)
+    .default(30_000),
+  WRITE_GATE_LEASE_RETRY_MS: z.coerce.number().int().min(1).max(10_000).default(25),
 
   // Rate limiting. When REDIS_URL is set, the limiter is distributed across
   // replicas via Redis; otherwise it falls back to an in-memory store (dev).

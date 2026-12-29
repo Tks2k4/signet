@@ -771,6 +771,26 @@
         }
       }
     },
+    "workspaceExpiry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "apiKeySecretRef": {
+          "type": "string"
+        }
+      }
+    },
     "webhookDelivery": {
       "type": "object",
       "additionalProperties": false,

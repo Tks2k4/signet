@@ -86,6 +86,32 @@ function parseRevalidationBooleanFlag(value: unknown, name: string): boolean {
 
 export type WebhookRunResult = Awaited<ReturnType<ReturnType<typeof buildAppDependencies>['registryCore']['drainWebhookDeliveries']>>;
 
+export type WorkspaceExpiryRunResult =
+  | { status: 'disabled' }
+  | Awaited<ReturnType<ReturnType<typeof buildAppDependencies>['timeAwareCore']['expireDueWorkspaces']>>;
+
+// Opt-in scheduled workspace lifecycle expiry sweep. Disabled unless
+// WORKSPACE_EXPIRY_ENABLED=true; limit comes from WORKSPACE_EXPIRY_LIMIT
+// (1..200, default 50). Uses the same bounded core seam as the k8s CronJob's
+// POST /v1/time-aware/workspaces/expire-due call.
+export async function runScheduledWorkspaceExpiry(env: Bindings): Promise<WorkspaceExpiryRunResult> {
+  const enabled = parseRevalidationBooleanFlag(
+    env.WORKSPACE_EXPIRY_ENABLED,
+    'WORKSPACE_EXPIRY_ENABLED',
+  );
+  if (!enabled) return { status: 'disabled' };
+  const rawLimit = env.WORKSPACE_EXPIRY_LIMIT;
+  const limitValue = Number(rawLimit === undefined || rawLimit === '' ? 50 : rawLimit);
+  if (!Number.isSafeInteger(limitValue) || limitValue < 1 || limitValue > 200) {
+    throw new Error(`invalid WORKSPACE_EXPIRY_LIMIT: ${String(rawLimit)}`);
+  }
+  const deps = await getDeps(env);
+  return await deps.timeAwareCore.expireDueWorkspaces({
+    author: 'workspace-expiry-cron',
+    limit: limitValue,
+  });
+}
+
 // Scheduled re-validation/recertification (the k8s lane runs the same
 // create→execute flow from a CronJob over HTTP; on Workers the handler drives
 // the use case in-process, so no API key or loopback request is involved).
@@ -192,8 +218,11 @@ export default {
     const webhooks = runScheduledWebhookDelivery(env).then((result) => {
       console.log(JSON.stringify({ event: 'webhook_cron', ...result }));
     });
-    // Promise.all preserves cron-failure visibility: either lane rejecting
+    const workspaceExpiry = runScheduledWorkspaceExpiry(env).then((result) => {
+      console.log(JSON.stringify({ event: 'workspace_expiry_cron', ...result }));
+    });
+    // Promise.all preserves cron-failure visibility: any lane rejecting
     // rejects the scheduled invocation (the platform can retry it).
-    ctx.waitUntil(Promise.all([revalidation, webhooks]));
+    ctx.waitUntil(Promise.all([revalidation, webhooks, workspaceExpiry]));
   },
 };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,6 +13,8 @@ import { JsonFileGraphStore } from '../../../../service/registry/domain/signet/d
 import type { ArtifactStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/artifact-store.js';
 import {
   artifactBlobUrn,
+  artifactManifestUrn,
+  commitUrn,
   gcJobExecutionUrn,
   gcJobReclamationApprovalUrn,
   gcJobReclamationUrn,
@@ -5876,6 +5879,356 @@ describe('time-aware registry core', () => {
             blocker.blocker_kind === 'WORKSPACE' && blocker.blocker.urn === past.value.urn,
         ),
       ).toBe(false);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('computes manifest-first commit and manifest blob diffs', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-diff-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+
+      const baseManifest = await core.createArtifactManifest({
+        manifest_id: 'm-base',
+        author: 'alice',
+        artifact_blobs: [
+          { content: 'same', encoding: 'utf8', original_path: 'same.txt' },
+          { content: 'v1', encoding: 'utf8', original_path: 'file.txt' },
+          { content: 'gone', encoding: 'utf8', original_path: 'gone.txt' },
+          { content: 'untracked-base', encoding: 'utf8' },
+        ],
+      });
+      const targetManifest = await core.createArtifactManifest({
+        manifest_id: 'm-target',
+        author: 'alice',
+        artifact_blobs: [
+          { content: 'same', encoding: 'utf8', original_path: 'same.txt' },
+          { content: 'v2', encoding: 'utf8', original_path: 'file.txt' },
+          { content: 'new', encoding: 'utf8', original_path: 'new.txt' },
+          { content: 'untracked-target', encoding: 'utf8' },
+        ],
+      });
+      const c0 = await core.createCommit({
+        commit_id: 'c0',
+        author: 'alice',
+        message: 'base',
+        manifest_urns: [baseManifest.value.urn],
+        transaction_time: '2026-03-01T00:00:00Z',
+        valid_from: '2026-03-01T00:00:00Z',
+      });
+      const c1 = await core.createCommit({
+        commit_id: 'c1',
+        author: 'alice',
+        message: 'target',
+        parent_commit_urns: [c0.value.urn],
+        manifest_urns: [targetManifest.value.urn],
+        transaction_time: '2026-03-05T00:00:00Z',
+        valid_from: '2026-03-05T00:00:00Z',
+      });
+      const merge = await core.createCommit({
+        commit_id: 'merge',
+        author: 'alice',
+        message: 'merge',
+        parent_commit_urns: [c0.value.urn, c1.value.urn],
+        manifest_urns: [baseManifest.value.urn],
+      });
+
+      const sha = (content: string) => createHash('sha256').update(content).digest('hex');
+      const blob = (content: string) => `urn:sg:artifact-blob:sha256:${sha(content)}`;
+
+      const diff = await core.getCommitDiff({ commit_urn: c1.value.urn });
+      expect(diff).not.toBeNull();
+      expect(diff!.commit.urn).toBe(c1.value.urn);
+      expect(diff!.base_commit?.urn).toBe(c0.value.urn);
+      expect(diff!.manifests.added.map((item) => item.urn)).toEqual([
+        artifactManifestUrn('m-target'),
+      ]);
+      expect(diff!.manifests.removed.map((item) => item.urn)).toEqual([
+        artifactManifestUrn('m-base'),
+      ]);
+      expect(diff!.manifests.changed).toEqual([]);
+      expect(diff!.manifests.unchanged).toEqual([]);
+      expect(diff!.blobs.added.map((item) => item.urn).sort()).toEqual(
+        [blob('new'), blob('untracked-target')].sort(),
+      );
+      expect(diff!.blobs.removed.map((item) => item.urn).sort()).toEqual(
+        [blob('gone'), blob('untracked-base')].sort(),
+      );
+      expect(diff!.blobs.unchanged.map((item) => item.urn)).toEqual([blob('same')]);
+      expect(diff!.blobs.changed).toHaveLength(1);
+      expect(diff!.blobs.changed[0]).toMatchObject({
+        original_path: 'file.txt',
+        before: { urn: blob('v1') },
+        after: { urn: blob('v2') },
+      });
+
+      const rootDiff = await core.getCommitDiff({ commit_urn: c0.value.urn });
+      expect(rootDiff).toMatchObject({
+        base_commit: null,
+        manifests: {
+          added: [{ urn: artifactManifestUrn('m-base') }],
+          removed: [],
+          changed: [],
+          unchanged: [],
+        },
+      });
+      expect(rootDiff!.blobs.added).toHaveLength(4);
+      expect(rootDiff!.blobs.changed).toEqual([]);
+
+      await expect(
+        core.getCommitDiff({
+          commit_urn: c1.value.urn,
+          base_commit_urn: baseManifest.value.urn,
+        }),
+      ).rejects.toMatchObject({ code: 'COMMIT_BASE_NOT_FOUND' });
+      await expect(
+        core.getCommitDiff({
+          commit_urn: c1.value.urn,
+          base_commit_urn: commitUrn('missing'),
+        }),
+      ).rejects.toMatchObject({ code: 'COMMIT_BASE_NOT_FOUND' });
+      await expect(
+        core.getCommitDiff({ commit_urn: commitUrn('missing') }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getCommitDiff({
+          commit_urn: c1.value.urn,
+          transaction_as_of: '2026-03-04T00:00:00Z',
+        }),
+      ).resolves.toBeNull();
+
+      await expect(
+        core.getCommitDiff({ commit_urn: merge.value.urn }),
+      ).rejects.toMatchObject({ code: 'COMMIT_DIFF_BASE_REQUIRED' });
+      const mergeDiff = await core.getCommitDiff({
+        commit_urn: merge.value.urn,
+        base_commit_urn: c0.value.urn,
+      });
+      expect(mergeDiff).toMatchObject({
+        base_commit: { urn: c0.value.urn },
+        manifests: { added: [], removed: [], changed: [], unchanged: [{ urn: artifactManifestUrn('m-base') }] },
+      });
+      expect(mergeDiff!.blobs.added).toEqual([]);
+      expect(mergeDiff!.blobs.removed).toEqual([]);
+      expect(mergeDiff!.blobs.changed).toEqual([]);
+
+      const manifestDiff = await core.getArtifactManifestDiff({
+        manifest_urn: targetManifest.value.urn,
+        base_manifest_urn: baseManifest.value.urn,
+      });
+      expect(manifestDiff).not.toBeNull();
+      expect(manifestDiff!.manifest.urn).toBe(artifactManifestUrn('m-target'));
+      expect(manifestDiff!.base_manifest?.urn).toBe(artifactManifestUrn('m-base'));
+      expect(manifestDiff!.blobs.added.map((item) => item.urn).sort()).toEqual(
+        [blob('new'), blob('untracked-target')].sort(),
+      );
+      expect(manifestDiff!.blobs.removed.map((item) => item.urn).sort()).toEqual(
+        [blob('gone'), blob('untracked-base')].sort(),
+      );
+      expect(manifestDiff!.blobs.unchanged.map((item) => item.urn)).toEqual([blob('same')]);
+      expect(manifestDiff!.blobs.changed).toMatchObject([
+        { original_path: 'file.txt', before: { urn: blob('v1') }, after: { urn: blob('v2') } },
+      ]);
+
+      const manifestBaseline = await core.getArtifactManifestDiff({
+        manifest_urn: targetManifest.value.urn,
+      });
+      expect(manifestBaseline!.base_manifest).toBeNull();
+      expect(manifestBaseline!.blobs.added).toHaveLength(4);
+      expect(manifestBaseline!.blobs.removed).toEqual([]);
+
+      const manifestSelf = await core.getArtifactManifestDiff({
+        manifest_urn: targetManifest.value.urn,
+        base_manifest_urn: targetManifest.value.urn,
+      });
+      expect(manifestSelf!.blobs.added).toEqual([]);
+      expect(manifestSelf!.blobs.removed).toEqual([]);
+      expect(manifestSelf!.blobs.changed).toEqual([]);
+      expect(manifestSelf!.blobs.unchanged).toHaveLength(4);
+
+      await expect(
+        core.getArtifactManifestDiff({
+          manifest_urn: artifactManifestUrn('missing'),
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        core.getArtifactManifestDiff({
+          manifest_urn: targetManifest.value.urn,
+          base_manifest_urn: commitUrn('c0'),
+        }),
+      ).rejects.toMatchObject({ code: 'ARTIFACT_MANIFEST_BASE_NOT_FOUND' });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('sweeps due active workspaces in deterministic bounded order with append-only history', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'time-aware-workspace-sweep-'));
+    try {
+      const graph = new InMemoryGraphStore();
+      const cas = new FsCasArtifactStore(path.join(tmp, 'objects'));
+      const core = buildTimeAwareCore({ graph, cas }).service;
+      const c0 = await core.createCommit({ commit_id: 'c0', author: 'alice', message: 'base' });
+
+      const early = await core.createWorkspace({
+        workspace_id: 'due-early',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+        expires_at: '2000-01-01T00:00:00Z',
+      });
+      const late = await core.createWorkspace({
+        workspace_id: 'due-late',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+        expires_at: '2000-02-01T00:00:00Z',
+      });
+      const future = await core.createWorkspace({
+        workspace_id: 'future',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+        expires_at: '2999-01-01T00:00:00Z',
+      });
+      const noExpiry = await core.createWorkspace({
+        workspace_id: 'no-expiry',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+      });
+      const promoted = await core.createWorkspace({
+        workspace_id: 'promoted-due',
+        base_commit_urn: c0.value.urn,
+        owner: 'alice',
+        expires_at: '2000-01-01T00:00:00Z',
+      });
+      await core.transitionWorkspace({
+        workspace_id: 'promoted-due',
+        status: 'promoted',
+        author: 'bob',
+        expected_version: 1,
+      });
+      const malformedUrn = workspaceUrn('malformed-expiry');
+      await graph.upsertNode({
+        urn: malformedUrn,
+        entity_type: 'WORKSPACE',
+        properties: {
+          workspace_id: 'malformed-expiry',
+          owner: 'alice',
+          status: 'active',
+          pointer_version: 1,
+          expires_at: 'not-a-date',
+        },
+      });
+      await graph.upsertEdge({
+        from_urn: malformedUrn,
+        to_urn: c0.value.urn,
+        predicate: 'sg:basedOnCommit',
+        properties: {},
+      });
+
+      await expect(
+        core.expireDueWorkspaces({ author: 'sweeper', as_of: 'not-a-date' }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.expireDueWorkspaces({ author: 'sweeper', limit: 0 }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.expireDueWorkspaces({ author: 'sweeper', limit: 201 }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+      await expect(
+        core.expireDueWorkspaces({ author: '' }),
+      ).rejects.toMatchObject({ code: 'TIME_AWARE_TEMPORAL_INVALID' });
+
+      const first = await core.expireDueWorkspaces({
+        author: 'sweeper',
+        as_of: '2026-01-01T00:00:00Z',
+        limit: 1,
+      });
+      expect(first).toMatchObject({
+        as_of: '2026-01-01T00:00:00Z',
+        limit: 1,
+        due_count: 2,
+        expired_count: 1,
+        skipped_count: 0,
+        has_more: true,
+      });
+      expect(first.expired.map((entry) => entry.workspace.urn)).toEqual([early.value.urn]);
+      expect(first.expired[0]).toMatchObject({
+        pointer_version: 2,
+        changed: true,
+        workspace: {
+          properties: { status: 'expired', pointer_version: 2 },
+        },
+        history_entry: {
+          urn: 'urn:sg:pointer-history:workspace:due-early:v2',
+          properties: {
+            operation: 'transition',
+            previous_status: 'active',
+            status: 'expired',
+            author: 'sweeper',
+          },
+        },
+      });
+
+      const second = await core.expireDueWorkspaces({
+        author: 'sweeper',
+        as_of: '2026-01-01T00:00:00Z',
+        limit: 1,
+      });
+      expect(second).toMatchObject({
+        due_count: 1,
+        expired_count: 1,
+        skipped_count: 0,
+        has_more: false,
+      });
+      expect(second.expired.map((entry) => entry.workspace.urn)).toEqual([late.value.urn]);
+
+      const replay = await core.expireDueWorkspaces({
+        author: 'sweeper',
+        as_of: '2026-01-01T00:00:00Z',
+      });
+      expect(replay).toMatchObject({
+        due_count: 0,
+        expired_count: 0,
+        skipped_count: 0,
+        has_more: false,
+        expired: [],
+        skipped: [],
+      });
+
+      await expect(core.getWorkspace({ workspace_urn: early.value.urn })).resolves.toMatchObject({
+        properties: { status: 'expired', pointer_version: 2 },
+      });
+      await expect(core.getWorkspace({ workspace_urn: late.value.urn })).resolves.toMatchObject({
+        properties: { status: 'expired', pointer_version: 2 },
+      });
+      await expect(core.getWorkspaceHistory({ workspace_urn: late.value.urn })).resolves.toMatchObject({
+        pointer_version: 2,
+        history: [
+          { properties: { pointer_version: 1, status: 'active' } },
+          { properties: { pointer_version: 2, status: 'expired' } },
+        ],
+      });
+      await expect(core.getWorkspace({ workspace_urn: future.value.urn })).resolves.toMatchObject({
+        properties: { status: 'active' },
+      });
+      await expect(core.getWorkspace({ workspace_urn: noExpiry.value.urn })).resolves.toMatchObject({
+        properties: { status: 'active' },
+      });
+      await expect(core.getWorkspace({ workspace_urn: promoted.value.urn })).resolves.toMatchObject({
+        properties: { status: 'promoted', pointer_version: 2 },
+      });
+      await expect(core.getWorkspace({ workspace_urn: malformedUrn })).resolves.toMatchObject({
+        properties: { status: 'active', expires_at: 'not-a-date' },
+      });
+
+      const futureSweep = await core.expireDueWorkspaces({
+        author: 'sweeper',
+        as_of: '3000-01-01T00:00:00Z',
+      });
+      expect(futureSweep.expired.map((entry) => entry.workspace.urn)).toEqual([future.value.urn]);
+      expect(futureSweep.due_count).toBe(1);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

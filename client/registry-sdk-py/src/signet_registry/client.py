@@ -484,6 +484,25 @@ class RegistryClient:
             ),
         )
 
+    def get_commit_diff(
+        self,
+        commit_id: str,
+        *,
+        base_commit_id: Optional[str] = None,
+        valid_at: Optional[str] = None,
+        transaction_as_of: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._get_json(
+            f"/v1/time-aware/commits/{_segment(commit_id)}/diff",
+            _without_none(
+                {
+                    "base_commit_id": base_commit_id,
+                    "valid_at": valid_at,
+                    "transaction_as_of": transaction_as_of,
+                }
+            ),
+        )
+
     def list_refs(
         self,
         *,
@@ -614,6 +633,17 @@ class RegistryClient:
     def get_artifact_manifest(self, manifest_id: str) -> dict[str, Any]:
         return self._get_json(f"/v1/time-aware/manifests/{_segment(manifest_id)}")
 
+    def get_artifact_manifest_diff(
+        self,
+        manifest_id: str,
+        *,
+        base_manifest_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._get_json(
+            f"/v1/time-aware/manifests/{_segment(manifest_id)}/diff",
+            _without_none({"base_manifest_id": base_manifest_id}),
+        )
+
     def list_retention_roots(self) -> dict[str, Any]:
         return self._get_json("/v1/time-aware/retention-roots")
 
@@ -669,6 +699,332 @@ class RegistryClient:
     def list_gc_job_reclamation_approvals(self, job_id: str) -> dict[str, Any]:
         return self._get_json(
             f"/v1/time-aware/gc-jobs/{_segment(job_id)}/reclamation-approvals"
+        )
+
+    # ---- Time-aware writes (opt-in; require an API token with time-aware:write) ----
+
+    def create_artifact_manifest(
+        self,
+        manifest_id: str,
+        author: str,
+        artifact_blobs: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/manifests",
+            {
+                "manifest_id": manifest_id,
+                "author": author,
+                "artifact_blobs": artifact_blobs,
+            },
+        )
+
+    def create_commit(
+        self,
+        commit_id: str,
+        author: str,
+        message: str,
+        *,
+        parent_commit_urns: Optional[list[str]] = None,
+        manifest_urns: Optional[list[str]] = None,
+        ontology_version: Optional[str] = None,
+        validation_rules_version: Optional[str] = None,
+        transaction_time: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/commits",
+            _without_none(
+                {
+                    "commit_id": commit_id,
+                    "author": author,
+                    "message": message,
+                    "parent_commit_urns": parent_commit_urns,
+                    "manifest_urns": manifest_urns,
+                    "ontology_version": ontology_version,
+                    "validation_rules_version": validation_rules_version,
+                    "transaction_time": transaction_time,
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                }
+            ),
+        )
+
+    def create_retention_root(
+        self,
+        root_id: str,
+        root_kind: str,
+        *,
+        description: Optional[str] = None,
+        commit_urns: Optional[list[str]] = None,
+        blob_urns: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/retention-roots",
+            _without_none(
+                {
+                    "root_id": root_id,
+                    "root_kind": root_kind,
+                    "description": description,
+                    "commit_urns": commit_urns,
+                    "blob_urns": blob_urns,
+                }
+            ),
+        )
+
+    def create_ref(
+        self,
+        ref_name: str,
+        commit_urn: str,
+        author: str,
+        *,
+        transaction_time: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/refs",
+            _without_none(
+                {
+                    "ref_name": ref_name,
+                    "commit_urn": commit_urn,
+                    "author": author,
+                    "transaction_time": transaction_time,
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                }
+            ),
+        )
+
+    def move_ref(
+        self,
+        ref_name: str,
+        commit_urn: str,
+        author: str,
+        expected_version: int,
+        *,
+        transaction_time: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            f"/v1/time-aware/refs/{_segment(ref_name)}/move",
+            _without_none(
+                {
+                    "commit_urn": commit_urn,
+                    "author": author,
+                    "expected_version": expected_version,
+                    "transaction_time": transaction_time,
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                }
+            ),
+        )
+
+    def create_tag(
+        self,
+        tag_name: str,
+        commit_urn: str,
+        author: str,
+        *,
+        immutable_reason: Optional[str] = None,
+        transaction_time: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/tags",
+            _without_none(
+                {
+                    "tag_name": tag_name,
+                    "commit_urn": commit_urn,
+                    "author": author,
+                    "immutable_reason": immutable_reason,
+                    "transaction_time": transaction_time,
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                }
+            ),
+        )
+
+    def create_workspace(
+        self,
+        workspace_id: str,
+        base_commit_urn: str,
+        owner: str,
+        *,
+        expires_at: Optional[str] = None,
+        promotion_path: Optional[str] = None,
+        transaction_time: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/workspaces",
+            _without_none(
+                {
+                    "workspace_id": workspace_id,
+                    "base_commit_urn": base_commit_urn,
+                    "owner": owner,
+                    "expires_at": expires_at,
+                    "promotion_path": promotion_path,
+                    "transaction_time": transaction_time,
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                }
+            ),
+        )
+
+    def create_draft_workspace_from_ref(
+        self,
+        ref_name: str,
+        workspace_id: str,
+        owner: str,
+        *,
+        expires_at: Optional[str] = None,
+        promotion_path: Optional[str] = None,
+        transaction_time: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            f"/v1/time-aware/refs/{_segment(ref_name)}/workspaces/{_segment(workspace_id)}/draft",
+            _without_none(
+                {
+                    "owner": owner,
+                    "expires_at": expires_at,
+                    "promotion_path": promotion_path,
+                    "transaction_time": transaction_time,
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                }
+            ),
+        )
+
+    def transition_workspace(
+        self,
+        workspace_id: str,
+        status: str,
+        author: str,
+        expected_version: int,
+        *,
+        promotion_path: Optional[str] = None,
+        transaction_time: Optional[str] = None,
+        valid_from: Optional[str] = None,
+        valid_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            f"/v1/time-aware/workspaces/{_segment(workspace_id)}/transition",
+            _without_none(
+                {
+                    "status": status,
+                    "author": author,
+                    "expected_version": expected_version,
+                    "promotion_path": promotion_path,
+                    "transaction_time": transaction_time,
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                }
+            ),
+        )
+
+    def expire_due_workspaces(
+        self,
+        author: str,
+        *,
+        as_of: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/workspaces/expire-due",
+            _without_none({"author": author, "as_of": as_of, "limit": limit}),
+        )
+
+    def create_gc_job(
+        self,
+        job_id: str,
+        author: str,
+        retention_root_ids: list[str],
+        *,
+        grace_period_days: Optional[int] = None,
+        reclamation_approval_required: Optional[bool] = None,
+        reclamation_approval_quorum: Optional[int] = None,
+        reclamation_approval_policy_id: Optional[str] = None,
+        reclamation_approval_policy_version: Optional[str] = None,
+        reclamation_approval_require_signatures: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            "/v1/time-aware/gc-jobs",
+            _without_none(
+                {
+                    "job_id": job_id,
+                    "author": author,
+                    "retention_root_ids": retention_root_ids,
+                    "grace_period_days": grace_period_days,
+                    "reclamation_approval_required": reclamation_approval_required,
+                    "reclamation_approval_quorum": reclamation_approval_quorum,
+                    "reclamation_approval_policy_id": reclamation_approval_policy_id,
+                    "reclamation_approval_policy_version": reclamation_approval_policy_version,
+                    "reclamation_approval_require_signatures": reclamation_approval_require_signatures,
+                }
+            ),
+        )
+
+    def execute_gc_job(self, job_id: str, author: str) -> dict[str, Any]:
+        return self._post_json(
+            f"/v1/time-aware/gc-jobs/{_segment(job_id)}/execute",
+            {"author": author},
+        )
+
+    def replan_gc_job(
+        self, job_id: str, author: str, expected_version: int
+    ) -> dict[str, Any]:
+        return self._post_json(
+            f"/v1/time-aware/gc-jobs/{_segment(job_id)}/replan",
+            {"author": author, "expected_version": expected_version},
+        )
+
+    def submit_gc_job_reclamation_approval(
+        self,
+        job_id: str,
+        author: str,
+        decision: str,
+        expected_execution_version: int,
+        expected_plan_digest: str,
+        *,
+        note: Optional[str] = None,
+        signature: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            f"/v1/time-aware/gc-jobs/{_segment(job_id)}/reclamation-approvals",
+            _without_none(
+                {
+                    "author": author,
+                    "decision": decision,
+                    "expected_execution_version": expected_execution_version,
+                    "expected_plan_digest": expected_plan_digest,
+                    "note": note,
+                    "signature": dict(signature) if signature is not None else None,
+                }
+            ),
+        )
+
+    def reclaim_gc_job(
+        self,
+        job_id: str,
+        author: str,
+        expected_execution_version: int,
+        expected_plan_digest: str,
+        confirm_job_id: str,
+    ) -> dict[str, Any]:
+        return self._post_json(
+            f"/v1/time-aware/gc-jobs/{_segment(job_id)}/reclaim",
+            {
+                "author": author,
+                "expected_execution_version": expected_execution_version,
+                "expected_plan_digest": expected_plan_digest,
+                "confirm_job_id": confirm_job_id,
+            },
         )
 
     def get_attention(

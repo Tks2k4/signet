@@ -50,11 +50,13 @@ AWS SDK picks up the web-identity credentials automatically. There are no
   `witness-gossip-api-key` (a registry API key with transparency write scope;
   only needed when `witnessGossip.enabled`).
 
-The `revalidation` and `webhookDelivery` CronJobs are the exceptions: they
-read operator credentials from **separate in-namespace Secrets** named by
-their `apiKeySecretRef` values (keys `revalidation-api-key` /
-`webhook-api-key`), not the release secret. Mint their keys with
-`npm run create-api-key`; the revalidation key must carry
+The `revalidation`, `webhookDelivery`, and `workspaceExpiry` CronJobs are the
+exceptions: they read operator credentials from **separate in-namespace
+Secrets** named by their `apiKeySecretRef` values (keys
+`revalidation-api-key` / `webhook-api-key` /
+`workspace-expiry-api-key`), not the release secret. Mint their keys with
+`npm run create-api-key`; the `workspaceExpiry` key must carry
+`time-aware:write` (legacy `write`/`lifecycle` keys also work); the revalidation key must carry
 `revalidation:write` (legacy `write`/`lifecycle` keys also work, and
 `revalidation.mode: recertify` should use a key you intend to have lifecycle
 renewal authority; when namespace enforcement is enabled, candidates are

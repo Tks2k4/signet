@@ -82,6 +82,41 @@ export const WorkspaceHistoryOutputSchema = z.object({
   history: z.array(TimeAwareSummarySchema),
 });
 
+export const ExpireDueWorkspacesInputSchema = z
+  .object({
+    author: wellFormedText(200),
+    as_of: wellFormedText(100).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const WorkspaceExpiryEntrySchema = z.object({
+  workspace: TimeAwareSummarySchema,
+  pointer_version: z.number().int().positive(),
+  changed: z.boolean(),
+  history_entry: TimeAwareSummarySchema,
+});
+
+export const WorkspaceExpirySkipSchema = z.object({
+  workspace: TimeAwareSummarySchema,
+  code: z.string(),
+  message: z.string(),
+});
+
+export const ExpireDueWorkspacesOutputSchema = z.object({
+  as_of: z.string(),
+  limit: z.number().int().min(1).max(200),
+  scanned_count: z.number().int().min(0),
+  due_count: z.number().int().min(0),
+  expired_count: z.number().int().min(0),
+  skipped_count: z.number().int().min(0),
+  has_more: z.boolean(),
+  expired: z.array(WorkspaceExpiryEntrySchema),
+  skipped: z.array(WorkspaceExpirySkipSchema),
+});
+
 export type TransitionWorkspaceInput = z.infer<typeof TransitionWorkspaceInputSchema>;
 export type TransitionWorkspaceOutput = z.infer<typeof TransitionWorkspaceOutputSchema>;
 export type WorkspaceHistoryOutput = z.infer<typeof WorkspaceHistoryOutputSchema>;
+export type ExpireDueWorkspacesInput = z.infer<typeof ExpireDueWorkspacesInputSchema>;
+export type ExpireDueWorkspacesOutput = z.infer<typeof ExpireDueWorkspacesOutputSchema>;

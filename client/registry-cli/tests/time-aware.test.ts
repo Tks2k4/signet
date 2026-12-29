@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 import {
   HttpRegistryOperatorApiClient,
@@ -109,6 +112,27 @@ describe('time-aware CLI parsing', () => {
       action: 'commits-get',
       args: { 'commit-id': 'c1', 'valid-at': '2026-03-03T00:00:00Z' },
     });
+    expect(
+      parseArgs([
+        'time-aware',
+        'commits',
+        'diff',
+        '--commit-id',
+        'c1',
+        '--base-commit-id',
+        'c0',
+        '--valid-at',
+        '2026-03-03T00:00:00Z',
+      ]),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'commits-diff',
+      args: {
+        'commit-id': 'c1',
+        'base-commit-id': 'c0',
+        'valid-at': '2026-03-03T00:00:00Z',
+      },
+    });
     expect(parseArgs(['time-aware', 'refs', 'list', '--commit-urn', 'urn:sg:commit:c1'])).toEqual({
       group: 'time-aware',
       action: 'refs-list',
@@ -187,6 +211,77 @@ describe('time-aware CLI parsing', () => {
       action: 'manifests-get',
       args: { 'manifest-id': 'manifest-1' },
     });
+    expect(
+      parseArgs([
+        'time-aware',
+        'manifests',
+        'diff',
+        '--manifest-id',
+        'manifest-2',
+        '--base-manifest-id',
+        'manifest-1',
+      ]),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'manifests-diff',
+      args: { 'manifest-id': 'manifest-2', 'base-manifest-id': 'manifest-1' },
+    });
+    expect(
+      parseArgs([
+        'time-aware',
+        'commits',
+        'create',
+        '--file',
+        'commit.json',
+        '--api-token',
+        'agk_x',
+      ]),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'commits-create',
+      args: { file: 'commit.json', 'api-token': 'agk_x' },
+    });
+    expect(
+      parseArgs([
+        'time-aware',
+        'workspaces',
+        'draft',
+        '--ref-name',
+        'main',
+        '--workspace-id',
+        'ws-1',
+        '--file',
+        'draft.json',
+        '--api-token',
+        'agk_x',
+      ]),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'workspaces-draft',
+      args: {
+        'ref-name': 'main',
+        'workspace-id': 'ws-1',
+        file: 'draft.json',
+        'api-token': 'agk_x',
+      },
+    });
+    expect(
+      parseArgs([
+        'time-aware',
+        'gc-jobs',
+        'reclamation-approval',
+        '--job-id',
+        'job-1',
+        '--file',
+        'approval.json',
+        '--api-token',
+        'agk_x',
+      ]),
+    ).toEqual({
+      group: 'time-aware',
+      action: 'gc-jobs-reclamation-approval',
+      args: { 'job-id': 'job-1', file: 'approval.json', 'api-token': 'agk_x' },
+    });
     expect(parseArgs(['time-aware', 'gc-jobs', 'get', '--job-id', 'job-1'])).toEqual({
       group: 'time-aware',
       action: 'gc-jobs-get',
@@ -260,6 +355,10 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       transactionAsOf: '2026-03-10T00:00:00Z',
     });
     await client.getCommit('c/1', { validAt: '2026-03-03T00:00:00Z' });
+    await client.getCommitDiff('c/1', {
+      baseCommitId: 'c0',
+      validAt: '2026-03-03T00:00:00Z',
+    });
     await client.listRefs({ commitUrn: 'urn:sg:commit:c1' });
     await client.getRef('main', { validAt: '2026-03-03T00:00:00Z' });
     await client.getRefHistory('refs/main', { transactionAsOf: '2026-03-10T00:00:00Z' });
@@ -270,6 +369,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
     await client.getWorkspaceHistory('team-alpha', { transactionAsOf: '2026-03-10T00:00:00Z' });
     await client.listArtifactManifests();
     await client.getArtifactManifest('manifest/1');
+    await client.getArtifactManifestDiff('manifest/2', { baseManifestId: 'manifest/1' });
     await client.listRetentionRoots();
     await client.analyzeRetentionRoot('root-1', { validAt: '2026-03-03T00:00:00Z' });
     await client.previewGcPlan('root-1', { transactionAsOf: '2026-03-10T00:00:00Z' });
@@ -284,6 +384,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       'https://api.example.test/v1/time-aware/commits',
       'https://api.example.test/v1/time-aware/commits?valid_at=2026-03-03T00%3A00%3A00Z&transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/commits/c%2F1?valid_at=2026-03-03T00%3A00%3A00Z',
+      'https://api.example.test/v1/time-aware/commits/c%2F1/diff?base_commit_id=c0&valid_at=2026-03-03T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/refs?commit_urn=urn%3Asg%3Acommit%3Ac1',
       'https://api.example.test/v1/time-aware/refs/main?valid_at=2026-03-03T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/refs/refs%2Fmain/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
@@ -294,6 +395,7 @@ describe('HttpRegistryOperatorApiClient time-aware reads', () => {
       'https://api.example.test/v1/time-aware/workspaces/team-alpha/history?transaction_as_of=2026-03-10T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/manifests',
       'https://api.example.test/v1/time-aware/manifests/manifest%2F1',
+      'https://api.example.test/v1/time-aware/manifests/manifest%2F2/diff?base_manifest_id=manifest%2F1',
       'https://api.example.test/v1/time-aware/retention-roots',
       'https://api.example.test/v1/time-aware/retention-roots/root-1/analysis?valid_at=2026-03-03T00%3A00%3A00Z',
       'https://api.example.test/v1/time-aware/retention-roots/root-1/gc-plan?transaction_as_of=2026-03-10T00%3A00%3A00Z',
@@ -374,6 +476,16 @@ describe('runTimeAwareCommand', () => {
       payload: { commit: { urn: 'urn:sg:commit:c1', properties: {} } },
     },
     {
+      action: 'commits-diff',
+      args: {
+        'commit-id': 'c1',
+        'base-commit-id': 'c0',
+        'transaction-as-of': '2026-03-10T00:00:00Z',
+      },
+      url: 'https://api.example.test/v1/time-aware/commits/c1/diff?base_commit_id=c0&transaction_as_of=2026-03-10T00%3A00%3A00Z',
+      payload: { commit: { urn: 'urn:sg:commit:c1', properties: {} }, base_commit: null },
+    },
+    {
       action: 'refs-list',
       args: { 'commit-urn': 'urn:sg:commit:c1' },
       url: 'https://api.example.test/v1/time-aware/refs?commit_urn=urn%3Asg%3Acommit%3Ac1',
@@ -440,6 +552,12 @@ describe('runTimeAwareCommand', () => {
         blobs: [],
         included_by_commits: [],
       },
+    },
+    {
+      action: 'manifests-diff',
+      args: { 'manifest-id': 'manifest/2', 'base-manifest-id': 'manifest/1' },
+      url: 'https://api.example.test/v1/time-aware/manifests/manifest%2F2/diff?base_manifest_id=manifest%2F1',
+      payload: { manifest: { urn: 'urn:sg:artifact-manifest:manifest/2', properties: {} }, blobs: [] },
     },
     {
       action: 'retention-roots-list',
@@ -593,6 +711,18 @@ describe('runTimeAwareCommand', () => {
       message: /missing required --commit-id/,
     },
     {
+      action: 'commits-diff',
+      name: 'missing diff commit id',
+      args: {},
+      message: /missing required --commit-id/,
+    },
+    {
+      action: 'commits-diff',
+      name: 'invalid diff temporal filter',
+      args: { 'commit-id': 'c1', 'transaction-as-of': 'nope' },
+      message: /--transaction-as-of must be an ISO-like datetime/,
+    },
+    {
       action: 'commits-get',
       name: 'empty commit id',
       args: { 'commit-id': '' },
@@ -609,6 +739,18 @@ describe('runTimeAwareCommand', () => {
       name: 'repeated commit id',
       args: { 'commit-id': ['a', 'b'] },
       message: /--commit-id requires a non-empty value/,
+    },
+    {
+      action: 'manifests-diff',
+      name: 'missing diff manifest id',
+      args: {},
+      message: /missing required --manifest-id/,
+    },
+    {
+      action: 'manifests-diff',
+      name: 'empty base manifest id',
+      args: { 'manifest-id': 'manifest-1', 'base-manifest-id': '' },
+      message: /--base-manifest-id requires a non-empty value/,
     },
     {
       action: 'refs-list',
@@ -765,13 +907,171 @@ describe('runTimeAwareCommand', () => {
     });
   }
 
+  it('writes opt-in time-aware authoring and GC records with explicit POST bodies and auth', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'signet-time-aware-cli-writes-'));
+    try {
+      const bodyFile = path.join(tmp, 'body.json');
+      const body = { author: 'alice', commit_urn: 'urn:sg:commit:c1' };
+      await writeFile(bodyFile, JSON.stringify(body));
+      const cases: Array<{
+        action: TimeAwareAction;
+        args: Record<string, string>;
+        url: string;
+      }> = [
+        {
+          action: 'commits-create',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/commits',
+        },
+        {
+          action: 'manifests-create',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/manifests',
+        },
+        {
+          action: 'retention-roots-create',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/retention-roots',
+        },
+        {
+          action: 'refs-create',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/refs',
+        },
+        {
+          action: 'refs-move',
+          args: { 'ref-name': 'refs/main' },
+          url: 'https://api.example.test/v1/time-aware/refs/refs%2Fmain/move',
+        },
+        {
+          action: 'tags-create',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/tags',
+        },
+        {
+          action: 'workspaces-create',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/workspaces',
+        },
+        {
+          action: 'workspaces-draft',
+          args: { 'ref-name': 'main', 'workspace-id': 'ws/1' },
+          url: 'https://api.example.test/v1/time-aware/refs/main/workspaces/ws%2F1/draft',
+        },
+        {
+          action: 'workspaces-transition',
+          args: { 'workspace-id': 'ws/1' },
+          url: 'https://api.example.test/v1/time-aware/workspaces/ws%2F1/transition',
+        },
+        {
+          action: 'workspaces-expire-due',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/workspaces/expire-due',
+        },
+        {
+          action: 'gc-jobs-create',
+          args: {},
+          url: 'https://api.example.test/v1/time-aware/gc-jobs',
+        },
+        {
+          action: 'gc-jobs-execute',
+          args: { 'job-id': 'job/1' },
+          url: 'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/execute',
+        },
+        {
+          action: 'gc-jobs-replan',
+          args: { 'job-id': 'job/1' },
+          url: 'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/replan',
+        },
+        {
+          action: 'gc-jobs-reclamation-approval',
+          args: { 'job-id': 'job/1' },
+          url: 'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/reclamation-approvals',
+        },
+        {
+          action: 'gc-jobs-reclaim',
+          args: { 'job-id': 'job/1' },
+          url: 'https://api.example.test/v1/time-aware/gc-jobs/job%2F1/reclaim',
+        },
+      ];
+      for (const testCase of cases) {
+        const { calls, fetchFn } = makeFetch({ ok: true });
+        const logs: string[] = [];
+        await expect(
+          runTimeAwareCommand(
+            cfEnv,
+            testCase.action,
+            { ...testCase.args, file: bodyFile, 'api-token': 'agk_write' },
+            { fetchFn, log: (line) => logs.push(line) },
+          ),
+        ).resolves.toEqual({ ok: true });
+        expect(calls, testCase.action).toHaveLength(1);
+        expect(calls[0]?.url).toBe(testCase.url);
+        expect(calls[0]?.method).toBe('POST');
+        expect(calls[0]?.body).toBe(JSON.stringify(body));
+        expect(calls[0]?.headers.get('authorization')).toBe('Bearer agk_write');
+        expect(calls[0]?.headers.get('content-type')).toBe('application/json');
+        expect(calls[0]?.headers.get('cf-access-client-id')).toBe('cf-id');
+        expect(JSON.parse(logs[0] ?? '')).toEqual({ ok: true });
+      }
+
+      for (const [args, expected] of [
+        [{ 'api-token': 'agk_write' }, /missing required --file/],
+        [{ file: path.join(tmp, 'missing.json'), 'api-token': 'agk_write' }, /--file could not be read/],
+        [{ file: bodyFile }, /missing required --api-token/],
+      ] as const) {
+        const { calls, fetchFn } = makeFetch();
+        await expect(
+          runTimeAwareCommand(cfEnv, 'commits-create', args, { fetchFn, log: () => {} }),
+        ).rejects.toThrow(expected);
+        expect(calls).toHaveLength(0);
+      }
+
+      const invalidJson = path.join(tmp, 'invalid.json');
+      await writeFile(invalidJson, '{not-json');
+      await expect(
+        runTimeAwareCommand(
+          cfEnv,
+          'commits-create',
+          { file: invalidJson, 'api-token': 'agk_write' },
+          { fetchFn: makeFetch().fetchFn, log: () => {} },
+        ),
+      ).rejects.toThrow(/--file must contain valid JSON/);
+
+      const arrayJson = path.join(tmp, 'array.json');
+      await writeFile(arrayJson, '[]');
+      await expect(
+        runTimeAwareCommand(
+          cfEnv,
+          'commits-create',
+          { file: arrayJson, 'api-token': 'agk_write' },
+          { fetchFn: makeFetch().fetchFn, log: () => {} },
+        ),
+      ).rejects.toThrow(/--file must contain a JSON object/);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('exports usage strings for every action', () => {
-    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(21);
+    expect(Object.keys(TIME_AWARE_USAGE)).toHaveLength(38);
+    expect(TIME_AWARE_USAGE['commits-create']).toBe(
+      'registry-operator time-aware commits create --file <json> --api-token <token>',
+    );
+    expect(TIME_AWARE_USAGE['gc-jobs-reclaim']).toBe(
+      'registry-operator time-aware gc-jobs reclaim --job-id <id> --file <json> --api-token <token>',
+    );
     expect(TIME_AWARE_USAGE['commits-list']).toBe(
       'registry-operator time-aware commits list [--valid-at <iso>] [--transaction-as-of <iso>]',
     );
     expect(TIME_AWARE_USAGE['commits-get']).toBe(
       'registry-operator time-aware commits get --commit-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
+    );
+    expect(TIME_AWARE_USAGE['commits-diff']).toBe(
+      'registry-operator time-aware commits diff --commit-id <id> [--base-commit-id <id>] [--valid-at <iso>] [--transaction-as-of <iso>]',
+    );
+    expect(TIME_AWARE_USAGE['manifests-diff']).toBe(
+      'registry-operator time-aware manifests diff --manifest-id <id> [--base-manifest-id <id>]',
     );
     expect(TIME_AWARE_USAGE['refs-get']).toBe(
       'registry-operator time-aware refs get --ref-name <name> [--valid-at <iso>] [--transaction-as-of <iso>]',

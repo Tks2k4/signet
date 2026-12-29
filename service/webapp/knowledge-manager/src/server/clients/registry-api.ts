@@ -971,6 +971,45 @@ export type TimeAwareArtifactManifestDetails = {
   included_by_commits: TimeAwareSummary[];
 };
 
+export type TimeAwareManifestChange = {
+  manifest_id: string;
+  before: TimeAwareSummary;
+  after: TimeAwareSummary;
+};
+
+export type TimeAwareBlobChange = {
+  original_path: string;
+  before: TimeAwareSummary;
+  after: TimeAwareSummary;
+};
+
+export type TimeAwareManifestDelta = {
+  added: TimeAwareSummary[];
+  removed: TimeAwareSummary[];
+  changed: TimeAwareManifestChange[];
+  unchanged: TimeAwareSummary[];
+};
+
+export type TimeAwareBlobDelta = {
+  added: TimeAwareSummary[];
+  removed: TimeAwareSummary[];
+  changed: TimeAwareBlobChange[];
+  unchanged: TimeAwareSummary[];
+};
+
+export type TimeAwareCommitDiff = {
+  commit: TimeAwareSummary;
+  base_commit: TimeAwareSummary | null;
+  manifests: TimeAwareManifestDelta;
+  blobs: TimeAwareBlobDelta;
+};
+
+export type TimeAwareArtifactManifestDiff = {
+  manifest: TimeAwareSummary;
+  base_manifest: TimeAwareSummary | null;
+  blobs: TimeAwareBlobDelta;
+};
+
 export type TimeAwareGcJobDetails = {
   gc_job: TimeAwareSummary;
   retention_roots: TimeAwareSummary[];
@@ -1683,6 +1722,10 @@ export interface RegistryApiClient {
     commitId: string,
     opts?: { validAt?: string; transactionAsOf?: string },
   ): Promise<TimeAwareCommitDetails>;
+  getCommitDiff(
+    commitId: string,
+    opts?: { baseCommitId?: string; validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareCommitDiff>;
   listRefs(opts?: {
     commitUrn?: string;
     validAt?: string;
@@ -1720,6 +1763,10 @@ export interface RegistryApiClient {
   ): Promise<TimeAwareWorkspaceHistory>;
   listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }>;
   getArtifactManifest(manifestId: string): Promise<TimeAwareArtifactManifestDetails>;
+  getArtifactManifestDiff(
+    manifestId: string,
+    opts?: { baseManifestId?: string },
+  ): Promise<TimeAwareArtifactManifestDiff>;
   listRetentionRoots(): Promise<{ retention_roots: TimeAwareSummary[] }>;
   analyzeRetentionRoot(
     rootId: string,
@@ -2203,6 +2250,15 @@ export class HttpRegistryApiClient implements RegistryApiClient {
     );
   }
 
+  async getCommitDiff(
+    commitId: string,
+    opts?: { baseCommitId?: string; validAt?: string; transactionAsOf?: string },
+  ): Promise<TimeAwareCommitDiff> {
+    return await this.fetchJson(
+      `/v1/time-aware/commits/${encodeURIComponent(commitId)}/diff${timeAwareQuery(opts ?? {})}`,
+    );
+  }
+
   async listRefs(opts?: {
     commitUrn?: string;
     validAt?: string;
@@ -2278,6 +2334,15 @@ export class HttpRegistryApiClient implements RegistryApiClient {
 
   async getArtifactManifest(manifestId: string): Promise<TimeAwareArtifactManifestDetails> {
     return await this.fetchJson(`/v1/time-aware/manifests/${encodeURIComponent(manifestId)}`);
+  }
+
+  async getArtifactManifestDiff(
+    manifestId: string,
+    opts?: { baseManifestId?: string },
+  ): Promise<TimeAwareArtifactManifestDiff> {
+    return await this.fetchJson(
+      `/v1/time-aware/manifests/${encodeURIComponent(manifestId)}/diff${timeAwareQuery(opts ?? {})}`,
+    );
   }
 
   async listRetentionRoots(): Promise<{ retention_roots: TimeAwareSummary[] }> {
@@ -2918,12 +2983,16 @@ function contentDigestMatches(header: string, sha256HexValue: string): boolean {
 function timeAwareQuery(params: {
   commitUrn?: string;
   baseCommitUrn?: string;
+  baseCommitId?: string;
+  baseManifestId?: string;
   validAt?: string;
   transactionAsOf?: string;
 }): string {
   const query = new URLSearchParams();
   if (params.commitUrn) query.set('commit_urn', params.commitUrn);
   if (params.baseCommitUrn) query.set('base_commit_urn', params.baseCommitUrn);
+  if (params.baseCommitId) query.set('base_commit_id', params.baseCommitId);
+  if (params.baseManifestId) query.set('base_manifest_id', params.baseManifestId);
   if (params.validAt) query.set('valid_at', params.validAt);
   if (params.transactionAsOf) query.set('transaction_as_of', params.transactionAsOf);
   const suffix = query.toString();

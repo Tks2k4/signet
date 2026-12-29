@@ -76,6 +76,45 @@ export const TimeAwareArtifactManifestDetailsSchema = z.object({
   included_by_commits: z.array(TimeAwareSummarySchema),
 });
 
+export const TimeAwareManifestChangeSchema = z.object({
+  manifest_id: z.string(),
+  before: TimeAwareSummarySchema,
+  after: TimeAwareSummarySchema,
+});
+
+export const TimeAwareBlobChangeSchema = z.object({
+  original_path: z.string(),
+  before: TimeAwareSummarySchema,
+  after: TimeAwareSummarySchema,
+});
+
+export const TimeAwareManifestDeltaSchema = z.object({
+  added: z.array(TimeAwareSummarySchema),
+  removed: z.array(TimeAwareSummarySchema),
+  changed: z.array(TimeAwareManifestChangeSchema),
+  unchanged: z.array(TimeAwareSummarySchema),
+});
+
+export const TimeAwareBlobDeltaSchema = z.object({
+  added: z.array(TimeAwareSummarySchema),
+  removed: z.array(TimeAwareSummarySchema),
+  changed: z.array(TimeAwareBlobChangeSchema),
+  unchanged: z.array(TimeAwareSummarySchema),
+});
+
+export const TimeAwareCommitDiffSchema = z.object({
+  commit: TimeAwareSummarySchema,
+  base_commit: TimeAwareSummarySchema.nullable(),
+  manifests: TimeAwareManifestDeltaSchema,
+  blobs: TimeAwareBlobDeltaSchema,
+});
+
+export const TimeAwareArtifactManifestDiffSchema = z.object({
+  manifest: TimeAwareSummarySchema,
+  base_manifest: TimeAwareSummarySchema.nullable(),
+  blobs: TimeAwareBlobDeltaSchema,
+});
+
 export const TimeAwareGcJobDetailsSchema = z.object({
   gc_job: TimeAwareSummarySchema,
   retention_roots: z.array(TimeAwareSummarySchema),

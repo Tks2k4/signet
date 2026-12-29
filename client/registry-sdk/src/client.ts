@@ -454,6 +454,21 @@ export class RegistryClient {
     );
   }
 
+  async getCommitDiff(
+    commitId: string,
+    input?: {
+      base_commit_id?: string;
+      valid_at?: string;
+      transaction_as_of?: string;
+    },
+  ) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/commits/{commitId}/diff', {
+        params: { path: { commitId }, query: input ?? {} },
+      }),
+    );
+  }
+
   async listRefs(input?: {
     commit_urn?: string;
     valid_at?: string;
@@ -551,6 +566,14 @@ export class RegistryClient {
     );
   }
 
+  async getArtifactManifestDiff(manifestId: string, input?: { base_manifest_id?: string }) {
+    return this.unwrap(
+      await this.client.GET('/v1/time-aware/manifests/{manifestId}/diff', {
+        params: { path: { manifestId }, query: input ?? {} },
+      }),
+    );
+  }
+
   async listRetentionRoots() {
     return this.unwrap(await this.client.GET('/v1/time-aware/retention-roots', {}));
   }
@@ -617,6 +640,232 @@ export class RegistryClient {
     return this.unwrap(
       await this.client.GET('/v1/time-aware/gc-jobs/{jobId}/reclamation-approvals', {
         params: { path: { jobId } },
+      }),
+    );
+  }
+
+  // ---- Time-aware writes (opt-in; require an API token with time-aware:write) ----
+
+  async createArtifactManifest(input: {
+    manifest_id: string;
+    author: string;
+    artifact_blobs: Array<{
+      content: string;
+      encoding: 'utf8' | 'base64';
+      media_type?: string;
+      original_path?: string;
+    }>;
+  }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/manifests', { body: input }),
+    );
+  }
+
+  async createCommit(input: {
+    commit_id: string;
+    author: string;
+    message: string;
+    parent_commit_urns?: string[];
+    manifest_urns?: string[];
+    ontology_version?: string;
+    validation_rules_version?: string;
+    transaction_time?: string;
+    valid_from?: string;
+    valid_to?: string;
+  }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/commits', { body: input }),
+    );
+  }
+
+  async createRetentionRoot(input: {
+    root_id: string;
+    root_kind: string;
+    description?: string;
+    commit_urns?: string[];
+    blob_urns?: string[];
+  }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/retention-roots', { body: input }),
+    );
+  }
+
+  async createRef(input: {
+    ref_name: string;
+    commit_urn: string;
+    author: string;
+    transaction_time?: string;
+    valid_from?: string;
+    valid_to?: string;
+  }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/refs', { body: input }),
+    );
+  }
+
+  async moveRef(
+    refName: string,
+    input: {
+      commit_urn: string;
+      author: string;
+      expected_version: number;
+      transaction_time?: string;
+      valid_from?: string;
+      valid_to?: string;
+    },
+  ) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/refs/{refName}/move', {
+        params: { path: { refName } },
+        body: input,
+      }),
+    );
+  }
+
+  async createTag(input: {
+    tag_name: string;
+    commit_urn: string;
+    author: string;
+    immutable_reason?: string;
+    transaction_time?: string;
+    valid_from?: string;
+    valid_to?: string;
+  }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/tags', { body: input }),
+    );
+  }
+
+  async createWorkspace(input: {
+    workspace_id: string;
+    base_commit_urn: string;
+    owner: string;
+    expires_at?: string;
+    promotion_path?: string;
+    transaction_time?: string;
+    valid_from?: string;
+    valid_to?: string;
+  }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/workspaces', { body: input }),
+    );
+  }
+
+  async createDraftWorkspaceFromRef(
+    refName: string,
+    workspaceId: string,
+    input: {
+      owner: string;
+      expires_at?: string;
+      promotion_path?: string;
+      transaction_time?: string;
+      valid_from?: string;
+      valid_to?: string;
+    },
+  ) {
+    return this.unwrap(
+      await this.client.POST(
+        '/v1/time-aware/refs/{refName}/workspaces/{workspaceId}/draft',
+        {
+          params: { path: { refName, workspaceId } },
+          body: input,
+        },
+      ),
+    );
+  }
+
+  async transitionWorkspace(
+    workspaceId: string,
+    input: {
+      status: 'active' | 'promoted' | 'abandoned' | 'expired';
+      author: string;
+      expected_version: number;
+      promotion_path?: string;
+      transaction_time?: string;
+      valid_from?: string;
+      valid_to?: string;
+    },
+  ) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/workspaces/{workspaceId}/transition', {
+        params: { path: { workspaceId } },
+        body: input,
+      }),
+    );
+  }
+
+  async expireDueWorkspaces(input: { author: string; as_of?: string; limit?: number }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/workspaces/expire-due', { body: input }),
+    );
+  }
+
+  async createGcJob(input: {
+    job_id: string;
+    author: string;
+    retention_root_ids: string[];
+    grace_period_days?: number;
+    reclamation_approval_required?: boolean;
+    reclamation_approval_quorum?: number;
+    reclamation_approval_policy_id?: string;
+    reclamation_approval_policy_version?: string;
+    reclamation_approval_require_signatures?: boolean;
+  }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/gc-jobs', { body: input }),
+    );
+  }
+
+  async executeGcJob(jobId: string, input: { author: string }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/gc-jobs/{jobId}/execute', {
+        params: { path: { jobId } },
+        body: input,
+      }),
+    );
+  }
+
+  async replanGcJob(jobId: string, input: { author: string; expected_version: number }) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/gc-jobs/{jobId}/replan', {
+        params: { path: { jobId } },
+        body: input,
+      }),
+    );
+  }
+
+  async submitGcJobReclamationApproval(
+    jobId: string,
+    input: {
+      author: string;
+      decision: 'approved' | 'rejected';
+      expected_execution_version: number;
+      expected_plan_digest: string;
+      note?: string;
+      signature?: { key_ref: string; algorithm: string; signature: string };
+    },
+  ) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/gc-jobs/{jobId}/reclamation-approvals', {
+        params: { path: { jobId } },
+        body: input,
+      }),
+    );
+  }
+
+  async reclaimGcJob(
+    jobId: string,
+    input: {
+      author: string;
+      expected_execution_version: number;
+      expected_plan_digest: string;
+      confirm_job_id: string;
+    },
+  ) {
+    return this.unwrap(
+      await this.client.POST('/v1/time-aware/gc-jobs/{jobId}/reclaim', {
+        params: { path: { jobId } },
+        body: input,
       }),
     );
   }

@@ -17855,6 +17855,172 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/time-aware/commits/{commitId}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    valid_at?: string;
+                    transaction_as_of?: string;
+                    base_commit_id?: string;
+                };
+                header?: never;
+                path: {
+                    commitId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Get commit manifest/blob diff */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            commit: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            base_commit: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            } | null;
+                            manifests: {
+                                added: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                                removed: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                                changed: {
+                                    manifest_id: string;
+                                    before: {
+                                        urn: string;
+                                        properties: {
+                                            [key: string]: unknown;
+                                        };
+                                    };
+                                    after: {
+                                        urn: string;
+                                        properties: {
+                                            [key: string]: unknown;
+                                        };
+                                    };
+                                }[];
+                                unchanged: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                            };
+                            blobs: {
+                                added: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                                removed: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                                changed: {
+                                    original_path: string;
+                                    before: {
+                                        urn: string;
+                                        properties: {
+                                            [key: string]: unknown;
+                                        };
+                                    };
+                                    after: {
+                                        urn: string;
+                                        properties: {
+                                            [key: string]: unknown;
+                                        };
+                                    };
+                                }[];
+                                unchanged: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid commit diff query parameters or ambiguous merge base */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Commit or base commit not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/time-aware/refs": {
         parameters: {
             query?: never;
@@ -19022,6 +19188,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/time-aware/workspaces/expire-due": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        author: string;
+                        as_of?: string;
+                        limit?: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Bounded workspace expiry sweep result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            as_of: string;
+                            limit: number;
+                            scanned_count: number;
+                            due_count: number;
+                            expired_count: number;
+                            skipped_count: number;
+                            has_more: boolean;
+                            expired: {
+                                workspace: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                };
+                                pointer_version: number;
+                                changed: boolean;
+                                history_entry: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                };
+                            }[];
+                            skipped: {
+                                workspace: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                };
+                                code: string;
+                                message: string;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Invalid workspace expiry sweep payload */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/time-aware/manifests": {
         parameters: {
             query?: never;
@@ -19233,6 +19504,135 @@ export interface paths {
                 };
                 /** @description Artifact manifest not found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/time-aware/manifests/{manifestId}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    base_manifest_id?: string;
+                };
+                header?: never;
+                path: {
+                    manifestId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Get artifact manifest blob diff */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            manifest: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                            base_manifest: {
+                                urn: string;
+                                properties: {
+                                    [key: string]: unknown;
+                                };
+                            } | null;
+                            blobs: {
+                                added: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                                removed: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                                changed: {
+                                    original_path: string;
+                                    before: {
+                                        urn: string;
+                                        properties: {
+                                            [key: string]: unknown;
+                                        };
+                                    };
+                                    after: {
+                                        urn: string;
+                                        properties: {
+                                            [key: string]: unknown;
+                                        };
+                                    };
+                                }[];
+                                unchanged: {
+                                    urn: string;
+                                    properties: {
+                                        [key: string]: unknown;
+                                    };
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid manifest diff query parameters */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Artifact manifest or base manifest not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: {
+                                code: string;
+                                message: string;
+                            };
+                        };
+                    };
+                };
+                /** @description Internal error */
+                500: {
                     headers: {
                         [name: string]: unknown;
                     };

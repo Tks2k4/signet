@@ -43,6 +43,10 @@ import {
   RegistryGetCommitOutputSchema,
 } from '../../contracts/tools/registry-get-commit.js';
 import {
+  RegistryGetCommitDiffInputSchema,
+  RegistryGetCommitDiffOutputSchema,
+} from '../../contracts/tools/registry-get-commit-diff.js';
+import {
   RegistryListRefsInputSchema,
   RegistryListRefsOutputSchema,
 } from '../../contracts/tools/registry-list-refs.js';
@@ -82,6 +86,10 @@ import {
   RegistryGetArtifactManifestInputSchema,
   RegistryGetArtifactManifestOutputSchema,
 } from '../../contracts/tools/registry-get-artifact-manifest.js';
+import {
+  RegistryGetArtifactManifestDiffInputSchema,
+  RegistryGetArtifactManifestDiffOutputSchema,
+} from '../../contracts/tools/registry-get-artifact-manifest-diff.js';
 import {
   RegistryListRetentionRootsInputSchema,
   RegistryListRetentionRootsOutputSchema,
@@ -521,6 +529,15 @@ export class ToolRegistry {
         outputSchema: RegistryGetCommitOutputSchema,
       },
       {
+        name: ToolName.RegistryGetCommitDiff,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware manifest-first commit diff for commit_id against an optional base_commit_id (defaults to the single parent, or an empty baseline for a root commit; merge commits require base_commit_id): deterministic added/removed/changed/unchanged manifests and blobs, with content changes paired by original_path. Optional ISO-like valid_at/transaction_as_of filters target and base visibility. Missing commits return COMMIT_NOT_FOUND; ambiguous merge bases return VALIDATION_ERROR; no writes.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryGetCommitDiffInputSchema,
+        outputSchema: RegistryGetCommitDiffOutputSchema,
+      },
+      {
         name: ToolName.RegistryListRefs,
         version: '1.0.0',
         description:
@@ -608,6 +625,15 @@ export class ToolRegistry {
         risk_tier: 'READ_ONLY',
         inputSchema: RegistryGetArtifactManifestInputSchema,
         outputSchema: RegistryGetArtifactManifestOutputSchema,
+      },
+      {
+        name: ToolName.RegistryGetArtifactManifestDiff,
+        version: '1.0.0',
+        description:
+          'Read-only time-aware artifact manifest diff for manifest_id against an optional base_manifest_id (defaults to an empty baseline): deterministic added/removed/changed/unchanged blobs, with content changes paired by original_path. Missing manifests return ARTIFACT_MANIFEST_NOT_FOUND; no writes.',
+        risk_tier: 'READ_ONLY',
+        inputSchema: RegistryGetArtifactManifestDiffInputSchema,
+        outputSchema: RegistryGetArtifactManifestDiffOutputSchema,
       },
       {
         name: ToolName.RegistryListRetentionRoots,

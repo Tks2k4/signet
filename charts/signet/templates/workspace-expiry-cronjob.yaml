@@ -1,0 +1,98 @@
+{{- if .Values.workspaceExpiry.enabled }}
+{{- if not .Values.workspaceExpiry.apiKeySecretRef }}
+{{- fail "workspaceExpiry.enabled requires workspaceExpiry.apiKeySecretRef (Secret name holding key 'workspace-expiry-api-key')" }}
+{{- end }}
+# Scheduled workspace lifecycle expiry sweep: calls the bounded
+# POST /v1/time-aware/workspaces/expire-due endpoint with an API key carrying
+# `time-aware:write` (or legacy write/lifecycle full access) in
+# workspaceExpiry.apiKeySecretRef (key: workspace-expiry-api-key). Only
+# active workspaces whose valid expires_at has elapsed are transitioned to
+# terminal `expired` with append-only POINTER_HISTORY snapshots; terminal,
+# unexpired, and malformed workspaces are left untouched.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "signet.fullname" . }}-workspace-expiry
+  labels:
+    {{- include "signet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-expiry
+spec:
+  schedule: {{ .Values.workspaceExpiry.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            {{- include "signet.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: workspace-expiry
+        spec:
+          serviceAccountName: {{ .Values.serviceAccount.name }}
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: workspace-expiry
+              image: {{ include "signet.image" (dict "repository" .Values.api.image.repository "tag" .Values.api.image.tag "digest" .Values.api.image.digest "registry" .Values.image.registry "Chart" .Chart) }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              command: ["node", "--input-type=module", "-e"]
+              args:
+                - |
+                  const base = process.env.WORKSPACE_EXPIRY_API_ORIGIN;
+                  const key = process.env.WORKSPACE_EXPIRY_API_KEY;
+                  if (!key) {
+                    console.error('WORKSPACE_EXPIRY_API_KEY is empty; refusing to run.');
+                    process.exit(1);
+                  }
+                  const limit = Number(process.env.WORKSPACE_EXPIRY_LIMIT || '50');
+                  const response = await fetch(base + '/v1/time-aware/workspaces/expire-due', {
+                    method: 'POST',
+                    headers: {
+                      authorization: 'Bearer ' + key,
+                      'content-type': 'application/json',
+                      'x-agent-client': 'workspace-expiry-cron',
+                    },
+                    body: JSON.stringify({
+                      author: 'workspace-expiry-cron',
+                      limit,
+                    }),
+                  });
+                  if (!response.ok) {
+                    console.error('workspace expiry sweep failed', response.status, await response.text());
+                    process.exit(1);
+                  }
+                  console.log(await response.text());
+              env:
+                - name: NODE_ENV
+                  value: production
+                - name: WORKSPACE_EXPIRY_API_ORIGIN
+                  value: {{ printf "http://%s-api:%v" (include "signet.fullname" .) .Values.api.port | quote }}
+                - name: WORKSPACE_EXPIRY_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.workspaceExpiry.apiKeySecretRef | quote }}
+                      key: workspace-expiry-api-key
+                - name: WORKSPACE_EXPIRY_LIMIT
+                  value: {{ .Values.workspaceExpiry.limit | quote }}
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+{{- end }}

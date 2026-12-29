@@ -4,7 +4,11 @@ import { expect, it } from 'vitest';
 import { SqliteApiKeyStore } from '../../../../service/api/src/infrastructure/auth/sqlite-api-key-store.js';
 import { openD1Db } from '../../../../service/api/src/infrastructure/persistence/d1-db.js';
 import { D1GraphStore } from '../../../../service/registry/domain/signet/db/graph/freeform/registry/d1-graph-store.js';
-import { runScheduledRevalidation, runScheduledWebhookDelivery } from '../../api/index.js';
+import {
+  runScheduledRevalidation,
+  runScheduledWebhookDelivery,
+  runScheduledWorkspaceExpiry,
+} from '../../api/index.js';
 import { createD1BindingClient } from '../../adapters/d1-binding.js';
 
 const api = (path: string, init?: RequestInit) =>
@@ -278,4 +282,30 @@ it('runs the scheduled webhook drain in-process over D1 (disabled by default)', 
     subscriptions_scanned: 0,
     deliveries_attempted: 0,
   });
+});
+
+it('keeps the scheduled workspace expiry sweep disabled by default and fails closed on invalid config', async () => {
+  await expect(runScheduledWorkspaceExpiry(env as never)).resolves.toEqual({
+    status: 'disabled',
+  });
+  await expect(
+    runScheduledWorkspaceExpiry({
+      ...env,
+      WORKSPACE_EXPIRY_ENABLED: 'yes',
+    } as never),
+  ).rejects.toThrow('invalid WORKSPACE_EXPIRY_ENABLED: yes');
+  await expect(
+    runScheduledWorkspaceExpiry({
+      ...env,
+      WORKSPACE_EXPIRY_ENABLED: 'true',
+      WORKSPACE_EXPIRY_LIMIT: '0',
+    } as never),
+  ).rejects.toThrow('invalid WORKSPACE_EXPIRY_LIMIT: 0');
+  await expect(
+    runScheduledWorkspaceExpiry({
+      ...env,
+      WORKSPACE_EXPIRY_ENABLED: 'true',
+      WORKSPACE_EXPIRY_LIMIT: '201',
+    } as never),
+  ).rejects.toThrow('invalid WORKSPACE_EXPIRY_LIMIT: 201');
 });

@@ -1379,4 +1379,262 @@ describe('time-aware routes', () => {
     );
   });
 
+  it('serves read-only manifest-first commit and manifest diff views', async () => {
+    const { app, deps } = await buildTestApp();
+    const baseManifest = await deps.timeAwareCore.createArtifactManifest({
+      manifest_id: 'diff-base',
+      author: 'pablo',
+      artifact_blobs: [
+        { content: 'same', encoding: 'utf8', original_path: 'same.txt' },
+        { content: 'v1', encoding: 'utf8', original_path: 'file.txt' },
+      ],
+    });
+    const targetManifest = await deps.timeAwareCore.createArtifactManifest({
+      manifest_id: 'diff-target',
+      author: 'pablo',
+      artifact_blobs: [
+        { content: 'same', encoding: 'utf8', original_path: 'same.txt' },
+        { content: 'v2', encoding: 'utf8', original_path: 'file.txt' },
+        { content: 'new', encoding: 'utf8', original_path: 'new.txt' },
+      ],
+    });
+    const c0 = await deps.timeAwareCore.createCommit({
+      commit_id: 'diff-c0',
+      author: 'pablo',
+      message: 'base',
+      manifest_urns: [baseManifest.value.urn],
+    });
+    const c1 = await deps.timeAwareCore.createCommit({
+      commit_id: 'diff-c1',
+      author: 'pablo',
+      message: 'target',
+      parent_commit_urns: [c0.value.urn],
+      manifest_urns: [targetManifest.value.urn],
+    });
+    await deps.timeAwareCore.createCommit({
+      commit_id: 'diff-merge',
+      author: 'pablo',
+      message: 'merge',
+      parent_commit_urns: [c0.value.urn, c1.value.urn],
+      manifest_urns: [baseManifest.value.urn],
+    });
+
+    const commitDiff = await app.request('/v1/time-aware/commits/diff-c1/diff');
+    expect(commitDiff.status, await commitDiff.clone().text()).toBe(200);
+    const commitDiffBody = (await commitDiff.json()) as {
+      commit: { urn: string };
+      base_commit: { urn: string } | null;
+      manifests: { added: Array<{ urn: string }>; removed: Array<{ urn: string }> };
+      blobs: {
+        added: Array<{ urn: string }>;
+        removed: Array<{ urn: string }>;
+        changed: Array<{ original_path: string; before: { urn: string }; after: { urn: string } }>;
+        unchanged: Array<{ urn: string }>;
+      };
+    };
+    expect(commitDiffBody.commit.urn).toBe('urn:sg:commit:diff-c1');
+    expect(commitDiffBody.base_commit?.urn).toBe('urn:sg:commit:diff-c0');
+    expect(commitDiffBody.manifests.added.map((item) => item.urn)).toEqual([
+      'urn:sg:artifact-manifest:diff-target',
+    ]);
+    expect(commitDiffBody.manifests.removed.map((item) => item.urn)).toEqual([
+      'urn:sg:artifact-manifest:diff-base',
+    ]);
+    expect(commitDiffBody.blobs.added).toHaveLength(1);
+    expect(commitDiffBody.blobs.removed).toEqual([]);
+    expect(commitDiffBody.blobs.unchanged).toHaveLength(1);
+    expect(commitDiffBody.blobs.changed).toMatchObject([
+      { original_path: 'file.txt' },
+    ]);
+
+    const explicitBase = await app.request(
+      '/v1/time-aware/commits/diff-c1/diff?base_commit_id=diff-c0',
+    );
+    expect(explicitBase.status).toBe(200);
+    await expect(explicitBase.json()).resolves.toMatchObject({
+      base_commit: { urn: 'urn:sg:commit:diff-c0' },
+    });
+
+    const ambiguousMerge = await app.request('/v1/time-aware/commits/diff-merge/diff');
+    expect(ambiguousMerge.status).toBe(400);
+    await expect(ambiguousMerge.json()).resolves.toMatchObject({
+      error: { code: 'COMMIT_DIFF_BASE_REQUIRED' },
+    });
+    const mergeWithBase = await app.request(
+      '/v1/time-aware/commits/diff-merge/diff?base_commit_id=diff-c0',
+    );
+    expect(mergeWithBase.status).toBe(200);
+    await expect(mergeWithBase.json()).resolves.toMatchObject({
+      manifests: {
+        added: [],
+        removed: [],
+        changed: [],
+        unchanged: [{ urn: 'urn:sg:artifact-manifest:diff-base' }],
+      },
+    });
+
+    const missingCommit = await app.request('/v1/time-aware/commits/missing/diff');
+    expect(missingCommit.status).toBe(404);
+    await expect(missingCommit.json()).resolves.toMatchObject({
+      error: { code: 'COMMIT_NOT_FOUND' },
+    });
+    const missingBase = await app.request(
+      '/v1/time-aware/commits/diff-c1/diff?base_commit_id=missing',
+    );
+    expect(missingBase.status).toBe(404);
+    await expect(missingBase.json()).resolves.toMatchObject({
+      error: { code: 'COMMIT_BASE_NOT_FOUND' },
+    });
+    const invalidQuery = await app.request(
+      '/v1/time-aware/commits/diff-c1/diff?base_commit_id=',
+    );
+    expect(invalidQuery.status).toBe(400);
+    await expect(invalidQuery.json()).resolves.toMatchObject({
+      error: { code: 'VALIDATION_ERROR' },
+    });
+
+    const manifestDiff = await app.request(
+      '/v1/time-aware/manifests/diff-target/diff?base_manifest_id=diff-base',
+    );
+    expect(manifestDiff.status, await manifestDiff.clone().text()).toBe(200);
+    await expect(manifestDiff.json()).resolves.toMatchObject({
+      manifest: { urn: 'urn:sg:artifact-manifest:diff-target' },
+      base_manifest: { urn: 'urn:sg:artifact-manifest:diff-base' },
+      blobs: {
+        changed: [{ original_path: 'file.txt' }],
+      },
+    });
+    const manifestMissing = await app.request('/v1/time-aware/manifests/missing/diff');
+    expect(manifestMissing.status).toBe(404);
+    await expect(manifestMissing.json()).resolves.toMatchObject({
+      error: { code: 'ARTIFACT_MANIFEST_NOT_FOUND' },
+    });
+    const manifestMissingBase = await app.request(
+      '/v1/time-aware/manifests/diff-target/diff?base_manifest_id=missing',
+    );
+    expect(manifestMissingBase.status).toBe(404);
+    await expect(manifestMissingBase.json()).resolves.toMatchObject({
+      error: { code: 'ARTIFACT_MANIFEST_BASE_NOT_FOUND' },
+    });
+  });
+
+  it('sweeps due workspaces over HTTP with auth, validation, and audit logging', async () => {
+    const { app, deps, token } = await buildTestApp();
+    const headers = { 'content-type': 'application/json', Authorization: `Bearer ${token}` };
+    const commit = await deps.timeAwareCore.createCommit({
+      commit_id: 'sweep-c0',
+      author: 'pablo',
+      message: 'base',
+    });
+    await deps.timeAwareCore.createWorkspace({
+      workspace_id: 'sweep-past',
+      base_commit_urn: commit.value.urn,
+      owner: 'alpha',
+      expires_at: '2000-01-01T00:00:00Z',
+    });
+    await deps.timeAwareCore.createWorkspace({
+      workspace_id: 'sweep-future',
+      base_commit_urn: commit.value.urn,
+      owner: 'alpha',
+      expires_at: '2999-01-01T00:00:00Z',
+    });
+
+    const missingToken = await app.request('/v1/time-aware/workspaces/expire-due', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ author: 'sweeper' }),
+    });
+    expect(missingToken.status).toBe(401);
+
+    const { token: readOnlyToken } = await deps.apiKeys.create({
+      owner_label: 'read only sweep',
+      scopes: ['read'],
+    });
+    const readOnly = await app.request('/v1/time-aware/workspaces/expire-due', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${readOnlyToken}` },
+      body: JSON.stringify({ author: 'sweeper' }),
+    });
+    expect(readOnly.status).toBe(403);
+
+    for (const invalid of [
+      {},
+      { author: '' },
+      { author: 'sweeper', limit: 0 },
+      { author: 'sweeper', limit: 201 },
+      { author: 'sweeper', unknown: true },
+    ]) {
+      const bad = await app.request('/v1/time-aware/workspaces/expire-due', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(invalid),
+      });
+      expect(bad.status).toBe(400);
+      await expect(bad.json()).resolves.toMatchObject({
+        error: { code: 'VALIDATION_ERROR' },
+      });
+    }
+
+    const invalidAsOf = await app.request('/v1/time-aware/workspaces/expire-due', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ author: 'sweeper', as_of: 'not-a-date' }),
+    });
+    expect(invalidAsOf.status).toBe(400);
+    await expect(invalidAsOf.json()).resolves.toMatchObject({
+      error: { code: 'TIME_AWARE_TEMPORAL_INVALID' },
+    });
+
+    const sweep = await app.request('/v1/time-aware/workspaces/expire-due', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ author: 'sweeper', limit: 1 }),
+    });
+    expect(sweep.status, await sweep.clone().text()).toBe(200);
+    await expect(sweep.json()).resolves.toMatchObject({
+      limit: 1,
+      due_count: 1,
+      expired_count: 1,
+      skipped_count: 0,
+      has_more: false,
+      expired: [
+        {
+          workspace: {
+            urn: 'urn:sg:workspace:sweep-past',
+            properties: { status: 'expired', pointer_version: 2 },
+          },
+          pointer_version: 2,
+          changed: true,
+          history_entry: {
+            urn: 'urn:sg:pointer-history:workspace:sweep-past:v2',
+            properties: { status: 'expired', author: 'sweeper' },
+          },
+        },
+      ],
+    });
+
+    const future = await app.request('/v1/time-aware/workspaces/sweep-future');
+    expect(future.status).toBe(200);
+    await expect(future.json()).resolves.toMatchObject({
+      workspace: { properties: { status: 'active' } },
+    });
+
+    const db = await deps.db.getDb();
+    const auditRows = await db.all<
+      Array<{ path: string; policy_effect: string; policy_reason: string }>
+    >(
+      `SELECT path, policy_effect, policy_reason
+       FROM audit_events
+       WHERE event_type = 'api_write' AND method = 'POST'
+         AND path = '/v1/time-aware/workspaces/expire-due'`,
+    );
+    expect(auditRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ policy_effect: 'deny', policy_reason: 'validation_error' }),
+        expect.objectContaining({ policy_effect: 'deny', policy_reason: 'TIME_AWARE_TEMPORAL_INVALID' }),
+        expect.objectContaining({ policy_effect: 'allow', policy_reason: 'expired' }),
+      ]),
+    );
+  });
+
 });

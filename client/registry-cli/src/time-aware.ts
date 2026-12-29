@@ -1,28 +1,47 @@
+import { readFile } from 'node:fs/promises';
+
 import { cfAccessHeaders, type Env } from './config/env.js';
 import { HttpRegistryOperatorApiClient } from './clients/api.js';
 
 export type TimeAwareAction =
   | 'commits-list'
   | 'commits-get'
+  | 'commits-diff'
+  | 'commits-create'
   | 'refs-list'
   | 'refs-get'
   | 'refs-history'
+  | 'refs-create'
+  | 'refs-move'
   | 'tags-list'
   | 'tags-get'
+  | 'tags-create'
   | 'workspaces-list'
   | 'workspaces-get'
   | 'workspaces-history'
+  | 'workspaces-create'
+  | 'workspaces-draft'
+  | 'workspaces-transition'
+  | 'workspaces-expire-due'
   | 'manifests-list'
   | 'manifests-get'
+  | 'manifests-diff'
+  | 'manifests-create'
   | 'retention-roots-list'
   | 'retention-roots-analysis'
   | 'retention-roots-gc-plan'
+  | 'retention-roots-create'
   | 'gc-jobs-list'
   | 'gc-jobs-get'
   | 'gc-jobs-executions'
   | 'gc-jobs-reclamation-preview'
   | 'gc-jobs-reclamations'
-  | 'gc-jobs-reclamation-approvals';
+  | 'gc-jobs-reclamation-approvals'
+  | 'gc-jobs-create'
+  | 'gc-jobs-execute'
+  | 'gc-jobs-replan'
+  | 'gc-jobs-reclamation-approval'
+  | 'gc-jobs-reclaim';
 
 export type TimeAwareCliArgs = Record<string, string | boolean | string[] | undefined>;
 
@@ -32,12 +51,12 @@ export type RunTimeAwareOptions = {
 };
 
 const RESOURCE_ACTIONS: Record<string, readonly string[]> = {
-  commits: ['list', 'get'],
-  refs: ['list', 'get', 'history'],
-  tags: ['list', 'get'],
-  workspaces: ['list', 'get', 'history'],
-  manifests: ['list', 'get'],
-  'retention-roots': ['list', 'analysis', 'gc-plan'],
+  commits: ['list', 'get', 'diff', 'create'],
+  refs: ['list', 'get', 'history', 'create', 'move'],
+  tags: ['list', 'get', 'create'],
+  workspaces: ['list', 'get', 'history', 'create', 'draft', 'transition', 'expire-due'],
+  manifests: ['list', 'get', 'diff', 'create'],
+  'retention-roots': ['list', 'analysis', 'gc-plan', 'create'],
   'gc-jobs': [
     'list',
     'get',
@@ -45,6 +64,11 @@ const RESOURCE_ACTIONS: Record<string, readonly string[]> = {
     'reclamation-preview',
     'reclamations',
     'reclamation-approvals',
+    'create',
+    'execute',
+    'replan',
+    'reclamation-approval',
+    'reclaim',
   ],
 };
 
@@ -53,6 +77,38 @@ export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
     'registry-operator time-aware commits list [--valid-at <iso>] [--transaction-as-of <iso>]',
   'commits-get':
     'registry-operator time-aware commits get --commit-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
+  'commits-diff':
+    'registry-operator time-aware commits diff --commit-id <id> [--base-commit-id <id>] [--valid-at <iso>] [--transaction-as-of <iso>]',
+  'commits-create':
+    'registry-operator time-aware commits create --file <json> --api-token <token>',
+  'refs-create':
+    'registry-operator time-aware refs create --file <json> --api-token <token>',
+  'refs-move':
+    'registry-operator time-aware refs move --ref-name <name> --file <json> --api-token <token>',
+  'tags-create':
+    'registry-operator time-aware tags create --file <json> --api-token <token>',
+  'workspaces-create':
+    'registry-operator time-aware workspaces create --file <json> --api-token <token>',
+  'workspaces-draft':
+    'registry-operator time-aware workspaces draft --ref-name <name> --workspace-id <id> --file <json> --api-token <token>',
+  'workspaces-transition':
+    'registry-operator time-aware workspaces transition --workspace-id <id> --file <json> --api-token <token>',
+  'workspaces-expire-due':
+    'registry-operator time-aware workspaces expire-due --file <json> --api-token <token>',
+  'manifests-create':
+    'registry-operator time-aware manifests create --file <json> --api-token <token>',
+  'retention-roots-create':
+    'registry-operator time-aware retention-roots create --file <json> --api-token <token>',
+  'gc-jobs-create':
+    'registry-operator time-aware gc-jobs create --file <json> --api-token <token>',
+  'gc-jobs-execute':
+    'registry-operator time-aware gc-jobs execute --job-id <id> --file <json> --api-token <token>',
+  'gc-jobs-replan':
+    'registry-operator time-aware gc-jobs replan --job-id <id> --file <json> --api-token <token>',
+  'gc-jobs-reclamation-approval':
+    'registry-operator time-aware gc-jobs reclamation-approval --job-id <id> --file <json> --api-token <token>',
+  'gc-jobs-reclaim':
+    'registry-operator time-aware gc-jobs reclaim --job-id <id> --file <json> --api-token <token>',
   'refs-list':
     'registry-operator time-aware refs list [--commit-urn <urn>] [--valid-at <iso>] [--transaction-as-of <iso>]',
   'refs-get':
@@ -71,6 +127,8 @@ export const TIME_AWARE_USAGE: Record<TimeAwareAction, string> = {
     'registry-operator time-aware workspaces history --workspace-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
   'manifests-list': 'registry-operator time-aware manifests list',
   'manifests-get': 'registry-operator time-aware manifests get --manifest-id <id>',
+  'manifests-diff':
+    'registry-operator time-aware manifests diff --manifest-id <id> [--base-manifest-id <id>]',
   'retention-roots-list': 'registry-operator time-aware retention-roots list',
   'retention-roots-analysis':
     'registry-operator time-aware retention-roots analysis --root-id <id> [--valid-at <iso>] [--transaction-as-of <iso>]',
@@ -125,6 +183,30 @@ function requireStringArg(
     throw new Error(`Usage: ${usage} (missing required --${key})`);
   }
   return value;
+}
+
+async function readJsonFileArg(args: TimeAwareCliArgs, usage: string): Promise<Record<string, unknown>> {
+  const file = requireStringArg(args, 'file', usage, 4096);
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch {
+    throw new Error(`Usage: ${usage} (--file could not be read)`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(`Usage: ${usage} (--file must contain valid JSON)`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Usage: ${usage} (--file must contain a JSON object)`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function requireApiTokenArg(args: TimeAwareCliArgs, usage: string): string {
+  return requireStringArg(args, 'api-token', usage, 1000);
 }
 
 function readIsoArg(
@@ -193,6 +275,113 @@ export async function runTimeAwareCommand(
       result = await api.getCommit(commitId, readTemporalOptions(args, usage));
       break;
     }
+    case 'commits-diff': {
+      const commitId = requireStringArg(args, 'commit-id', usage);
+      const baseCommitId = readOptionalStringArg(args, 'base-commit-id', usage, 500);
+      result = await api.getCommitDiff(commitId, {
+        ...(baseCommitId !== undefined ? { baseCommitId } : {}),
+        ...readTemporalOptions(args, usage),
+      });
+      break;
+    }
+    case 'commits-create': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createCommit(body, apiToken);
+      break;
+    }
+    case 'refs-create': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createRef(body, apiToken);
+      break;
+    }
+    case 'refs-move': {
+      const refName = requireStringArg(args, 'ref-name', usage);
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.moveRef(refName, body, apiToken);
+      break;
+    }
+    case 'tags-create': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createTag(body, apiToken);
+      break;
+    }
+    case 'workspaces-create': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createWorkspace(body, apiToken);
+      break;
+    }
+    case 'workspaces-draft': {
+      const refName = requireStringArg(args, 'ref-name', usage);
+      const workspaceId = requireStringArg(args, 'workspace-id', usage);
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createDraftWorkspaceFromRef(refName, workspaceId, body, apiToken);
+      break;
+    }
+    case 'workspaces-transition': {
+      const workspaceId = requireStringArg(args, 'workspace-id', usage);
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.transitionWorkspace(workspaceId, body, apiToken);
+      break;
+    }
+    case 'workspaces-expire-due': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.expireDueWorkspaces(body, apiToken);
+      break;
+    }
+    case 'manifests-create': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createArtifactManifest(body, apiToken);
+      break;
+    }
+    case 'retention-roots-create': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createRetentionRoot(body, apiToken);
+      break;
+    }
+    case 'gc-jobs-create': {
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.createGcJob(body, apiToken);
+      break;
+    }
+    case 'gc-jobs-execute': {
+      const jobId = requireStringArg(args, 'job-id', usage);
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.executeGcJob(jobId, body, apiToken);
+      break;
+    }
+    case 'gc-jobs-replan': {
+      const jobId = requireStringArg(args, 'job-id', usage);
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.replanGcJob(jobId, body, apiToken);
+      break;
+    }
+    case 'gc-jobs-reclamation-approval': {
+      const jobId = requireStringArg(args, 'job-id', usage);
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.submitGcJobReclamationApproval(jobId, body, apiToken);
+      break;
+    }
+    case 'gc-jobs-reclaim': {
+      const jobId = requireStringArg(args, 'job-id', usage);
+      const body = await readJsonFileArg(args, usage);
+      const apiToken = requireApiTokenArg(args, usage);
+      result = await api.reclaimGcJob(jobId, body, apiToken);
+      break;
+    }
     case 'refs-list':
       result = await api.listRefs(readCommitFilter(args, usage, 'commit-urn'));
       break;
@@ -235,6 +424,14 @@ export async function runTimeAwareCommand(
     case 'manifests-get': {
       const manifestId = requireStringArg(args, 'manifest-id', usage);
       result = await api.getArtifactManifest(manifestId);
+      break;
+    }
+    case 'manifests-diff': {
+      const manifestId = requireStringArg(args, 'manifest-id', usage);
+      const baseManifestId = readOptionalStringArg(args, 'base-manifest-id', usage, 500);
+      result = await api.getArtifactManifestDiff(manifestId, {
+        ...(baseManifestId !== undefined ? { baseManifestId } : {}),
+      });
       break;
     }
     case 'retention-roots-list':

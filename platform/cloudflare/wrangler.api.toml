@@ -42,8 +42,10 @@ new_sqlite_classes = ["RateLimiterDO"]
 # `recertify` opts into automatic certification renewal through the same
 # validation/review/trust gates. Set
 # REVALIDATION_EXECUTE_PLANNED_ONTOLOGY_IMPACT=true to also drain up to 25
-# planned automatic current-head ontology-impact revalidation jobs. Remove
-# this block to disable the trigger.
+# planned automatic current-head ontology-impact revalidation jobs.
+# WORKSPACE_EXPIRY_ENABLED=true opts into the bounded workspace expiry sweep
+# (author "workspace-expiry-cron"; WORKSPACE_EXPIRY_LIMIT 1..200 default 50).
+# Remove this block to disable the trigger.
 [triggers]
 crons = ["23 4 * * *"]
 

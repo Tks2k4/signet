@@ -34,6 +34,10 @@ import {
   RegistryGetCommitOutputSchema,
 } from '../../src/contracts/tools/registry-get-commit.js';
 import {
+  RegistryGetCommitDiffInputSchema,
+  RegistryGetCommitDiffOutputSchema,
+} from '../../src/contracts/tools/registry-get-commit-diff.js';
+import {
   RegistryListRefsInputSchema,
   RegistryListRefsOutputSchema,
 } from '../../src/contracts/tools/registry-list-refs.js';
@@ -73,6 +77,10 @@ import {
   RegistryGetArtifactManifestInputSchema,
   RegistryGetArtifactManifestOutputSchema,
 } from '../../src/contracts/tools/registry-get-artifact-manifest.js';
+import {
+  RegistryGetArtifactManifestDiffInputSchema,
+  RegistryGetArtifactManifestDiffOutputSchema,
+} from '../../src/contracts/tools/registry-get-artifact-manifest-diff.js';
 import {
   RegistryListRetentionRootsInputSchema,
   RegistryListRetentionRootsOutputSchema,
@@ -159,6 +167,34 @@ const commitDetails = {
   refs: [summary(REF_MAIN)],
   tags: [summary(TAG_RELEASE)],
   workspaces: [summary(WORKSPACE)],
+};
+
+const commitDiff = {
+  commit: summary(C1, { commit_id: 'c1' }),
+  base_commit: summary(C0, { commit_id: 'c0' }),
+  manifests: {
+    added: [summary(M2)],
+    removed: [summary(M1)],
+    changed: [],
+    unchanged: [],
+  },
+  blobs: {
+    added: [summary(B2)],
+    removed: [summary(B1)],
+    changed: [],
+    unchanged: [],
+  },
+};
+
+const manifestDiff = {
+  manifest: summary(M2),
+  base_manifest: summary(M1),
+  blobs: {
+    added: [summary(B2)],
+    removed: [summary(B1)],
+    changed: [],
+    unchanged: [],
+  },
 };
 
 const refDetails = {
@@ -525,6 +561,21 @@ describe('time-aware tool schemas', () => {
       expect(RegistryGetCommitInputSchema.safeParse(payload).success).toBe(true);
     }
     for (const payload of [
+      { commit_id: 'c1' },
+      { commit_id: 'c1', base_commit_id: 'c0' },
+      { commit_id: 'c1', base_commit_id: 'c0', valid_at: '2026-03-03T00:00:00Z' },
+    ]) {
+      expect(RegistryGetCommitDiffInputSchema.safeParse(payload).success).toBe(true);
+    }
+    for (const payload of [
+      {},
+      { commit_id: '' },
+      { commit_id: 'c1', base_commit_id: '' },
+      { commit_id: 'c1', valid_at: 'not-a-date' },
+    ]) {
+      expect(RegistryGetCommitDiffInputSchema.safeParse(payload).success).toBe(false);
+    }
+    for (const payload of [
       { ref_name: 'main' },
       { tag_name: 'release-1' },
       { workspace_id: 'team-alpha' },
@@ -632,6 +683,19 @@ describe('time-aware tool schemas', () => {
     for (const payload of [{}, { manifest_id: '' }, { manifest_id: 'x'.repeat(501) }]) {
       expect(RegistryGetArtifactManifestInputSchema.safeParse(payload).success).toBe(false);
     }
+    for (const payload of [
+      { manifest_id: 'manifest-1' },
+      { manifest_id: 'manifest-1', base_manifest_id: 'manifest-0' },
+    ]) {
+      expect(RegistryGetArtifactManifestDiffInputSchema.safeParse(payload).success).toBe(true);
+    }
+    for (const payload of [
+      {},
+      { manifest_id: '' },
+      { manifest_id: 'manifest-1', base_manifest_id: '' },
+    ]) {
+      expect(RegistryGetArtifactManifestDiffInputSchema.safeParse(payload).success).toBe(false);
+    }
     for (const payload of [{ job_id: 'job-1' }, { job_id: 'x'.repeat(500) }]) {
       expect(RegistryGetGcJobInputSchema.safeParse(payload).success).toBe(true);
       expect(RegistryListGcJobExecutionsInputSchema.safeParse(payload).success).toBe(true);
@@ -655,6 +719,8 @@ describe('time-aware tool schemas', () => {
   it('parses every time-aware output contract and rejects malformed shapes', () => {
     expect(RegistryListCommitsOutputSchema.safeParse({ commits: [summary(C0)] }).success).toBe(true);
     expect(RegistryGetCommitOutputSchema.safeParse(commitDetails).success).toBe(true);
+    expect(RegistryGetCommitDiffOutputSchema.safeParse(commitDiff).success).toBe(true);
+    expect(RegistryGetArtifactManifestDiffOutputSchema.safeParse(manifestDiff).success).toBe(true);
     expect(RegistryListRefsOutputSchema.safeParse({ refs: [summary(REF_MAIN)] }).success).toBe(true);
     expect(RegistryGetRefOutputSchema.safeParse(refDetails).success).toBe(true);
     expect(RegistryListRefHistoryOutputSchema.safeParse(refHistory).success).toBe(true);
@@ -718,6 +784,18 @@ describe('time-aware tool schemas', () => {
     ]) {
       expect(RegistryGetCommitOutputSchema.safeParse(payload).success).toBe(false);
     }
+    for (const payload of [
+      { ...commitDiff, manifests: { added: [], removed: [], changed: [] } },
+      { ...commitDiff, blobs: { added: [], removed: [], changed: [{ original_path: 1 }], unchanged: [] } },
+    ]) {
+      expect(RegistryGetCommitDiffOutputSchema.safeParse(payload).success).toBe(false);
+    }
+    expect(
+      RegistryGetArtifactManifestDiffOutputSchema.safeParse({
+        ...manifestDiff,
+        base_manifest: undefined,
+      }).success,
+    ).toBe(false);
     for (const payload of [
       { ...refDetails, target_commit: undefined },
       { ...refDetails, target_commit_parents: [{ urn: 1 }] },
@@ -838,6 +916,8 @@ describe('time-aware tool schemas', () => {
       RegistryListCommitsOutputSchema,
       RegistryGetCommitInputSchema,
       RegistryGetCommitOutputSchema,
+      RegistryGetCommitDiffInputSchema,
+      RegistryGetCommitDiffOutputSchema,
       RegistryListRefsInputSchema,
       RegistryListRefsOutputSchema,
       RegistryGetRefInputSchema,
@@ -858,6 +938,8 @@ describe('time-aware tool schemas', () => {
       RegistryListArtifactManifestsOutputSchema,
       RegistryGetArtifactManifestInputSchema,
       RegistryGetArtifactManifestOutputSchema,
+      RegistryGetArtifactManifestDiffInputSchema,
+      RegistryGetArtifactManifestDiffOutputSchema,
       RegistryListRetentionRootsInputSchema,
       RegistryListRetentionRootsOutputSchema,
       RegistryAnalyzeRetentionRootInputSchema,
@@ -911,13 +993,14 @@ describe('time-aware read core factory', () => {
 });
 
 describe('time-aware tool registry metadata', () => {
-  it('registers twenty-one READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
+  it('registers twenty-three READ_ONLY version 1.0.0 tools beside graph subgraph', () => {
     const registry = ToolRegistry.buildDefault();
     const names = registry.list().map((entry) => entry.name);
     const graphSubgraph = names.indexOf('registry.get_graph_subgraph');
     const expected = [
       'registry.list_commits',
       'registry.get_commit',
+      'registry.get_commit_diff',
       'registry.list_refs',
       'registry.get_ref',
       'registry.list_ref_history',
@@ -928,6 +1011,7 @@ describe('time-aware tool registry metadata', () => {
       'registry.list_workspace_history',
       'registry.list_artifact_manifests',
       'registry.get_artifact_manifest',
+      'registry.get_artifact_manifest_diff',
       'registry.list_retention_roots',
       'registry.analyze_retention_root',
       'registry.preview_gc_plan',
@@ -948,7 +1032,11 @@ describe('time-aware tool registry metadata', () => {
       expect(description, name).toContain('read-only');
       expect(description, name).toContain('no writes');
     });
-    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 22);
+    expect(names.indexOf('registry.list_tasks')).toBe(graphSubgraph + 24);
+    expect(registry.get('registry.get_commit_diff')?.description).toContain('COMMIT_NOT_FOUND');
+    expect(registry.get('registry.get_artifact_manifest_diff')?.description).toContain(
+      'ARTIFACT_MANIFEST_NOT_FOUND',
+    );
     expect(registry.get('registry.get_commit')?.description).toContain('COMMIT_NOT_FOUND');
     expect(registry.get('registry.get_ref')?.description).toContain('REF_NOT_FOUND');
     expect(registry.get('registry.list_ref_history')?.description).toContain('REF_NOT_FOUND');
@@ -1561,6 +1649,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     getGraphSubgraph: vi.fn(),
     listCommits: vi.fn(),
     getCommit: vi.fn(),
+    getCommitDiff: vi.fn(),
     listRefs: vi.fn(),
     getRef: vi.fn(),
     listRefHistory: vi.fn(),
@@ -1571,6 +1660,7 @@ function makeExecuteUseCase(overrides: { connector?: Partial<RegistryConnector> 
     listWorkspaceHistory: vi.fn(),
     listArtifactManifests: vi.fn(),
     getArtifactManifest: vi.fn(),
+    getArtifactManifestDiff: vi.fn(),
     listRetentionRoots: vi.fn(),
     analyzeRetentionRoot: vi.fn(),
     previewGcPlan: vi.fn(),
@@ -1668,6 +1758,12 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       result: commitDetails,
     },
     {
+      tool_name: 'registry.get_commit_diff',
+      connector_key: 'getCommitDiff' as const,
+      raw_input: { commit_id: 'c1', base_commit_id: 'c0' },
+      result: commitDiff,
+    },
+    {
       tool_name: 'registry.list_refs',
       connector_key: 'listRefs' as const,
       raw_input: { commit_urn: C1 },
@@ -1730,6 +1826,12 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
         blobs: [summary(B1)],
         included_by_commits: [summary(C0)],
       },
+    },
+    {
+      tool_name: 'registry.get_artifact_manifest_diff',
+      connector_key: 'getArtifactManifestDiff' as const,
+      raw_input: { manifest_id: 'manifest-2', base_manifest_id: 'manifest-1' },
+      result: manifestDiff,
     },
     {
       tool_name: 'registry.list_retention_roots',
@@ -1815,6 +1917,8 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       ['registry.get_commit', {}],
       ['registry.get_commit', { commit_id: '' }],
       ['registry.get_commit', { commit_id: 'c1', valid_at: 'not-a-date' }],
+      ['registry.get_commit_diff', {}],
+      ['registry.get_commit_diff', { commit_id: 'c1', base_commit_id: '' }],
       ['registry.list_refs', { commit_urn: '' }],
       ['registry.get_ref', { ref_name: '' }],
       ['registry.list_ref_history', {}],
@@ -1829,6 +1933,8 @@ describe('ExecuteToolUseCase time-aware dispatch', () => {
       ['registry.list_artifact_manifests', null],
       ['registry.get_artifact_manifest', {}],
       ['registry.get_artifact_manifest', { manifest_id: '' }],
+      ['registry.get_artifact_manifest_diff', {}],
+      ['registry.get_artifact_manifest_diff', { manifest_id: 'manifest-1', base_manifest_id: '' }],
       ['registry.list_retention_roots', []],
       ['registry.analyze_retention_root', {}],
       ['registry.analyze_retention_root', { root_id: 'root-1', valid_at: 'not-a-date' }],

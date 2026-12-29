@@ -188,6 +188,19 @@ revalidation:
   executePlannedOntologyImpact: false
   apiKeySecretRef: ""
 
+# Scheduled workspace lifecycle expiry sweeps: calls the bounded
+# POST /v1/time-aware/workspaces/expire-due endpoint (limit 1..200, default
+# 50) to transition active workspaces whose valid expires_at has elapsed to
+# terminal `expired` with append-only history snapshots. Disabled by default;
+# when enabled, apiKeySecretRef must name a Secret holding an API key with
+# `time-aware:write` (or legacy write/lifecycle full access) under
+# `workspace-expiry-api-key`.
+workspaceExpiry:
+  enabled: false
+  schedule: "37 * * * *"
+  limit: 50
+  apiKeySecretRef: ""
+
 # External witness gossip transport: a CronJob that dials configured peer
 # logs' C2SP tlog-tiles checkpoints and submits them to the registry as
 # peer observations (the registry verifies signatures/cosignatures

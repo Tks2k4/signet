@@ -456,6 +456,122 @@ def test_read_surface_parity_and_auth_headers():
         assert request.get_header("Cf-access-client-id") == "cf-id"
 
 
+def test_time_aware_diff_and_opt_in_write_commands():
+    base = "https://registry.test"
+    routes = {
+        f"{base}/v1/time-aware/commits/c%2F1/diff?base_commit_id=c0": {"commit": {}},
+        f"{base}/v1/time-aware/manifests/m%2F2/diff?base_manifest_id=m%2F1": {"manifest": {}},
+        f"{base}/v1/time-aware/manifests": {"manifest": {}},
+        f"{base}/v1/time-aware/commits": {"commit": {}},
+        f"{base}/v1/time-aware/retention-roots": {"retention_root": {}},
+        f"{base}/v1/time-aware/refs": {"ref": {}},
+        f"{base}/v1/time-aware/refs/refs%2Fmain/move": {"moved": True},
+        f"{base}/v1/time-aware/tags": {"tag": {}},
+        f"{base}/v1/time-aware/workspaces": {"workspace": {}},
+        f"{base}/v1/time-aware/refs/main/workspaces/ws%2F2/draft": {"workspace": {}},
+        f"{base}/v1/time-aware/workspaces/ws%2F2/transition": {"workspace": {}},
+        f"{base}/v1/time-aware/workspaces/expire-due": {"expired": []},
+        f"{base}/v1/time-aware/gc-jobs": {"gc_job": {}},
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/execute": {"gc_job": {}},
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/replan": {"gc_job": {}},
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/reclamation-approvals": {"gc_job": {}},
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/reclaim": {"gc_job": {}},
+    }
+    opener = RecordingOpener(routes)
+    client = RegistryClient(base, api_token="agk_write", opener=opener)
+
+    assert client.get_commit_diff("c/1", base_commit_id="c0") == {"commit": {}}
+    assert client.get_artifact_manifest_diff("m/2", base_manifest_id="m/1") == {"manifest": {}}
+    assert client.create_artifact_manifest(
+        "m-1", "alice", [{"content": "hello", "encoding": "utf8"}]
+    ) == {"manifest": {}}
+    assert client.create_commit(
+        "c1", "alice", "seed", manifest_urns=["urn:sg:artifact-manifest:m-1"]
+    ) == {"commit": {}}
+    assert client.create_retention_root("root-1", "release") == {"retention_root": {}}
+    assert client.create_ref("main", "urn:sg:commit:c1", "alice") == {"ref": {}}
+    assert client.move_ref(
+        "refs/main", "urn:sg:commit:c2", "bob", 1
+    ) == {"moved": True}
+    assert client.create_tag("v1", "urn:sg:commit:c1", "alice") == {"tag": {}}
+    assert client.create_workspace(
+        "ws-1", "urn:sg:commit:c1", "alice"
+    ) == {"workspace": {}}
+    assert client.create_draft_workspace_from_ref("main", "ws/2", "alice") == {"workspace": {}}
+    assert client.transition_workspace("ws/2", "promoted", "bob", 1) == {"workspace": {}}
+    assert client.expire_due_workspaces("sweeper", limit=10) == {"expired": []}
+    assert client.create_gc_job("job-1", "ops", ["root-1"]) == {"gc_job": {}}
+    assert client.execute_gc_job("job/1", "ops") == {"gc_job": {}}
+    assert client.replan_gc_job("job/1", "ops", 0) == {"gc_job": {}}
+    approval = {
+        "author": "approver",
+        "decision": "approved",
+        "expected_execution_version": 1,
+        "expected_plan_digest": "a" * 64,
+    }
+    assert client.submit_gc_job_reclamation_approval(
+        "job/1",
+        "approver",
+        "approved",
+        1,
+        "a" * 64,
+        note="ticket-1",
+    ) == {"gc_job": {}}
+    assert client.reclaim_gc_job("job/1", "reclaimer", 1, "a" * 64, "job/1") == {"gc_job": {}}
+
+    assert [request.full_url for request in opener.requests] == [
+        f"{base}/v1/time-aware/commits/c%2F1/diff?base_commit_id=c0",
+        f"{base}/v1/time-aware/manifests/m%2F2/diff?base_manifest_id=m%2F1",
+        f"{base}/v1/time-aware/manifests",
+        f"{base}/v1/time-aware/commits",
+        f"{base}/v1/time-aware/retention-roots",
+        f"{base}/v1/time-aware/refs",
+        f"{base}/v1/time-aware/refs/refs%2Fmain/move",
+        f"{base}/v1/time-aware/tags",
+        f"{base}/v1/time-aware/workspaces",
+        f"{base}/v1/time-aware/refs/main/workspaces/ws%2F2/draft",
+        f"{base}/v1/time-aware/workspaces/ws%2F2/transition",
+        f"{base}/v1/time-aware/workspaces/expire-due",
+        f"{base}/v1/time-aware/gc-jobs",
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/execute",
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/replan",
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/reclamation-approvals",
+        f"{base}/v1/time-aware/gc-jobs/job%2F1/reclaim",
+    ]
+    assert [request.get_method() for request in opener.requests] == [
+        "GET",
+        "GET",
+        *(["POST"] * 15),
+    ]
+    for request in opener.requests:
+        assert request.get_header("Authorization") == "Bearer agk_write"
+    post_bodies = [
+        json.loads(request.data.decode("utf-8"))
+        for request in opener.requests[2:]
+    ]
+    assert post_bodies[0] == {
+        "manifest_id": "m-1",
+        "author": "alice",
+        "artifact_blobs": [{"content": "hello", "encoding": "utf8"}],
+    }
+    assert post_bodies[1] == {
+        "commit_id": "c1",
+        "author": "alice",
+        "message": "seed",
+        "manifest_urns": ["urn:sg:artifact-manifest:m-1"],
+    }
+    assert post_bodies[2] == {"root_id": "root-1", "root_kind": "release"}
+    assert post_bodies[9] == {"author": "sweeper", "limit": 10}
+    assert post_bodies[13] == {
+        "author": "approver",
+        "decision": "approved",
+        "expected_execution_version": 1,
+        "expected_plan_digest": "a" * 64,
+        "note": "ticket-1",
+    }
+    assert approval["decision"] == "approved"
+
+
 def test_ontology_governance_optional_defaults():
     base = "https://registry.test"
     report_urn = f"urn:sg:artifact:sha256:{'b' * 64}"

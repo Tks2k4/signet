@@ -302,6 +302,10 @@ import type {
   RegistryGetCommitOutput,
 } from '../../contracts/tools/registry-get-commit.js';
 import type {
+  RegistryGetCommitDiffInput,
+  RegistryGetCommitDiffOutput,
+} from '../../contracts/tools/registry-get-commit-diff.js';
+import type {
   RegistryListRefsInput,
   RegistryListRefsOutput,
 } from '../../contracts/tools/registry-list-refs.js';
@@ -341,6 +345,10 @@ import type {
   RegistryGetArtifactManifestInput,
   RegistryGetArtifactManifestOutput,
 } from '../../contracts/tools/registry-get-artifact-manifest.js';
+import type {
+  RegistryGetArtifactManifestDiffInput,
+  RegistryGetArtifactManifestDiffOutput,
+} from '../../contracts/tools/registry-get-artifact-manifest-diff.js';
 import type {
   RegistryListRetentionRootsInput,
   RegistryListRetentionRootsOutput,
@@ -714,6 +722,37 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     return got;
   }
 
+  async getCommitDiff(
+    input: RegistryGetCommitDiffInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryGetCommitDiffOutput> {
+    try {
+      const got = await this.timeAware.getCommitDiff({
+        commit_urn: commitUrn(input.commit_id),
+        ...(input.base_commit_id !== undefined
+          ? { base_commit_urn: commitUrn(input.base_commit_id) }
+          : {}),
+        ...temporalQuery(input),
+      });
+      if (!got) throw commitNotFoundError();
+      return got;
+    } catch (err) {
+      if (err instanceof TimeAwareRegistryError) {
+        if (err.code === 'COMMIT_DIFF_BASE_REQUIRED') {
+          throw new DomainError({
+            code: ErrorCode.ValidationError,
+            httpStatus: 400,
+            safeMessage: err.message,
+          });
+        }
+        if (err.code === 'COMMIT_NOT_FOUND' || err.code === 'COMMIT_BASE_NOT_FOUND') {
+          throw commitNotFoundError();
+        }
+      }
+      throw err;
+    }
+  }
+
   async listRefs(
     input: RegistryListRefsInput,
     _ctx: ExecutionContext,
@@ -829,6 +868,31 @@ export class InMemoryRegistryConnector implements RegistryConnector {
     });
     if (!got) throw artifactManifestNotFoundError();
     return got;
+  }
+
+  async getArtifactManifestDiff(
+    input: RegistryGetArtifactManifestDiffInput,
+    _ctx: ExecutionContext,
+  ): Promise<RegistryGetArtifactManifestDiffOutput> {
+    try {
+      const got = await this.timeAware.getArtifactManifestDiff({
+        manifest_urn: artifactManifestUrn(input.manifest_id),
+        ...(input.base_manifest_id !== undefined
+          ? { base_manifest_urn: artifactManifestUrn(input.base_manifest_id) }
+          : {}),
+      });
+      if (!got) throw artifactManifestNotFoundError();
+      return got;
+    } catch (err) {
+      if (
+        err instanceof TimeAwareRegistryError &&
+        (err.code === 'ARTIFACT_MANIFEST_NOT_FOUND' ||
+          err.code === 'ARTIFACT_MANIFEST_BASE_NOT_FOUND')
+      ) {
+        throw artifactManifestNotFoundError();
+      }
+      throw err;
+    }
   }
 
   async listRetentionRoots(

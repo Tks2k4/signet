@@ -62,7 +62,9 @@ import {
   type TrustedPublicKeySummary,
   type TrustRootPosture,
   type TimeAwareArtifactManifestDetails,
+  type TimeAwareArtifactManifestDiff,
   type TimeAwareCommitDetails,
+  type TimeAwareCommitDiff,
   type TimeAwareGcJobDetails,
   type TimeAwareGcJobExecutions,
   type TimeAwareGcJobReclamationApprovals,
@@ -864,6 +866,7 @@ codeVerifier,
       commitUrn: (c.req.query('commit_urn') ?? '').trim(),
       baseCommitUrn: (c.req.query('base_commit_urn') ?? '').trim(),
       commitId: (c.req.query('commit_id') ?? '').trim(),
+      baseCommitId: (c.req.query('base_commit_id') ?? '').trim(),
       refName: (c.req.query('ref_name') ?? '').trim(),
       tagName: (c.req.query('tag_name') ?? '').trim(),
       workspaceId: (c.req.query('workspace_id') ?? '').trim(),
@@ -876,6 +879,7 @@ codeVerifier,
         tags?: TimeAwareSummary[];
         workspaces?: TimeAwareSummary[];
         selectedCommit?: TimeAwareCommitDetails;
+        selectedCommitDiff?: TimeAwareCommitDiff;
         selectedRef?: TimeAwareRefDetails;
         selectedRefHistory?: TimeAwareRefHistory;
         selectedTag?: TimeAwareTagDetails;
@@ -893,6 +897,9 @@ codeVerifier,
           ...(extra.tags !== undefined ? { tags: extra.tags } : {}),
           ...(extra.workspaces !== undefined ? { workspaces: extra.workspaces } : {}),
           ...(extra.selectedCommit !== undefined ? { selectedCommit: extra.selectedCommit } : {}),
+          ...(extra.selectedCommitDiff !== undefined
+            ? { selectedCommitDiff: extra.selectedCommitDiff }
+            : {}),
           ...(extra.selectedRef !== undefined ? { selectedRef: extra.selectedRef } : {}),
           ...(extra.selectedRefHistory !== undefined
             ? { selectedRefHistory: extra.selectedRefHistory }
@@ -926,6 +933,7 @@ codeVerifier,
       ['Commit URN', values.commitUrn],
       ['Base commit URN', values.baseCommitUrn],
       ['Commit id', values.commitId],
+      ['Base commit id', values.baseCommitId],
       ['Ref name', values.refName],
       ['Tag name', values.tagName],
       ['Workspace id', values.workspaceId],
@@ -973,6 +981,17 @@ codeVerifier,
     const selectedCommit = values.commitId
       ? await attempt(() => deps.registryApi.getCommit(values.commitId, temporal))
       : undefined;
+    const selectedCommitDiff =
+      values.commitId &&
+      (values.baseCommitId ||
+        (selectedCommit !== undefined && selectedCommit.parent_commits.length <= 1))
+        ? await attempt(() =>
+            deps.registryApi.getCommitDiff(values.commitId, {
+              ...(values.baseCommitId ? { baseCommitId: values.baseCommitId } : {}),
+              ...temporal,
+            }),
+          )
+        : undefined;
     const selectedRef = values.refName
       ? await attempt(() => deps.registryApi.getRef(values.refName, temporal))
       : undefined;
@@ -996,6 +1015,7 @@ codeVerifier,
         ...(tagList !== undefined ? { tags: tagList.tags } : {}),
         ...(workspaceList !== undefined ? { workspaces: workspaceList.workspaces } : {}),
         ...(selectedCommit !== undefined ? { selectedCommit } : {}),
+        ...(selectedCommitDiff !== undefined ? { selectedCommitDiff } : {}),
         ...(selectedRef !== undefined ? { selectedRef } : {}),
         ...(selectedRefHistory !== undefined ? { selectedRefHistory } : {}),
         ...(selectedTag !== undefined ? { selectedTag } : {}),
@@ -1014,6 +1034,7 @@ codeVerifier,
       transactionAsOf: (c.req.query('transaction_as_of') ?? '').trim(),
       rootId: (c.req.query('root_id') ?? '').trim(),
       manifestId: (c.req.query('manifest_id') ?? '').trim(),
+      baseManifestId: (c.req.query('base_manifest_id') ?? '').trim(),
       gcJobId: (c.req.query('gc_job_id') ?? '').trim(),
     };
     const page = buildPageChrome(deps.env, c.req.path, c.req.query(), session);
@@ -1025,6 +1046,7 @@ codeVerifier,
         retentionAnalysis?: TimeAwareRetentionRootAnalysis;
         gcPlanPreview?: TimeAwareGcPlanPreview;
         manifestDetails?: TimeAwareArtifactManifestDetails;
+        manifestDiff?: TimeAwareArtifactManifestDiff;
         gcJobDetails?: TimeAwareGcJobDetails;
         gcJobExecutions?: TimeAwareGcJobExecutions;
         gcJobReclamationPreview?: TimeAwareGcJobReclamationPreview;
@@ -1045,6 +1067,7 @@ codeVerifier,
             : {}),
           ...(extra.gcPlanPreview !== undefined ? { gcPlanPreview: extra.gcPlanPreview } : {}),
           ...(extra.manifestDetails !== undefined ? { manifestDetails: extra.manifestDetails } : {}),
+          ...(extra.manifestDiff !== undefined ? { manifestDiff: extra.manifestDiff } : {}),
           ...(extra.gcJobDetails !== undefined ? { gcJobDetails: extra.gcJobDetails } : {}),
           ...(extra.gcJobExecutions !== undefined
             ? { gcJobExecutions: extra.gcJobExecutions }
@@ -1081,6 +1104,9 @@ codeVerifier,
     }
     if (values.manifestId.length > 500) {
       validationErrors.push('Manifest id must be at most 500 characters.');
+    }
+    if (values.baseManifestId.length > 500) {
+      validationErrors.push('Base manifest id must be at most 500 characters.');
     }
     if (values.gcJobId.length > 500) {
       validationErrors.push('GC job id must be at most 500 characters.');
@@ -1120,6 +1146,13 @@ codeVerifier,
     const manifestDetails = values.manifestId
       ? await attempt(() => deps.registryApi.getArtifactManifest(values.manifestId))
       : undefined;
+    const manifestDiff = values.manifestId
+      ? await attempt(() =>
+          deps.registryApi.getArtifactManifestDiff(values.manifestId, {
+            ...(values.baseManifestId ? { baseManifestId: values.baseManifestId } : {}),
+          }),
+        )
+      : undefined;
     const gcJobDetails = values.gcJobId
       ? await attempt(() => deps.registryApi.getGcJob(values.gcJobId))
       : undefined;
@@ -1147,6 +1180,7 @@ codeVerifier,
         ...(retentionAnalysis !== undefined ? { retentionAnalysis } : {}),
         ...(gcPlanPreview !== undefined ? { gcPlanPreview } : {}),
         ...(manifestDetails !== undefined ? { manifestDetails } : {}),
+        ...(manifestDiff !== undefined ? { manifestDiff } : {}),
         ...(gcJobDetails !== undefined ? { gcJobDetails } : {}),
         ...(gcJobExecutions !== undefined ? { gcJobExecutions } : {}),
         ...(gcJobReclamationPreview !== undefined ? { gcJobReclamationPreview } : {}),

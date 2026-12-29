@@ -2,6 +2,7 @@ import type { TimeAwareRegistry } from '../../../../registry/application/time-aw
 import type {
   CreateDraftWorkspaceFromRefInput,
   CreateWorkspaceInput,
+  ExpireDueWorkspacesInput,
   TransitionWorkspaceInput,
 } from '../../contracts/time-aware/workspaces.js';
 import type { CreateCommitInput } from '../../contracts/time-aware/commits.js';
@@ -19,6 +20,24 @@ export class TimeAwareRegistryUseCase {
 
   async getCommitDetails(input: { commit_urn: string; valid_at?: string | undefined; transaction_as_of?: string | undefined }) {
     return await this.registry.getCommitDetails(input);
+  }
+
+  async getCommitDiff(input: {
+    commit_urn: string;
+    base_commit_urn?: string | undefined;
+    valid_at?: string | undefined;
+    transaction_as_of?: string | undefined;
+  }) {
+    return await this.registry.getCommitDiff({
+      commit_urn: input.commit_urn,
+      ...(input.base_commit_urn !== undefined
+        ? { base_commit_urn: input.base_commit_urn }
+        : {}),
+      ...(input.valid_at !== undefined ? { valid_at: input.valid_at } : {}),
+      ...(input.transaction_as_of !== undefined
+        ? { transaction_as_of: input.transaction_as_of }
+        : {}),
+    });
   }
 
   async createCommit(input: CreateCommitInput) {
@@ -163,6 +182,14 @@ export class TimeAwareRegistryUseCase {
     });
   }
 
+  async expireDueWorkspaces(input: ExpireDueWorkspacesInput) {
+    return await this.registry.expireDueWorkspaces({
+      author: input.author,
+      ...(input.as_of !== undefined ? { as_of: input.as_of } : {}),
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    });
+  }
+
   async createArtifactManifest(input: CreateArtifactManifestInput) {
     return await this.registry.createArtifactManifest({
       manifest_id: input.manifest_id,
@@ -184,6 +211,18 @@ export class TimeAwareRegistryUseCase {
 
   async getArtifactManifestDetails(input: { manifest_urn: string }) {
     return await this.registry.getArtifactManifestDetails(input);
+  }
+
+  async getArtifactManifestDiff(input: {
+    manifest_urn: string;
+    base_manifest_urn?: string | undefined;
+  }) {
+    return await this.registry.getArtifactManifestDiff({
+      manifest_urn: input.manifest_urn,
+      ...(input.base_manifest_urn !== undefined
+        ? { base_manifest_urn: input.base_manifest_urn }
+        : {}),
+    });
   }
 
   async createRetentionRoot(input: CreateRetentionRootInput) {

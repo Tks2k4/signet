@@ -44,6 +44,9 @@ import type {
   TimeAwareCommitDetails,
   TimeAwareArtifactBlobInput,
   TimeAwareArtifactManifestDetails,
+  TimeAwareArtifactManifestDiff,
+  TimeAwareBlobDelta,
+  TimeAwareCommitDiff,
   TimeAwareGcJobDetails,
   TimeAwareGcJobExecutions,
   TimeAwareGcJobReclamationApprovalInput,
@@ -80,6 +83,8 @@ import type {
   TimeAwareTagInput,
   TimeAwareTemporalQuery,
   TimeAwareWorkspaceDetails,
+  TimeAwareWorkspaceExpiryInput,
+  TimeAwareWorkspaceExpiryResult,
   TimeAwareWorkspaceHistory,
   TimeAwareWorkspaceInput,
   TimeAwareWorkspaceStatus,
@@ -262,6 +267,73 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       refs: await this.resolveSources(input.commit_urn, 'sg:pointsToCommit', 'REF', input),
       tags: await this.resolveSources(input.commit_urn, 'sg:pointsToCommit', 'TAG', input),
       workspaces: await this.resolveSources(input.commit_urn, 'sg:basedOnCommit', 'WORKSPACE', input),
+    };
+  }
+
+  async getCommitDiff(
+    input: { commit_urn: string; base_commit_urn?: string } & TimeAwareTemporalQuery,
+  ): Promise<TimeAwareCommitDiff | null> {
+    const commit = await this.deps.graph.getNode(input.commit_urn);
+    if (
+      !commit ||
+      commit.entity_type !== 'COMMIT' ||
+      !matchesTemporalQuery(commit, input)
+    ) {
+      return null;
+    }
+    let baseNode: GraphNode | null = null;
+    if (input.base_commit_urn !== undefined) {
+      const candidate = await this.deps.graph.getNode(input.base_commit_urn);
+      if (
+        !candidate ||
+        candidate.entity_type !== 'COMMIT' ||
+        !matchesTemporalQuery(candidate, input)
+      ) {
+        throw new TimeAwareRegistryError(
+          'COMMIT_BASE_NOT_FOUND',
+          `Base commit not found: ${input.base_commit_urn}`,
+        );
+      }
+      baseNode = candidate;
+    } else {
+      const parentEdges = await this.deps.graph.listEdgesFrom(commit.urn, 'sg:parentCommit');
+      const parents: TimeAwareSummary[] = [];
+      for (const edge of parentEdges) {
+        const parent = await this.deps.graph.getNode(edge.to_urn);
+        if (
+          parent &&
+          parent.entity_type === 'COMMIT' &&
+          matchesTemporalQuery(parent, input)
+        ) {
+          parents.push(toSummary(parent));
+        }
+      }
+      parents.sort((left, right) => left.urn.localeCompare(right.urn));
+      if (parents.length > 1) {
+        throw new TimeAwareRegistryError(
+          'COMMIT_DIFF_BASE_REQUIRED',
+          'Commit has multiple parents; specify base_commit_id.',
+        );
+      }
+      if (parents.length === 1) {
+        baseNode = await this.deps.graph.getNode(parents[0]!.urn);
+      }
+    }
+    const targetManifests = await this.resolveCommitManifests([commit.urn]);
+    const baseManifests = baseNode
+      ? await this.resolveCommitManifests([baseNode.urn])
+      : [];
+    const targetBlobs = await this.resolveManifestBlobs(
+      targetManifests.map((manifest) => manifest.urn),
+    );
+    const baseBlobs = await this.resolveManifestBlobs(
+      baseManifests.map((manifest) => manifest.urn),
+    );
+    return {
+      commit: toSummary(commit),
+      base_commit: baseNode ? toSummary(baseNode) : null,
+      manifests: summarizeManifestDelta(baseManifests, targetManifests),
+      blobs: summarizeBlobDelta(baseBlobs, targetBlobs),
     };
   }
 
@@ -873,6 +945,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
     const temporal = validatedTemporalProperties(input);
+    const evaluatedAt = validatedEvaluatedAt(input.evaluated_at);
     const urn = workspaceUrn(input.workspace_id);
     const workspace = await this.deps.graph.getNode(urn);
     if (!workspace || workspace.entity_type !== 'WORKSPACE') {
@@ -1002,7 +1075,7 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       );
     }
     if (input.status === 'expired') {
-      assertWorkspaceExpiryElapsed(workspace);
+      assertWorkspaceExpiryElapsed(workspace, evaluatedAt);
     }
 
     await this.ensureCurrentWorkspaceHistory({
@@ -1134,6 +1207,100 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
     };
   }
 
+  async expireDueWorkspaces(
+    input: TimeAwareWorkspaceExpiryInput,
+  ): Promise<TimeAwareWorkspaceExpiryResult> {
+    if (typeof input.author !== 'string' || input.author.length === 0 || input.author.length > 200) {
+      throw new TimeAwareRegistryError(
+        'TIME_AWARE_TEMPORAL_INVALID',
+        'author must be 1-200 characters.',
+      );
+    }
+    const asOf = input.as_of ?? nowIso();
+    if (typeof asOf !== 'string' || asOf.length === 0 || asOf.length > 100 || parseInstant(asOf) === null) {
+      throw new TimeAwareRegistryError(
+        'TIME_AWARE_TEMPORAL_INVALID',
+        'as_of must be an ISO-like datetime of at most 100 characters.',
+      );
+    }
+    const limit = input.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      throw new TimeAwareRegistryError(
+        'TIME_AWARE_TEMPORAL_INVALID',
+        'limit must be an integer from 1 to 200.',
+      );
+    }
+    const asOfMs = parseInstant(asOf)!;
+    const workspaces = await this.deps.graph.listNodesByType('WORKSPACE');
+    const due: Array<{ node: GraphNode; expiresMs: number }> = [];
+    for (const workspace of workspaces) {
+      if (workspace.entity_type !== 'WORKSPACE') continue;
+      if (workspaceStatusOf(workspace.properties) !== 'active') continue;
+      const expiresMs = parseInstantProperty(workspace.properties['expires_at']);
+      if (expiresMs === null || expiresMs > asOfMs) continue;
+      due.push({ node: workspace, expiresMs });
+    }
+    due.sort(
+      (left, right) =>
+        left.expiresMs - right.expiresMs || left.node.urn.localeCompare(right.node.urn),
+    );
+    const selected = due.slice(0, limit);
+    const expired: TimeAwareWorkspaceExpiryResult['expired'] = [];
+    const skipped: TimeAwareWorkspaceExpiryResult['skipped'] = [];
+    for (const { node } of selected) {
+      const workspaceId = node.properties['workspace_id'];
+      if (typeof workspaceId !== 'string' || workspaceId.length === 0) {
+        skipped.push({
+          workspace: toSummary(node),
+          code: 'WORKSPACE_LIFECYCLE_CONFLICT',
+          message: 'Workspace is missing its workspace_id.',
+        });
+        continue;
+      }
+      try {
+        const transitioned = await this.transitionWorkspace({
+          workspace_id: workspaceId,
+          status: 'expired',
+          author: input.author,
+          expected_version: pointerVersionOf(node.properties),
+          evaluated_at: asOf,
+        });
+        expired.push({
+          workspace: transitioned.value,
+          pointer_version: transitioned.pointer_version,
+          changed: transitioned.changed,
+          history_entry: transitioned.history_entry,
+        });
+      } catch (err) {
+        if (
+          err instanceof TimeAwareRegistryError &&
+          (err.code === 'WORKSPACE_LIFECYCLE_CONFLICT' ||
+            err.code === 'WORKSPACE_EXPIRY_CONFLICT' ||
+            err.code === 'WORKSPACE_NOT_FOUND')
+        ) {
+          skipped.push({
+            workspace: toSummary(node),
+            code: err.code,
+            message: err.message,
+          });
+          continue;
+        }
+        throw err;
+      }
+    }
+    return {
+      as_of: asOf,
+      limit,
+      scanned_count: workspaces.length,
+      due_count: due.length,
+      expired_count: expired.length,
+      skipped_count: skipped.length,
+      has_more: due.length > selected.length,
+      expired,
+      skipped,
+    };
+  }
+
   async createArtifactManifest(input: TimeAwareManifestInput): Promise<CreateResult<TimeAwareSummary>> {
     const urn = artifactManifestUrn(input.manifest_id);
     const preparedBlobs = input.artifact_blobs.map((blob) => {
@@ -1228,6 +1395,38 @@ export class DefaultTimeAwareRegistry implements TimeAwareRegistry {
       manifest: toSummary(manifest),
       blobs,
       included_by_commits,
+    };
+  }
+
+  async getArtifactManifestDiff(input: {
+    manifest_urn: string;
+    base_manifest_urn?: string;
+  }): Promise<TimeAwareArtifactManifestDiff | null> {
+    const manifest = await this.deps.graph.getNode(input.manifest_urn);
+    if (!manifest || manifest.entity_type !== 'ARTIFACT_MANIFEST') return null;
+    let baseNode: GraphNode | null = null;
+    if (input.base_manifest_urn !== undefined) {
+      const candidate = await this.deps.graph.getNode(input.base_manifest_urn);
+      if (!candidate || candidate.entity_type !== 'ARTIFACT_MANIFEST') {
+        throw new TimeAwareRegistryError(
+          'ARTIFACT_MANIFEST_BASE_NOT_FOUND',
+          `Base artifact manifest not found: ${input.base_manifest_urn}`,
+        );
+      }
+      baseNode = candidate;
+    }
+    const targetBlobs = await this.resolveTypedTargets(
+      manifest.urn,
+      'sg:containsBlob',
+      'ARTIFACT_BLOB',
+    );
+    const baseBlobs = baseNode
+      ? await this.resolveTypedTargets(baseNode.urn, 'sg:containsBlob', 'ARTIFACT_BLOB')
+      : [];
+    return {
+      manifest: toSummary(manifest),
+      base_manifest: baseNode ? toSummary(baseNode) : null,
+      blobs: summarizeBlobDelta(baseBlobs, targetBlobs),
     };
   }
 
@@ -6240,7 +6439,7 @@ function validatedWorkspaceExpiry(value: string | undefined): string | undefined
   return value;
 }
 
-function assertWorkspaceExpiryElapsed(workspace: GraphNode): void {
+function assertWorkspaceExpiryElapsed(workspace: GraphNode, evaluatedAtIso?: string): void {
   const expiresAt = workspace.properties['expires_at'];
   if (
     typeof expiresAt !== 'string' ||
@@ -6253,13 +6452,29 @@ function assertWorkspaceExpiryElapsed(workspace: GraphNode): void {
       'Workspace cannot expire without a valid expires_at.',
     );
   }
-  const now = parseInstant(nowIso());
+  const now = parseInstant(evaluatedAtIso ?? nowIso());
   if (now === null || now < parseInstant(expiresAt)!) {
     throw new TimeAwareRegistryError(
       'WORKSPACE_EXPIRY_CONFLICT',
       'Workspace has not reached expires_at yet.',
     );
   }
+}
+
+function validatedEvaluatedAt(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 100 ||
+    parseInstant(value) === null
+  ) {
+    throw new TimeAwareRegistryError(
+      'TIME_AWARE_TEMPORAL_INVALID',
+      'evaluated_at must be an ISO-like datetime of at most 100 characters.',
+    );
+  }
+  return value;
 }
 
 function validatedTemporalProperties(input: {
@@ -6326,6 +6541,150 @@ function matchesTemporalQuery(node: GraphNode, temporal?: TimeAwareTemporalQuery
 
 function sameValues(a: string[], b: string[]) {
   return JSON.stringify([...new Set(a)].sort()) === JSON.stringify([...new Set(b)].sort());
+}
+
+function summarizeManifestDelta(
+  baseItems: TimeAwareSummary[],
+  targetItems: TimeAwareSummary[],
+): TimeAwareCommitDiff['manifests'] {
+  const baseByUrn = new Map(baseItems.map((item) => [item.urn, item]));
+  const targetByUrn = new Map(targetItems.map((item) => [item.urn, item]));
+  const unchanged: TimeAwareSummary[] = [];
+  const removed: TimeAwareSummary[] = [];
+  const added: TimeAwareSummary[] = [];
+  for (const item of baseItems) {
+    if (targetByUrn.has(item.urn)) unchanged.push(item);
+    else removed.push(item);
+  }
+  for (const item of targetItems) {
+    if (!baseByUrn.has(item.urn)) added.push(item);
+  }
+  const removedById = new Map<string, TimeAwareSummary[]>();
+  const addedById = new Map<string, TimeAwareSummary[]>();
+  const unpairedRemoved: TimeAwareSummary[] = [];
+  const unpairedAdded: TimeAwareSummary[] = [];
+  for (const item of removed) {
+    const id = item.properties['manifest_id'];
+    if (typeof id === 'string' && id.length > 0) {
+      pushMapArray(removedById, id, item);
+    } else {
+      unpairedRemoved.push(item);
+    }
+  }
+  for (const item of added) {
+    const id = item.properties['manifest_id'];
+    if (typeof id === 'string' && id.length > 0) {
+      pushMapArray(addedById, id, item);
+    } else {
+      unpairedAdded.push(item);
+    }
+  }
+  const changed: TimeAwareCommitDiff['manifests']['changed'] = [];
+  const sortedIds = [...new Set([...removedById.keys(), ...addedById.keys()])].sort();
+  for (const id of sortedIds) {
+    const beforeItems = [...(removedById.get(id) ?? [])].sort((a, b) =>
+      a.urn.localeCompare(b.urn),
+    );
+    const afterItems = [...(addedById.get(id) ?? [])].sort((a, b) =>
+      a.urn.localeCompare(b.urn),
+    );
+    const paired = Math.min(beforeItems.length, afterItems.length);
+    for (let index = 0; index < paired; index += 1) {
+      changed.push({
+        manifest_id: id,
+        before: beforeItems[index]!,
+        after: afterItems[index]!,
+      });
+    }
+    unpairedRemoved.push(...beforeItems.slice(paired));
+    unpairedAdded.push(...afterItems.slice(paired));
+  }
+  return {
+    added: unpairedAdded.sort((a, b) => a.urn.localeCompare(b.urn)),
+    removed: unpairedRemoved.sort((a, b) => a.urn.localeCompare(b.urn)),
+    changed: changed.sort(
+      (left, right) =>
+        left.manifest_id.localeCompare(right.manifest_id) ||
+        left.before.urn.localeCompare(right.before.urn) ||
+        left.after.urn.localeCompare(right.after.urn),
+    ),
+    unchanged: unchanged.sort((a, b) => a.urn.localeCompare(b.urn)),
+  };
+}
+
+function summarizeBlobDelta(
+  baseItems: TimeAwareSummary[],
+  targetItems: TimeAwareSummary[],
+): TimeAwareBlobDelta {
+  const baseByUrn = new Map(baseItems.map((item) => [item.urn, item]));
+  const targetByUrn = new Map(targetItems.map((item) => [item.urn, item]));
+  const unchanged: TimeAwareSummary[] = [];
+  const removed: TimeAwareSummary[] = [];
+  const added: TimeAwareSummary[] = [];
+  for (const item of baseItems) {
+    if (targetByUrn.has(item.urn)) unchanged.push(item);
+    else removed.push(item);
+  }
+  for (const item of targetItems) {
+    if (!baseByUrn.has(item.urn)) added.push(item);
+  }
+  const removedByPath = new Map<string, TimeAwareSummary[]>();
+  const addedByPath = new Map<string, TimeAwareSummary[]>();
+  const unpairedRemoved: TimeAwareSummary[] = [];
+  const unpairedAdded: TimeAwareSummary[] = [];
+  for (const item of removed) {
+    const path = item.properties['original_path'];
+    if (typeof path === 'string' && path.length > 0) {
+      pushMapArray(removedByPath, path, item);
+    } else {
+      unpairedRemoved.push(item);
+    }
+  }
+  for (const item of added) {
+    const path = item.properties['original_path'];
+    if (typeof path === 'string' && path.length > 0) {
+      pushMapArray(addedByPath, path, item);
+    } else {
+      unpairedAdded.push(item);
+    }
+  }
+  const changed: TimeAwareBlobDelta['changed'] = [];
+  const sortedPaths = [...new Set([...removedByPath.keys(), ...addedByPath.keys()])].sort();
+  for (const path of sortedPaths) {
+    const beforeItems = [...(removedByPath.get(path) ?? [])].sort((a, b) =>
+      a.urn.localeCompare(b.urn),
+    );
+    const afterItems = [...(addedByPath.get(path) ?? [])].sort((a, b) =>
+      a.urn.localeCompare(b.urn),
+    );
+    const paired = Math.min(beforeItems.length, afterItems.length);
+    for (let index = 0; index < paired; index += 1) {
+      changed.push({
+        original_path: path,
+        before: beforeItems[index]!,
+        after: afterItems[index]!,
+      });
+    }
+    unpairedRemoved.push(...beforeItems.slice(paired));
+    unpairedAdded.push(...afterItems.slice(paired));
+  }
+  return {
+    added: unpairedAdded.sort((a, b) => a.urn.localeCompare(b.urn)),
+    removed: unpairedRemoved.sort((a, b) => a.urn.localeCompare(b.urn)),
+    changed: changed.sort(
+      (left, right) =>
+        left.original_path.localeCompare(right.original_path) ||
+        left.before.urn.localeCompare(right.before.urn) ||
+        left.after.urn.localeCompare(right.after.urn),
+    ),
+    unchanged: unchanged.sort((a, b) => a.urn.localeCompare(b.urn)),
+  };
+}
+
+function pushMapArray<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const existing = map.get(key);
+  if (existing) existing.push(value);
+  else map.set(key, [value]);
 }
 
 function dedupeSummaries(items: TimeAwareSummary[]) {

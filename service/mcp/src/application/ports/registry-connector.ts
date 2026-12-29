@@ -56,6 +56,10 @@ import type {
   RegistryGetCommitOutput,
 } from '../../contracts/tools/registry-get-commit.js';
 import type {
+  RegistryGetCommitDiffInput,
+  RegistryGetCommitDiffOutput,
+} from '../../contracts/tools/registry-get-commit-diff.js';
+import type {
   RegistryListRefsInput,
   RegistryListRefsOutput,
 } from '../../contracts/tools/registry-list-refs.js';
@@ -95,6 +99,10 @@ import type {
   RegistryGetArtifactManifestInput,
   RegistryGetArtifactManifestOutput,
 } from '../../contracts/tools/registry-get-artifact-manifest.js';
+import type {
+  RegistryGetArtifactManifestDiffInput,
+  RegistryGetArtifactManifestDiffOutput,
+} from '../../contracts/tools/registry-get-artifact-manifest-diff.js';
 import type {
   RegistryListRetentionRootsInput,
   RegistryListRetentionRootsOutput,
@@ -366,6 +374,10 @@ export interface RegistryConnector {
     ctx: ExecutionContext,
   ): Promise<RegistryListCommitsOutput>;
   getCommit(input: RegistryGetCommitInput, ctx: ExecutionContext): Promise<RegistryGetCommitOutput>;
+  getCommitDiff(
+    input: RegistryGetCommitDiffInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryGetCommitDiffOutput>;
   listRefs(input: RegistryListRefsInput, ctx: ExecutionContext): Promise<RegistryListRefsOutput>;
   getRef(input: RegistryGetRefInput, ctx: ExecutionContext): Promise<RegistryGetRefOutput>;
   listRefHistory(
@@ -394,6 +406,10 @@ export interface RegistryConnector {
     input: RegistryGetArtifactManifestInput,
     ctx: ExecutionContext,
   ): Promise<RegistryGetArtifactManifestOutput>;
+  getArtifactManifestDiff(
+    input: RegistryGetArtifactManifestDiffInput,
+    ctx: ExecutionContext,
+  ): Promise<RegistryGetArtifactManifestDiffOutput>;
   listRetentionRoots(
     input: RegistryListRetentionRootsInput,
     ctx: ExecutionContext,

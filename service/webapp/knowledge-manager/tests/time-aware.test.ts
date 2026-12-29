@@ -7,6 +7,7 @@ import {
   RegistryApiError,
   type RegistryApiClient,
   type TimeAwareCommitDetails,
+  type TimeAwareCommitDiff,
   type TimeAwareRefDetails,
   type TimeAwareSummary,
   type TimeAwareTagDetails,
@@ -88,6 +89,22 @@ const commitDetailsFixture: TimeAwareCommitDetails = {
   tags: [tagV1],
   workspaces: [workspaceWs1],
 };
+const commitDiffFixture: TimeAwareCommitDiff = {
+  commit: commitMain,
+  base_commit: commitParent,
+  manifests: {
+    added: [manifestFixture],
+    removed: [],
+    changed: [],
+    unchanged: [],
+  },
+  blobs: {
+    added: [blobFixture],
+    removed: [],
+    changed: [],
+    unchanged: [],
+  },
+};
 const refDetailsFixture: TimeAwareRefDetails = {
   ref: refMain,
   target_commit: commitMain,
@@ -142,6 +159,10 @@ function makeTimeAwareApp(
   options: {
     listCommits?: (opts?: TemporalOpts) => Promise<{ commits: TimeAwareSummary[] }>;
     getCommit?: (commitId: string, opts?: TemporalOpts) => Promise<TimeAwareCommitDetails>;
+    getCommitDiff?: (
+      commitId: string,
+      opts?: TemporalOpts & { baseCommitId?: string },
+    ) => Promise<TimeAwareCommitDiff>;
     listRefs?: (opts?: RefFilterOpts) => Promise<{ refs: TimeAwareSummary[] }>;
     getRef?: (refName: string, opts?: TemporalOpts) => Promise<TimeAwareRefDetails>;
     getRefHistory?: (refName: string, opts?: TemporalOpts) => Promise<{
@@ -165,6 +186,10 @@ function makeTimeAwareApp(
     tags: [] as Array<RefFilterOpts | undefined>,
     workspaces: [] as Array<WorkspaceFilterOpts | undefined>,
     getCommits: [] as Array<{ commitId: string; opts: TemporalOpts | undefined }>,
+    getCommitDiffs: [] as Array<{
+      commitId: string;
+      opts: (TemporalOpts & { baseCommitId?: string }) | undefined;
+    }>,
     getRefs: [] as Array<{ refName: string; opts: TemporalOpts | undefined }>,
     getRefHistories: [] as Array<{ refName: string; opts: TemporalOpts | undefined }>,
     getTags: [] as Array<{ tagName: string; opts: TemporalOpts | undefined }>,
@@ -181,6 +206,14 @@ function makeTimeAwareApp(
       calls.getCommits.push({ commitId, opts });
       if (options.getCommit) return await options.getCommit(commitId, opts);
       return commitDetailsFixture;
+    },
+    getCommitDiff: async (
+      commitId: string,
+      opts?: TemporalOpts & { baseCommitId?: string },
+    ) => {
+      calls.getCommitDiffs.push({ commitId, opts });
+      if (options.getCommitDiff) return await options.getCommitDiff(commitId, opts);
+      return commitDiffFixture;
     },
     listRefs: async (opts?: RefFilterOpts) => {
       calls.refs.push(opts);
@@ -282,6 +315,7 @@ describe('HttpRegistryApiClient time-aware reads', () => {
         const pathname = new URL(url).pathname;
         let body: unknown = {};
         if (pathname === '/v1/time-aware/commits') body = { commits: [commitMain] };
+        else if (pathname === '/v1/time-aware/commits/c%2F1/diff') body = commitDiffFixture;
         else if (pathname.startsWith('/v1/time-aware/commits/')) body = commitDetailsFixture;
         else if (pathname === '/v1/time-aware/refs') body = { refs: [refMain] };
         else if (pathname === '/v1/time-aware/workspaces/ws%2F1/history') body = {
@@ -319,6 +353,12 @@ describe('HttpRegistryApiClient time-aware reads', () => {
     await expect(
       client.getCommit('c/1', { validAt: '2026-03-03T00:00:00Z' }),
     ).resolves.toEqual(commitDetailsFixture);
+    await expect(
+      client.getCommitDiff('c/1', {
+        baseCommitId: 'c-root',
+        validAt: '2026-03-03T00:00:00Z',
+      }),
+    ).resolves.toEqual(commitDiffFixture);
     await expect(
       client.listRefs({ commitUrn: 'urn:sg:commit:c-main', validAt: '2026-03-03T00:00:00Z' }),
     ).resolves.toEqual({ refs: [refMain] });
@@ -364,6 +404,7 @@ describe('HttpRegistryApiClient time-aware reads', () => {
       `${apiOrigin}/v1/time-aware/commits`,
       `${apiOrigin}/v1/time-aware/commits?valid_at=2026-03-03T00%3A00%3A00Z&transaction_as_of=2026-03-10T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/commits/c%2F1?valid_at=2026-03-03T00%3A00%3A00Z`,
+      `${apiOrigin}/v1/time-aware/commits/c%2F1/diff?base_commit_id=c-root&valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/refs?commit_urn=urn%3Asg%3Acommit%3Ac-main&valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/refs/refs%2Fmain?valid_at=2026-03-03T00%3A00%3A00Z`,
       `${apiOrigin}/v1/time-aware/refs/refs%2Fmain/history?transaction_as_of=2026-03-10T00%3A00%3A00Z`,
@@ -432,6 +473,7 @@ describe('GET /time-aware', () => {
       ['commit_urn', 500],
       ['base_commit_urn', 500],
       ['commit_id', 500],
+      ['base_commit_id', 500],
       ['ref_name', 500],
       ['tag_name', 500],
       ['workspace_id', 500],
@@ -479,7 +521,7 @@ describe('GET /time-aware', () => {
     const { app, calls } = makeTimeAwareApp();
 
     const res = await app.request(
-      '/time-aware?valid_at=2026-03-03T00%3A00%3A00Z&transaction_as_of=2026-03-10T00%3A00%3A00Z&commit_urn=urn%3Asg%3Acommit%3Ac-main&base_commit_urn=urn%3Asg%3Acommit%3Ac-main&commit_id=c-main&ref_name=main&tag_name=v1&workspace_id=ws-1',
+      '/time-aware?valid_at=2026-03-03T00%3A00%3A00Z&transaction_as_of=2026-03-10T00%3A00%3A00Z&commit_urn=urn%3Asg%3Acommit%3Ac-main&base_commit_urn=urn%3Asg%3Acommit%3Ac-main&commit_id=c-main&base_commit_id=c-root&ref_name=main&tag_name=v1&workspace_id=ws-1',
     );
     expect(res.status).toBe(200);
     const html = await res.text();
@@ -512,6 +554,16 @@ describe('GET /time-aware', () => {
       {
         commitId: 'c-main',
         opts: { validAt: '2026-03-03T00:00:00Z', transactionAsOf: '2026-03-10T00:00:00Z' },
+      },
+    ]);
+    expect(calls.getCommitDiffs).toEqual([
+      {
+        commitId: 'c-main',
+        opts: {
+          baseCommitId: 'c-root',
+          validAt: '2026-03-03T00:00:00Z',
+          transactionAsOf: '2026-03-10T00:00:00Z',
+        },
       },
     ]);
     expect(calls.getRefs).toEqual([
@@ -553,6 +605,10 @@ describe('GET /time-aware', () => {
     expect(html).toContain('id="time-aware-commit-refs"');
     expect(html).toContain('id="time-aware-commit-tags"');
     expect(html).toContain('id="time-aware-commit-workspaces"');
+    expect(html).toContain('id="time-aware-commit-diff-panel"');
+    expect(html).toContain('Manifest-first commit diff <code>c-main</code> against <code>c-root</code>');
+    expect(html).toContain('id="time-aware-manifest-diff-added"');
+    expect(html).toContain('id="time-aware-blob-diff-added"');
     expect(html).toContain('urn:sg:commit:c-root');
     expect(html).toContain('urn:sg:commit:c-child');
     expect(html).toContain('urn:sg:artifact-manifest:m-1');
@@ -577,6 +633,7 @@ describe('GET /time-aware', () => {
     expect(html).toContain('value="2026-03-10T00:00:00Z"');
     expect(html).toContain('value="urn:sg:commit:c-main"');
     expect(html).toContain('value="c-main"');
+    expect(html).toContain('value="c-root"');
     expect(html).toContain('value="main"');
     expect(html).toContain('value="v1"');
     expect(html).toContain('value="ws-1"');
@@ -742,6 +799,7 @@ describe('GET /time-aware', () => {
       tags: [],
       workspaces: [],
       getCommits: [],
+      getCommitDiffs: [],
       getRefs: [],
       getRefHistories: [],
       getTags: [],

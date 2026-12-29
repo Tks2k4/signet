@@ -188,6 +188,14 @@ export type RegistryOperatorApiClient = {
     commitId: string,
     options?: { validAt?: string; transactionAsOf?: string },
   ): Promise<Record<string, unknown>>;
+  getCommitDiff(
+    commitId: string,
+    options?: {
+      baseCommitId?: string;
+      validAt?: string;
+      transactionAsOf?: string;
+    },
+  ): Promise<Record<string, unknown>>;
   listRefs(options?: {
     commitUrn?: string;
     validAt?: string;
@@ -225,6 +233,10 @@ export type RegistryOperatorApiClient = {
   ): Promise<Record<string, unknown>>;
   listArtifactManifests(): Promise<Record<string, unknown>>;
   getArtifactManifest(manifestId: string): Promise<Record<string, unknown>>;
+  getArtifactManifestDiff(
+    manifestId: string,
+    options?: { baseManifestId?: string },
+  ): Promise<Record<string, unknown>>;
   listRetentionRoots(): Promise<Record<string, unknown>>;
   analyzeRetentionRoot(
     rootId: string,
@@ -362,6 +374,74 @@ export type RegistryOperatorApiClient = {
     repositoryId: string;
     targetPath: string;
   }): Promise<Record<string, unknown>>;
+  createArtifactManifest(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  createCommit(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  createRetentionRoot(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  createRef(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  moveRef(
+    refName: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  createTag(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  createWorkspace(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  createDraftWorkspaceFromRef(
+    refName: string,
+    workspaceId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  transitionWorkspace(
+    workspaceId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  expireDueWorkspaces(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  createGcJob(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  executeGcJob(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  replanGcJob(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  submitGcJobReclamationApproval(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
+  reclaimGcJob(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>>;
 };
 
 export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient {
@@ -920,6 +1000,23 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
     );
   }
 
+  async getCommitDiff(
+    commitId: string,
+    options: {
+      baseCommitId?: string;
+      validAt?: string;
+      transactionAsOf?: string;
+    } = {},
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      timeAwarePath(`/v1/time-aware/commits/${encodeURIComponent(commitId)}/diff`, {
+        base_commit_id: options.baseCommitId,
+        valid_at: options.validAt,
+        transaction_as_of: options.transactionAsOf,
+      }),
+    );
+  }
+
   async listRefs(
     options: { commitUrn?: string; validAt?: string; transactionAsOf?: string } = {},
   ): Promise<Record<string, unknown>> {
@@ -1026,6 +1123,17 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
     );
   }
 
+  async getArtifactManifestDiff(
+    manifestId: string,
+    options: { baseManifestId?: string } = {},
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      timeAwarePath(`/v1/time-aware/manifests/${encodeURIComponent(manifestId)}/diff`, {
+        base_manifest_id: options.baseManifestId,
+      }),
+    );
+  }
+
   async listRetentionRoots(): Promise<Record<string, unknown>> {
     return await this.fetchJson('/v1/time-aware/retention-roots');
   }
@@ -1089,6 +1197,163 @@ export class HttpRegistryOperatorApiClient implements RegistryOperatorApiClient 
   async listGcJobReclamationApprovals(jobId: string): Promise<Record<string, unknown>> {
     return await this.fetchJson(
       `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/reclamation-approvals`,
+    );
+  }
+
+  private async postTimeAwareJson(
+    apiPath: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.fetchJson(
+      apiPath,
+      { method: 'POST', body: JSON.stringify(input) },
+      apiToken,
+    );
+  }
+
+  async createArtifactManifest(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson('/v1/time-aware/manifests', input, apiToken);
+  }
+
+  async createCommit(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson('/v1/time-aware/commits', input, apiToken);
+  }
+
+  async createRetentionRoot(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson('/v1/time-aware/retention-roots', input, apiToken);
+  }
+
+  async createRef(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson('/v1/time-aware/refs', input, apiToken);
+  }
+
+  async moveRef(
+    refName: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      `/v1/time-aware/refs/${encodeURIComponent(refName)}/move`,
+      input,
+      apiToken,
+    );
+  }
+
+  async createTag(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson('/v1/time-aware/tags', input, apiToken);
+  }
+
+  async createWorkspace(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson('/v1/time-aware/workspaces', input, apiToken);
+  }
+
+  async createDraftWorkspaceFromRef(
+    refName: string,
+    workspaceId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      `/v1/time-aware/refs/${encodeURIComponent(refName)}/workspaces/${encodeURIComponent(workspaceId)}/draft`,
+      input,
+      apiToken,
+    );
+  }
+
+  async transitionWorkspace(
+    workspaceId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      `/v1/time-aware/workspaces/${encodeURIComponent(workspaceId)}/transition`,
+      input,
+      apiToken,
+    );
+  }
+
+  async expireDueWorkspaces(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      '/v1/time-aware/workspaces/expire-due',
+      input,
+      apiToken,
+    );
+  }
+
+  async createGcJob(
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson('/v1/time-aware/gc-jobs', input, apiToken);
+  }
+
+  async executeGcJob(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/execute`,
+      input,
+      apiToken,
+    );
+  }
+
+  async replanGcJob(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/replan`,
+      input,
+      apiToken,
+    );
+  }
+
+  async submitGcJobReclamationApproval(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/reclamation-approvals`,
+      input,
+      apiToken,
+    );
+  }
+
+  async reclaimGcJob(
+    jobId: string,
+    input: Record<string, unknown>,
+    apiToken: string,
+  ): Promise<Record<string, unknown>> {
+    return await this.postTimeAwareJson(
+      `/v1/time-aware/gc-jobs/${encodeURIComponent(jobId)}/reclaim`,
+      input,
+      apiToken,
     );
   }
 

@@ -28,6 +28,7 @@ import type { RegistryGetProvenanceInput } from '../../contracts/tools/registry-
 import type { RegistryGetGraphSubgraphInput } from '../../contracts/tools/registry-get-graph-subgraph.js';
 import type { RegistryListCommitsInput } from '../../contracts/tools/registry-list-commits.js';
 import type { RegistryGetCommitInput } from '../../contracts/tools/registry-get-commit.js';
+import type { RegistryGetCommitDiffInput } from '../../contracts/tools/registry-get-commit-diff.js';
 import type { RegistryListRefsInput } from '../../contracts/tools/registry-list-refs.js';
 import type { RegistryGetRefInput } from '../../contracts/tools/registry-get-ref.js';
 import type { RegistryListRefHistoryInput } from '../../contracts/tools/registry-list-ref-history.js';
@@ -38,6 +39,7 @@ import type { RegistryGetWorkspaceInput } from '../../contracts/tools/registry-g
 import type { RegistryListWorkspaceHistoryInput } from '../../contracts/tools/registry-list-workspace-history.js';
 import type { RegistryListArtifactManifestsInput } from '../../contracts/tools/registry-list-artifact-manifests.js';
 import type { RegistryGetArtifactManifestInput } from '../../contracts/tools/registry-get-artifact-manifest.js';
+import type { RegistryGetArtifactManifestDiffInput } from '../../contracts/tools/registry-get-artifact-manifest-diff.js';
 import type { RegistryListRetentionRootsInput } from '../../contracts/tools/registry-list-retention-roots.js';
 import type { RegistryAnalyzeRetentionRootInput } from '../../contracts/tools/registry-analyze-retention-root.js';
 import type { RegistryPreviewGcPlanInput } from '../../contracts/tools/registry-preview-gc-plan.js';
@@ -358,6 +360,11 @@ async function executeToolByName(
       );
     case ToolName.RegistryGetCommit:
       return await connectors.registry.getCommit(parsedInput as RegistryGetCommitInput, ctx);
+    case ToolName.RegistryGetCommitDiff:
+      return await connectors.registry.getCommitDiff(
+        parsedInput as RegistryGetCommitDiffInput,
+        ctx,
+      );
     case ToolName.RegistryListRefs:
       return await connectors.registry.listRefs(parsedInput as RegistryListRefsInput, ctx);
     case ToolName.RegistryGetRef:
@@ -394,6 +401,11 @@ async function executeToolByName(
     case ToolName.RegistryGetArtifactManifest:
       return await connectors.registry.getArtifactManifest(
         parsedInput as RegistryGetArtifactManifestInput,
+        ctx,
+      );
+    case ToolName.RegistryGetArtifactManifestDiff:
+      return await connectors.registry.getArtifactManifestDiff(
+        parsedInput as RegistryGetArtifactManifestDiffInput,
         ctx,
       );
     case ToolName.RegistryListRetentionRoots:

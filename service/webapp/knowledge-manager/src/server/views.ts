@@ -54,7 +54,11 @@ import type {
   TransparencyWitnessCheck,
   TransparencyWitnessCoverage,
   TimeAwareArtifactManifestDetails,
+  TimeAwareArtifactManifestDiff,
+  TimeAwareBlobDelta,
   TimeAwareCommitDetails,
+  TimeAwareCommitDiff,
+  TimeAwareManifestDelta,
   TimeAwareGcJobDetails,
   TimeAwareGcJobExecutions,
   TimeAwareGcJobReclamationApprovals,
@@ -4526,6 +4530,7 @@ type TimeAwareFormValues = {
   commitUrn?: string;
   baseCommitUrn?: string;
   commitId?: string;
+  baseCommitId?: string;
   refName?: string;
   tagName?: string;
   workspaceId?: string;
@@ -4571,6 +4576,13 @@ const TIME_AWARE_FIELDS: Array<{
     name: 'commit_id',
     label: 'Commit id (optional exact detail)',
     placeholder: 'c1',
+    maxLength: 500,
+  },
+  {
+    key: 'baseCommitId',
+    name: 'base_commit_id',
+    label: 'Base commit id for diff (optional; defaults to the single parent)',
+    placeholder: 'c0',
     maxLength: 500,
   },
   {
@@ -4758,6 +4770,137 @@ function renderTimeAwareCommitDetail(
   </section>`;
 }
 
+function renderTimeAwareManifestDelta(manifests: TimeAwareManifestDelta): string {
+  const changedRows =
+    manifests.changed.length === 0
+      ? '<p class="muted">No changed manifests (manifests are immutable; shared URNs are unchanged).</p>'
+      : renderTable(
+          ['Manifest id', 'Before', 'After'],
+          manifests.changed.map((change) => [
+            `<code>${escapeHtml(change.manifest_id)}</code>`,
+            `<code>${escapeHtml(change.before.urn)}</code>`,
+            `<code>${escapeHtml(change.after.urn)}</code>`,
+          ]),
+          '',
+          'time-aware-manifest-diff-changed',
+        );
+  return `<h3>Manifest delta</h3>
+    ${renderTimeAwareSummaryTable(
+      'Added manifests',
+      manifests.added,
+      'time-aware-manifest-diff-added',
+      'No manifests added.',
+    )}
+    ${renderTimeAwareSummaryTable(
+      'Removed manifests',
+      manifests.removed,
+      'time-aware-manifest-diff-removed',
+      'No manifests removed.',
+    )}
+    ${changedRows}
+    ${renderTimeAwareSummaryTable(
+      'Unchanged manifests',
+      manifests.unchanged,
+      'time-aware-manifest-diff-unchanged',
+      'No manifests unchanged.',
+    )}`;
+}
+
+function renderTimeAwareBlobDelta(blobs: TimeAwareBlobDelta): string {
+  const changedRows =
+    blobs.changed.length === 0
+      ? '<p class="muted">No blobs changed at the same original path.</p>'
+      : renderTable(
+          ['Original path', 'Before', 'After'],
+          blobs.changed.map((change) => [
+            `<code>${escapeHtml(change.original_path)}</code>`,
+            `<code>${escapeHtml(change.before.urn)}</code>`,
+            `<code>${escapeHtml(change.after.urn)}</code>`,
+          ]),
+          '',
+          'time-aware-blob-diff-changed',
+        );
+  return `<h3>Blob delta</h3>
+    ${renderTimeAwareSummaryTable(
+      'Added blobs',
+      blobs.added,
+      'time-aware-blob-diff-added',
+      'No blobs added.',
+    )}
+    ${renderTimeAwareSummaryTable(
+      'Removed blobs',
+      blobs.removed,
+      'time-aware-blob-diff-removed',
+      'No blobs removed.',
+    )}
+    ${changedRows}
+    ${renderTimeAwareSummaryTable(
+      'Unchanged blobs',
+      blobs.unchanged,
+      'time-aware-blob-diff-unchanged',
+      'No blobs unchanged.',
+    )}`;
+}
+
+function renderTimeAwareCommitDiffPanel(input: {
+  diff: TimeAwareCommitDiff;
+  requestedCommitId: string;
+  requestedBaseCommitId: string;
+}): string {
+  const commitId =
+    timeAwareEntityId(input.diff.commit, 'commit_id', 'urn:sg:commit:') ||
+    input.requestedCommitId;
+  const baseId = input.diff.base_commit
+    ? timeAwareEntityId(input.diff.base_commit, 'commit_id', 'urn:sg:commit:')
+    : input.requestedBaseCommitId;
+  return `<section class="panel" id="time-aware-commit-diff-panel">
+    <h2>Manifest-first commit diff <code>${escapeHtml(commitId)}</code>${
+      input.diff.base_commit
+        ? ` against <code>${escapeHtml(baseId || input.diff.base_commit.urn)}</code>`
+        : ' against an empty baseline'
+    }</h2>
+    <p class="muted">Deterministic read-only delta of manifests and blobs; content changes with the same original_path are paired as changed entries.</p>
+    ${renderTimeAwareSummaryCard(
+      'Base commit',
+      input.diff.base_commit,
+      'No base commit (diff against an empty baseline).',
+    )}
+    ${renderTimeAwareManifestDelta(input.diff.manifests)}
+    ${renderTimeAwareBlobDelta(input.diff.blobs)}
+  </section>`;
+}
+
+function renderTimeAwareManifestDiffPanel(input: {
+  diff: TimeAwareArtifactManifestDiff;
+  requestedManifestId: string;
+  requestedBaseManifestId: string;
+}): string {
+  const manifestId =
+    timeAwareEntityId(input.diff.manifest, 'manifest_id', 'urn:sg:artifact-manifest:') ||
+    input.requestedManifestId;
+  const baseId = input.diff.base_manifest
+    ? timeAwareEntityId(
+        input.diff.base_manifest,
+        'manifest_id',
+        'urn:sg:artifact-manifest:',
+      )
+    : input.requestedBaseManifestId;
+  return `<section class="panel" id="retention-manifest-diff-panel">
+    <h2>Artifact manifest blob diff <code>${escapeHtml(manifestId)}</code>${
+      input.diff.base_manifest
+        ? ` against <code>${escapeHtml(baseId || input.diff.base_manifest.urn)}</code>`
+        : ' against an empty baseline'
+    }</h2>
+    <p class="muted">Deterministic read-only blob delta; content changes with the same original_path are paired as changed entries.</p>
+    ${renderTimeAwareSummaryCard(
+      'Base manifest',
+      input.diff.base_manifest,
+      'No base manifest (diff against an empty baseline).',
+    )}
+    ${renderTimeAwareBlobDelta(input.diff.blobs)}
+  </section>`;
+}
+
 function renderTimeAwarePointerDetail(input: {
   kindLabel: string;
   headingId: string;
@@ -4796,6 +4939,7 @@ export function renderTimeAware(input: {
   tags?: TimeAwareSummary[];
   workspaces?: TimeAwareSummary[];
   selectedCommit?: TimeAwareCommitDetails;
+  selectedCommitDiff?: TimeAwareCommitDiff;
   selectedRef?: TimeAwareRefDetails;
   selectedRefHistory?: TimeAwareRefHistory;
   selectedTag?: TimeAwareTagDetails;
@@ -4875,6 +5019,13 @@ export function renderTimeAware(input: {
         values.commitId ?? '',
         buildTimeAwareHref(values, { commitId: '' }),
       )
+    : '';
+  const selectedCommitDiffSection = input.selectedCommitDiff
+    ? renderTimeAwareCommitDiffPanel({
+        diff: input.selectedCommitDiff,
+        requestedCommitId: values.commitId ?? '',
+        requestedBaseCommitId: values.baseCommitId ?? '',
+      })
     : '';
   const selectedRefSection = input.selectedRef
     ? renderTimeAwarePointerDetail({
@@ -4987,6 +5138,7 @@ export function renderTimeAware(input: {
       ${intro}
       ${commitSection}
       ${selectedCommitSection}
+      ${selectedCommitDiffSection}
       ${refSection}
       ${selectedRefSection}
       ${selectedRefHistorySection}
@@ -5005,6 +5157,7 @@ type RetentionFormValues = {
   transactionAsOf?: string;
   rootId?: string;
   manifestId?: string;
+  baseManifestId?: string;
   gcJobId?: string;
 };
 
@@ -5020,6 +5173,9 @@ function buildRetentionHref(
   }
   if (merged.rootId) params.push(`root_id=${encodeQueryComponent(merged.rootId)}`);
   if (merged.manifestId) params.push(`manifest_id=${encodeQueryComponent(merged.manifestId)}`);
+  if (merged.baseManifestId) {
+    params.push(`base_manifest_id=${encodeQueryComponent(merged.baseManifestId)}`);
+  }
   if (merged.gcJobId) params.push(`gc_job_id=${encodeQueryComponent(merged.gcJobId)}`);
   return params.length > 0 ? `/retention?${params.join('&')}` : '/retention';
 }
@@ -5540,6 +5696,7 @@ function renderGcPlanPreviewPanel(
 export function renderRetentionPlanning(input: {
   manifests?: TimeAwareSummary[];
   manifestDetails?: TimeAwareArtifactManifestDetails;
+  manifestDiff?: TimeAwareArtifactManifestDiff;
   retentionRoots?: TimeAwareSummary[];
   gcJobs?: TimeAwareSummary[];
   gcJobDetails?: TimeAwareGcJobDetails;
@@ -5576,6 +5733,10 @@ export function renderRetentionPlanning(input: {
         <input id="retention-manifest-id" name="manifest_id" type="text" maxlength="500" value="${escapeHtml(
           values.manifestId ?? '',
         )}" placeholder="manifest-1" />
+        <label for="retention-base-manifest-id">Base manifest id for diff (optional; defaults to an empty baseline)</label>
+        <input id="retention-base-manifest-id" name="base_manifest_id" type="text" maxlength="500" value="${escapeHtml(
+          values.baseManifestId ?? '',
+        )}" placeholder="manifest-0" />
         <label for="retention-gc-job-id">GC job id (optional exact job detail, execution history, reclamation preview, reclamation history, and approval history)</label>
         <input id="retention-gc-job-id" name="gc_job_id" type="text" maxlength="500" value="${escapeHtml(
           values.gcJobId ?? '',
@@ -5599,8 +5760,15 @@ export function renderRetentionPlanning(input: {
   const manifestDetailSection = input.manifestDetails
     ? renderRetentionManifestDetailPanel(
         input.manifestDetails,
-        buildRetentionHref(values, { manifestId: '' }),
+        buildRetentionHref(values, { manifestId: '', baseManifestId: '' }),
       )
+    : '';
+  const manifestDiffSection = input.manifestDiff
+    ? renderTimeAwareManifestDiffPanel({
+        diff: input.manifestDiff,
+        requestedManifestId: values.manifestId ?? '',
+        requestedBaseManifestId: values.baseManifestId ?? '',
+      })
     : '';
   const rootSection = renderRetentionRootsPanel(input.retentionRoots, values);
   const clearHref = buildRetentionHref(values, { rootId: '' });
@@ -5663,6 +5831,7 @@ export function renderRetentionPlanning(input: {
       ${intro}
       ${manifestSection}
       ${manifestDetailSection}
+      ${manifestDiffSection}
       ${rootSection}
       ${analysisSection}
       ${gcPlanSection}

@@ -1450,4 +1450,136 @@ describe('RegistryClient', () => {
     expect(seen[14]?.params.get('valid_at')).toBe('2026-03-03T00:00:00Z');
     expect(seen[15]?.params.get('transaction_as_of')).toBe('2026-03-10T00:00:00Z');
   });
+
+  it('exposes manifest-first diff reads and opt-in time-aware write commands', async () => {
+    const seen: Array<{
+      method: string;
+      pathname: string;
+      auth: string | null;
+      body: unknown;
+    }> = [];
+    const fetchFn = async (input: Request | string) => {
+      const req = input as Request;
+      const url = new URL(req.url);
+      const text = req.method === 'GET' ? null : await req.text();
+      seen.push({
+        method: req.method,
+        pathname: url.pathname,
+        auth: req.headers.get('authorization'),
+        body: text === null || text === '' ? undefined : JSON.parse(text),
+      });
+      return jsonResponse({ path: url.pathname });
+    };
+    const client = new RegistryClient({
+      baseUrl: 'http://registry.test',
+      apiToken: 'agk_write',
+      fetch: fetchFn,
+    });
+
+    await client.getCommitDiff('c/1', { base_commit_id: 'c0' });
+    await client.getArtifactManifestDiff('m/2', { base_manifest_id: 'm/1' });
+    await client.createArtifactManifest({
+      manifest_id: 'm-1',
+      author: 'alice',
+      artifact_blobs: [{ content: 'hello', encoding: 'utf8', original_path: 'a.txt' }],
+    });
+    await client.createCommit({
+      commit_id: 'c1',
+      author: 'alice',
+      message: 'seed',
+      manifest_urns: ['urn:sg:artifact-manifest:m-1'],
+    });
+    await client.createRetentionRoot({ root_id: 'root-1', root_kind: 'release' });
+    await client.createRef({
+      ref_name: 'main',
+      commit_urn: 'urn:sg:commit:c1',
+      author: 'alice',
+    });
+    await client.moveRef('refs/main', {
+      commit_urn: 'urn:sg:commit:c2',
+      author: 'bob',
+      expected_version: 1,
+    });
+    await client.createTag({
+      tag_name: 'v1',
+      commit_urn: 'urn:sg:commit:c1',
+      author: 'alice',
+    });
+    await client.createWorkspace({
+      workspace_id: 'ws-1',
+      base_commit_urn: 'urn:sg:commit:c1',
+      owner: 'alice',
+    });
+    await client.createDraftWorkspaceFromRef('main', 'ws/2', { owner: 'alice' });
+    await client.transitionWorkspace('ws/2', {
+      status: 'promoted',
+      author: 'bob',
+      expected_version: 1,
+    });
+    await client.expireDueWorkspaces({ author: 'sweeper', limit: 10 });
+    await client.createGcJob({
+      job_id: 'job-1',
+      author: 'ops',
+      retention_root_ids: ['root-1'],
+    });
+    await client.executeGcJob('job/1', { author: 'ops' });
+    await client.replanGcJob('job/1', { author: 'ops', expected_version: 0 });
+    await client.submitGcJobReclamationApproval('job/1', {
+      author: 'approver',
+      decision: 'approved',
+      expected_execution_version: 1,
+      expected_plan_digest: 'a'.repeat(64),
+    });
+    await client.reclaimGcJob('job/1', {
+      author: 'reclaimer',
+      expected_execution_version: 1,
+      expected_plan_digest: 'a'.repeat(64),
+      confirm_job_id: 'job/1',
+    });
+
+    expect(seen.map((item) => `${item.method} ${item.pathname}`)).toEqual([
+      'GET /v1/time-aware/commits/c%2F1/diff',
+      'GET /v1/time-aware/manifests/m%2F2/diff',
+      'POST /v1/time-aware/manifests',
+      'POST /v1/time-aware/commits',
+      'POST /v1/time-aware/retention-roots',
+      'POST /v1/time-aware/refs',
+      'POST /v1/time-aware/refs/refs%2Fmain/move',
+      'POST /v1/time-aware/tags',
+      'POST /v1/time-aware/workspaces',
+      'POST /v1/time-aware/refs/main/workspaces/ws%2F2/draft',
+      'POST /v1/time-aware/workspaces/ws%2F2/transition',
+      'POST /v1/time-aware/workspaces/expire-due',
+      'POST /v1/time-aware/gc-jobs',
+      'POST /v1/time-aware/gc-jobs/job%2F1/execute',
+      'POST /v1/time-aware/gc-jobs/job%2F1/replan',
+      'POST /v1/time-aware/gc-jobs/job%2F1/reclamation-approvals',
+      'POST /v1/time-aware/gc-jobs/job%2F1/reclaim',
+    ]);
+    expect(seen.every((item) => item.auth === 'Bearer agk_write')).toBe(true);
+    expect(seen[0]?.body).toBeUndefined();
+    expect(seen[2]?.body).toEqual({
+      manifest_id: 'm-1',
+      author: 'alice',
+      artifact_blobs: [{ content: 'hello', encoding: 'utf8', original_path: 'a.txt' }],
+    });
+    expect(seen[4]?.body).toEqual({ root_id: 'root-1', root_kind: 'release' });
+    expect(seen[6]?.body).toEqual({
+      commit_urn: 'urn:sg:commit:c2',
+      author: 'bob',
+      expected_version: 1,
+    });
+    expect(seen[11]?.body).toEqual({ author: 'sweeper', limit: 10 });
+    expect(seen[15]?.body).toMatchObject({
+      author: 'approver',
+      decision: 'approved',
+      expected_plan_digest: 'a'.repeat(64),
+    });
+    expect(seen[16]?.body).toEqual({
+      author: 'reclaimer',
+      expected_execution_version: 1,
+      expected_plan_digest: 'a'.repeat(64),
+      confirm_job_id: 'job/1',
+    });
+  });
 });

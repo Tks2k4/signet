@@ -18,8 +18,12 @@ import {
 import { TimeAwareRegistryError } from '../../../../registry/application/time-aware/errors/time-aware-registry-error.js';
 import {
   TimeAwareArtifactManifestDetailsSchema,
+  TimeAwareArtifactManifestDiffQuerySchema,
+  TimeAwareArtifactManifestDiffSchema,
   TimeAwareBaseCommitFilterSchema,
   TimeAwareCommitDetailsSchema,
+  TimeAwareCommitDiffQuerySchema,
+  TimeAwareCommitDiffSchema,
   TimeAwareCommitFilterSchema,
   TimeAwareGcJobDetailsSchema,
   TimeAwareGcJobExecutionsSchema,
@@ -38,6 +42,8 @@ import {
   CreateDraftWorkspaceFromRefOutputSchema,
   CreateWorkspaceInputSchema,
   CreateWorkspaceOutputSchema,
+  ExpireDueWorkspacesInputSchema,
+  ExpireDueWorkspacesOutputSchema,
   ListWorkspacesOutputSchema,
   TransitionWorkspaceInputSchema,
   TransitionWorkspaceOutputSchema,
@@ -102,6 +108,21 @@ const getCommitRoute = createRoute({
     200: { content: { 'application/json': { schema: TimeAwareCommitDetailsSchema } }, description: 'Get commit details' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid commit id' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Commit not found' },
+  },
+});
+
+const getCommitDiffRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/commits/{commitId}/diff',
+  request: {
+    params: z.object({ commitId: z.string() }),
+    query: TimeAwareCommitDiffQuerySchema,
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: TimeAwareCommitDiffSchema } }, description: 'Get commit manifest/blob diff' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid commit diff query parameters or ambiguous merge base' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Commit or base commit not found' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
 
@@ -237,6 +258,17 @@ const transitionWorkspaceRoute = createRoute({
   },
 });
 
+const expireDueWorkspacesRoute = createRoute({
+  method: 'post',
+  path: '/v1/time-aware/workspaces/expire-due',
+  request: { body: { content: { 'application/json': { schema: ExpireDueWorkspacesInputSchema } } } },
+  responses: {
+    200: { content: { 'application/json': { schema: ExpireDueWorkspacesOutputSchema } }, description: 'Bounded workspace expiry sweep result' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid workspace expiry sweep payload' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
+  },
+});
+
 const listManifestsRoute = createRoute({
   method: 'get',
   path: '/v1/time-aware/manifests',
@@ -253,6 +285,21 @@ const getManifestRoute = createRoute({
     200: { content: { 'application/json': { schema: TimeAwareArtifactManifestDetailsSchema } }, description: 'Get artifact manifest details' },
     400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid manifest id' },
     404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Artifact manifest not found' },
+  },
+});
+
+const getManifestDiffRoute = createRoute({
+  method: 'get',
+  path: '/v1/time-aware/manifests/{manifestId}/diff',
+  request: {
+    params: z.object({ manifestId: z.string() }),
+    query: TimeAwareArtifactManifestDiffQuerySchema,
+  },
+  responses: {
+    200: { content: { 'application/json': { schema: TimeAwareArtifactManifestDiffSchema } }, description: 'Get artifact manifest blob diff' },
+    400: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Invalid manifest diff query parameters' },
+    404: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Artifact manifest or base manifest not found' },
+    500: { content: { 'application/json': { schema: ErrorResponseSchema } }, description: 'Internal error' },
   },
 });
 
@@ -586,6 +633,42 @@ export function registerTimeAwareRoutes(
     return c.json(got, 200);
   });
 
+  app.openapi(getCommitDiffRoute, async (c) => {
+    const commitId = c.req.param('commitId');
+    const parsed = TimeAwareCommitDiffQuerySchema.safeParse(c.req.query());
+    if (!commitId || !parsed.success) {
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid commit diff query parameters.' } },
+        400,
+      );
+    }
+    try {
+      const got = await deps.timeAware.getCommitDiff({
+        commit_urn: commitUrn(commitId),
+        ...(parsed.data.base_commit_id !== undefined
+          ? { base_commit_urn: commitUrn(parsed.data.base_commit_id) }
+          : {}),
+        ...(parsed.data.valid_at ? { valid_at: parsed.data.valid_at } : {}),
+        ...(parsed.data.transaction_as_of
+          ? { transaction_as_of: parsed.data.transaction_as_of }
+          : {}),
+      });
+      if (!got) {
+        return c.json(
+          { error: { code: 'COMMIT_NOT_FOUND', message: 'Commit not found.' } },
+          404,
+        );
+      }
+      return c.json(got, 200);
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 404 | 500,
+      );
+    }
+  });
+
   app.openapi(listRefsRoute, async (c) => {
     const parsed = TimeAwareCommitFilterSchema.safeParse(c.req.query());
     if (!parsed.success) {
@@ -875,6 +958,69 @@ export function registerTimeAwareRoutes(
     }
   });
 
+  app.openapi(expireDueWorkspacesRoute, async (c) => {
+    const raw = await parseJsonBody(c);
+    const parsed = ExpireDueWorkspacesInputSchema.safeParse(raw);
+    const principal = c.get('principal');
+    if (!parsed.success) {
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: raw,
+          policy_effect: 'deny',
+          policy_reason: 'validation_error',
+          error_code: 'VALIDATION_ERROR',
+        });
+      }
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid workspace expiry sweep payload.' } },
+        400,
+      );
+    }
+    try {
+      const result = await deps.timeAware.expireDueWorkspaces(parsed.data);
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'allow',
+          policy_reason: result.expired_count > 0 ? 'expired' : 'noop',
+        });
+      }
+      return c.json(result, 200);
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      if (principal) {
+        await auditApiWrite({
+          audit: deps.audit,
+          request_id: c.get('requestId'),
+          client_name: c.req.header('X-Agent-Client') ?? 'unknown',
+          principal,
+          path: c.req.path,
+          method: 'POST',
+          raw_input: parsed.data,
+          policy_effect: 'deny',
+          policy_reason: apiError.code,
+          error_code: apiError.code,
+        });
+      }
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 500,
+      );
+    }
+  });
+
   app.openapi(listManifestsRoute, async (c) => c.json(await deps.timeAware.listArtifactManifests(), 200));
   app.openapi(getManifestRoute, async (c) => {
     const manifestId = c.req.param('manifestId');
@@ -891,6 +1037,37 @@ export function registerTimeAwareRoutes(
       );
     }
     return c.json(got, 200);
+  });
+  app.openapi(getManifestDiffRoute, async (c) => {
+    const manifestId = c.req.param('manifestId');
+    const parsed = TimeAwareArtifactManifestDiffQuerySchema.safeParse(c.req.query());
+    if (!manifestId || !parsed.success) {
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid manifest diff query parameters.' } },
+        400,
+      );
+    }
+    try {
+      const got = await deps.timeAware.getArtifactManifestDiff({
+        manifest_urn: artifactManifestUrn(manifestId),
+        ...(parsed.data.base_manifest_id !== undefined
+          ? { base_manifest_urn: artifactManifestUrn(parsed.data.base_manifest_id) }
+          : {}),
+      });
+      if (!got) {
+        return c.json(
+          { error: { code: 'ARTIFACT_MANIFEST_NOT_FOUND', message: 'Artifact manifest not found.' } },
+          404,
+        );
+      }
+      return c.json(got, 200);
+    } catch (err) {
+      const apiError = toTimeAwareApiError(err);
+      return c.json(
+        { error: { code: apiError.code, message: apiError.message } },
+        apiError.httpStatus as 400 | 404 | 500,
+      );
+    }
   });
   app.openapi(listRetentionRootsRoute, async (c) => c.json(await deps.timeAware.listRetentionRoots(), 200));
   app.openapi(analyzeRetentionRootRoute, async (c) => {
@@ -1749,6 +1926,7 @@ function toTimeAwareApiError(err: unknown): ApiError {
       case 'REF_TARGET_NOT_FOUND':
         return new ApiError(err.code, 409, err.message);
       case 'TIME_AWARE_TEMPORAL_INVALID':
+      case 'COMMIT_DIFF_BASE_REQUIRED':
         return new ApiError(err.code, 400, err.message);
       case 'WORKSPACE_EXPIRY_INVALID':
         return new ApiError(err.code, 400, err.message);

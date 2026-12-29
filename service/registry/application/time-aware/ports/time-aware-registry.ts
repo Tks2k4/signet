@@ -82,6 +82,43 @@ export type TimeAwareWorkspaceTransitionInput = TimeAwareTemporalMetadataInput &
   author: string;
   expected_version: number;
   promotion_path?: string;
+  /**
+   * Internal clock override for bounded sweeps (never exposed by the HTTP
+   * contract). Evaluates `expires_at` against this instant instead of wall
+   * clock time.
+   */
+  evaluated_at?: string;
+};
+
+export type TimeAwareWorkspaceExpiryInput = {
+  author: string;
+  as_of?: string;
+  limit?: number;
+};
+
+export type TimeAwareWorkspaceExpiryEntry = {
+  workspace: TimeAwareSummary;
+  pointer_version: number;
+  changed: boolean;
+  history_entry: TimeAwareSummary;
+};
+
+export type TimeAwareWorkspaceExpirySkip = {
+  workspace: TimeAwareSummary;
+  code: string;
+  message: string;
+};
+
+export type TimeAwareWorkspaceExpiryResult = {
+  as_of: string;
+  limit: number;
+  scanned_count: number;
+  due_count: number;
+  expired_count: number;
+  skipped_count: number;
+  has_more: boolean;
+  expired: TimeAwareWorkspaceExpiryEntry[];
+  skipped: TimeAwareWorkspaceExpirySkip[];
 };
 
 export type TimeAwareWorkspaceTransitionResult = {
@@ -95,6 +132,45 @@ export type TimeAwareArtifactManifestDetails = {
   manifest: TimeAwareSummary;
   blobs: TimeAwareSummary[];
   included_by_commits: TimeAwareSummary[];
+};
+
+export type TimeAwareManifestChange = {
+  manifest_id: string;
+  before: TimeAwareSummary;
+  after: TimeAwareSummary;
+};
+
+export type TimeAwareBlobChange = {
+  original_path: string;
+  before: TimeAwareSummary;
+  after: TimeAwareSummary;
+};
+
+export type TimeAwareManifestDelta = {
+  added: TimeAwareSummary[];
+  removed: TimeAwareSummary[];
+  changed: TimeAwareManifestChange[];
+  unchanged: TimeAwareSummary[];
+};
+
+export type TimeAwareBlobDelta = {
+  added: TimeAwareSummary[];
+  removed: TimeAwareSummary[];
+  changed: TimeAwareBlobChange[];
+  unchanged: TimeAwareSummary[];
+};
+
+export type TimeAwareCommitDiff = {
+  commit: TimeAwareSummary;
+  base_commit: TimeAwareSummary | null;
+  manifests: TimeAwareManifestDelta;
+  blobs: TimeAwareBlobDelta;
+};
+
+export type TimeAwareArtifactManifestDiff = {
+  manifest: TimeAwareSummary;
+  base_manifest: TimeAwareSummary | null;
+  blobs: TimeAwareBlobDelta;
 };
 
 export type TimeAwareGcJobDetails = {
@@ -350,6 +426,9 @@ export interface TimeAwareRegistry {
   createCommit(input: TimeAwareCommitInput): Promise<CreateResult<TimeAwareSummary>>;
   getCommit(input: { commit_urn: string }): Promise<TimeAwareSummary | null>;
   getCommitDetails(input: { commit_urn: string } & TimeAwareTemporalQuery): Promise<TimeAwareCommitDetails | null>;
+  getCommitDiff(
+    input: { commit_urn: string; base_commit_urn?: string } & TimeAwareTemporalQuery,
+  ): Promise<TimeAwareCommitDiff | null>;
   listCommits(input?: TimeAwareTemporalQuery): Promise<{ commits: TimeAwareSummary[] }>;
 
   createRef(input: TimeAwareRefInput): Promise<CreateResult<TimeAwareSummary>>;
@@ -373,10 +452,15 @@ export interface TimeAwareRegistry {
   ): Promise<{ workspaces: TimeAwareSummary[] }>;
   createDraftWorkspaceFromRef(input: DraftWorkspaceFromRefInput): Promise<CreateResult<TimeAwareSummary>>;
   transitionWorkspace(input: TimeAwareWorkspaceTransitionInput): Promise<TimeAwareWorkspaceTransitionResult>;
+  expireDueWorkspaces(input: TimeAwareWorkspaceExpiryInput): Promise<TimeAwareWorkspaceExpiryResult>;
 
   createArtifactManifest(input: TimeAwareManifestInput): Promise<CreateResult<TimeAwareSummary>>;
   getArtifactManifest(input: { manifest_urn: string }): Promise<TimeAwareSummary | null>;
   getArtifactManifestDetails(input: { manifest_urn: string }): Promise<TimeAwareArtifactManifestDetails | null>;
+  getArtifactManifestDiff(input: {
+    manifest_urn: string;
+    base_manifest_urn?: string;
+  }): Promise<TimeAwareArtifactManifestDiff | null>;
   listArtifactManifests(): Promise<{ manifests: TimeAwareSummary[] }>;
 
   createRetentionRoot(input: TimeAwareRetentionRootInput): Promise<CreateResult<TimeAwareSummary>>;

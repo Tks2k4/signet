@@ -261,6 +261,12 @@ loopback request:
   drain job rejects the invocation. The in-process runner has full configured
   namespace span. Invalid flag values fail closed before dependency
   initialization or creating the scheduled queue job.
+- Opt-in `WORKSPACE_EXPIRY_ENABLED=true` (default false; invalid values fail
+  closed) also runs the bounded workspace expiry sweep in-process on the
+  scheduled handler with `author: "workspace-expiry-cron"` and
+  `WORKSPACE_EXPIRY_LIMIT` (1..200, default 50), matching the Helm
+  `workspaceExpiry` CronJob over
+  `POST /v1/time-aware/workspaces/expire-due`.
 - Disable by removing the `[triggers]` block on a deployment.
 
 ## Observability

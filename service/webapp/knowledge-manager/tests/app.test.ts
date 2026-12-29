@@ -2701,6 +2701,9 @@ function makeRegistryApiClient(overrides?: Partial<RegistryApiClient>): Registry
     getCommit: async (commitId) => {
       throw new Error(`getCommit(${commitId}) not stubbed`);
     },
+    getCommitDiff: async (commitId) => {
+      throw new Error(`getCommitDiff(${commitId}) not stubbed`);
+    },
     listRefs: async () => ({ refs: [] }),
     getRef: async (refName) => {
       throw new Error(`getRef(${refName}) not stubbed`);
@@ -2722,6 +2725,9 @@ function makeRegistryApiClient(overrides?: Partial<RegistryApiClient>): Registry
     listArtifactManifests: async () => ({ manifests: [] }),
     getArtifactManifest: async (manifestId) => {
       throw new Error(`getArtifactManifest(${manifestId}) not stubbed`);
+    },
+    getArtifactManifestDiff: async (manifestId) => {
+      throw new Error(`getArtifactManifestDiff(${manifestId}) not stubbed`);
     },
     listRetentionRoots: async () => ({ retention_roots: [] }),
     analyzeRetentionRoot: async (rootId) => {

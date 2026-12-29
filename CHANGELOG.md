@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.1.123](https://github.com/therandomsecurityguy/signet/compare/v0.1.122...v0.1.123) (2026-12-29)
+
+
+### Features
+
+* **registry:** add CAS reclamation safety foundation ([91276c6](https://github.com/therandomsecurityguy/signet/commit/91276c6a762722fbb2bafa8e446908b2a282804f))
+* **registry:** add CAS reclamation safety foundation ([c492d2f](https://github.com/therandomsecurityguy/signet/commit/c492d2f550c8494df6f009636f7d261b552506e1))
+* **time-aware:** add approval quorum policies and backend validation pack ([8bcbcc6](https://github.com/therandomsecurityguy/signet/commit/8bcbcc67b2c16583930ee724f4e532e21898658a))
+* **time-aware:** add approval quorum policies and backend validation pack ([36b3846](https://github.com/therandomsecurityguy/signet/commit/36b384689e68fb1a768d72132dc5b5ec302642c7))
+* **time-aware:** add expiry-driven workspace lifecycle transitions ([8989a44](https://github.com/therandomsecurityguy/signet/commit/8989a441d9d615ed46bd4fe086699e5b44960d98))
+* **time-aware:** add expiry-driven workspace lifecycle transitions ([7e2a0b8](https://github.com/therandomsecurityguy/signet/commit/7e2a0b898fa895c38bd9109014463cf472473490))
+* **time-aware:** add GC job execution history and replanning ([bccc0a2](https://github.com/therandomsecurityguy/signet/commit/bccc0a2ddff4a1ab612eb5fa6e990ef0eb7553fa))
+* **time-aware:** add GC job execution history and replanning ([a0ad169](https://github.com/therandomsecurityguy/signet/commit/a0ad169b02576a6cf6f8125048649d1d78376556))
+* **time-aware:** add GC reclamation approval read parity ([2c04b24](https://github.com/therandomsecurityguy/signet/commit/2c04b248012d510a273256b2dff8365ed6d38660))
+* **time-aware:** add GC reclamation approval read parity ([cbd13a9](https://github.com/therandomsecurityguy/signet/commit/cbd13a9a7756c553078158325fbcf88f14cbcd5c))
+* **time-aware:** add GC reclamation read parity ([406f0e6](https://github.com/therandomsecurityguy/signet/commit/406f0e6a2a9f5769ec81651800bde8651b9e2c53))
+* **time-aware:** add GC reclamation read parity ([cbd4797](https://github.com/therandomsecurityguy/signet/commit/cbd479730a69323ec2c96f4f5ad51dbad3e15b86))
+* **time-aware:** add governed physical GC reclamation ([26ecd53](https://github.com/therandomsecurityguy/signet/commit/26ecd535764db518f2507612d6f5e10eb59bf8fd))
+* **time-aware:** add governed physical GC reclamation ([3f10087](https://github.com/therandomsecurityguy/signet/commit/3f100871a03d56085472ceff65ba71020fa19f8d))
+* **time-aware:** add manifest-first authoring writes ([238ce23](https://github.com/therandomsecurityguy/signet/commit/238ce233f76ba81d6b2f191e8c892f9c921a20c5))
+* **time-aware:** add manifest-first authoring writes ([da912a2](https://github.com/therandomsecurityguy/signet/commit/da912a2c9043422b0ba3d0dde5e49b9f04281c93))
+* **time-aware:** add mutable ref pointer history ([96abd15](https://github.com/therandomsecurityguy/signet/commit/96abd154bafad813ca3045c40a56603bab08815e))
+* **time-aware:** add mutable ref pointer history ([78108de](https://github.com/therandomsecurityguy/signet/commit/78108de271fa99ae553655b10464bd8099cc985b))
+* **time-aware:** add two-person GC reclamation approvals ([61230ba](https://github.com/therandomsecurityguy/signet/commit/61230ba1e389a0c746d81795c9416f224142a524))
+* **time-aware:** add two-person GC reclamation approvals ([7abbede](https://github.com/therandomsecurityguy/signet/commit/7abbede4195c828f4101a6d1e81048b5c4770504))
+* **time-aware:** add workspace lifecycle transitions and history ([2e31cd9](https://github.com/therandomsecurityguy/signet/commit/2e31cd932cbda0c1babfac0d2650cffd3699780d))
+* **time-aware:** add workspace lifecycle transitions and history ([2ad8742](https://github.com/therandomsecurityguy/signet/commit/2ad8742126a71285852c2a565dbc118e26e7f524))
+* **time-aware:** finish GC reclamation governance ([fc080f7](https://github.com/therandomsecurityguy/signet/commit/fc080f768c40c6e29482046f85230a30538a83b0))
+* **time-aware:** finish GC reclamation governance ([84d3a56](https://github.com/therandomsecurityguy/signet/commit/84d3a563459f2176b3b258680e5879b32925ff3c))
+* **time-aware:** serialize reclamation deletion with graph writers ([2b4e723](https://github.com/therandomsecurityguy/signet/commit/2b4e7236f04b741cdcc0575706fa308e222452da))
+* **time-aware:** serialize reclamation deletion with graph writers ([5b114de](https://github.com/therandomsecurityguy/signet/commit/5b114dec6d3e84b2263ec2b2fb2b306b419f3044))
+* **tuf:** add bounded client update orchestration ([6a5065a](https://github.com/therandomsecurityguy/signet/commit/6a5065a20fcbc4204cbd7c27d5cbaeb4fd31a640))
+* **tuf:** add bounded client update orchestration ([044ccbf](https://github.com/therandomsecurityguy/signet/commit/044ccbf4f99955c69e56d4059d11087e5075ecc7))
+
+
+### Bug Fixes
+
+* **time-aware:** guard ref moves with CAS and repair baselines ([4533fcc](https://github.com/therandomsecurityguy/signet/commit/4533fcc3fb7e7f5f55955ca8296d431c920b5560))
+* **time-aware:** harden GC execution recovery and history validation ([d0bb4a5](https://github.com/therandomsecurityguy/signet/commit/d0bb4a551a78127a94b6d1a4a9171f017155bba1))
+* **time-aware:** harden workspace lifecycle replay and surface parity ([041e74f](https://github.com/therandomsecurityguy/signet/commit/041e74faa7f0507b5f34737286e1671afa4f970f))
+* **time-aware:** tighten GC job identity, parser, and projection edge cases ([45a6209](https://github.com/therandomsecurityguy/signet/commit/45a620979bc6264a27d7e801679d614b42004e39))
+* **tuf:** tighten update prevalidation and docs ([ca1f9f5](https://github.com/therandomsecurityguy/signet/commit/ca1f9f570580a9862348276cebe3ef7e5983015b))
+
 ## [0.1.122](https://github.com/therandomsecurityguy/signet/compare/v0.1.121...v0.1.122) (2026-12-27)
 
 

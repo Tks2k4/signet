@@ -1,4 +1,10 @@
-import { createHash, generateKeyPairSync, sign as signBytes, type KeyObject } from 'node:crypto';
+import {
+  constants as cryptoConstants,
+  createHash,
+  generateKeyPairSync,
+  sign as signBytes,
+  type KeyObject,
+} from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
@@ -70,6 +76,16 @@ type TufDocument<S> = {
   document_sha256: string;
 };
 
+type KeyAlgorithm =
+  | 'ed25519'
+  | 'ed448'
+  | 'ecdsa'
+  | 'ecdsa-p384'
+  | 'rsa'
+  | 'ml-dsa-44'
+  | 'ml-dsa-65'
+  | 'ml-dsa-87';
+
 type GeneratedKey = {
   key: TufKey;
   privateKey: KeyObject;
@@ -79,7 +95,7 @@ function sha256Hex(value: string | Uint8Array): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function generateKey(algorithm: 'ed25519' | 'ecdsa' | 'ecdsa-p384' | 'ml-dsa-65'): GeneratedKey {
+function generateKey(algorithm: KeyAlgorithm): GeneratedKey {
   if (algorithm === 'ed25519') {
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const publicDer = Buffer.from(publicKey.export({ format: 'der', type: 'spki' }));
@@ -92,13 +108,40 @@ function generateKey(algorithm: 'ed25519' | 'ecdsa' | 'ecdsa-p384' | 'ml-dsa-65'
       },
     };
   }
-  if (algorithm === 'ml-dsa-65') {
-    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+  if (algorithm === 'ed448') {
+    const { privateKey, publicKey } = generateKeyPairSync('ed448');
+    const publicDer = Buffer.from(publicKey.export({ format: 'der', type: 'spki' }));
     return {
       privateKey,
       key: {
-        keytype: 'ml-dsa-65',
-        scheme: 'ml-dsa-65',
+        keytype: 'ed448',
+        scheme: 'ed448',
+        keyval: { public: publicDer.subarray(publicDer.length - 57).toString('hex') },
+      },
+    };
+  }
+  if (
+    algorithm === 'ml-dsa-44' ||
+    algorithm === 'ml-dsa-65' ||
+    algorithm === 'ml-dsa-87'
+  ) {
+    const { privateKey, publicKey } = generateKeyPairSync(algorithm);
+    return {
+      privateKey,
+      key: {
+        keytype: algorithm,
+        scheme: algorithm,
+        keyval: { public: publicKey.export({ format: 'pem', type: 'spki' }).toString() },
+      },
+    };
+  }
+  if (algorithm === 'rsa') {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    return {
+      privateKey,
+      key: {
+        keytype: 'rsa',
+        scheme: 'rsassa-pss-sha256',
         keyval: { public: publicKey.export({ format: 'pem', type: 'spki' }).toString() },
       },
     };
@@ -127,13 +170,27 @@ function signatureFor(
 ): { keyid: string; sig: string } {
   const bytes = Buffer.from(canonicalJsonString(signed), 'utf8');
   const sig =
-    entry.key.keytype === 'ed25519' || entry.key.keytype === 'ml-dsa-65'
+    entry.key.keytype === 'ed25519' ||
+    entry.key.keytype === 'ed448' ||
+    entry.key.keytype === 'ml-dsa-44' ||
+    entry.key.keytype === 'ml-dsa-65' ||
+    entry.key.keytype === 'ml-dsa-87'
       ? signBytes(null, bytes, entry.privateKey).toString('hex')
-      : signBytes(
-          entry.key.scheme === 'ecdsa-sha2-nistp384' ? 'sha384' : 'sha256',
-          bytes,
-          entry.privateKey,
-        ).toString('hex');
+      : entry.key.keytype === 'rsa'
+        ? signBytes(
+            'sha256',
+            bytes,
+            {
+              key: entry.privateKey,
+              padding: cryptoConstants.RSA_PKCS1_PSS_PADDING,
+              saltLength: cryptoConstants.RSA_PSS_SALTLEN_DIGEST,
+            },
+          ).toString('hex')
+        : signBytes(
+            entry.key.scheme === 'ecdsa-sha2-nistp384' ? 'sha384' : 'sha256',
+            bytes,
+            entry.privateKey,
+          ).toString('hex');
   return { keyid: keyId(entry.key), sig };
 }
 
@@ -383,7 +440,7 @@ function createMirrorsDocument(input: {
   });
 }
 
-function createRepository(rootAlgorithm: 'ed25519' | 'ecdsa' | 'ecdsa-p384' | 'ml-dsa-65' = 'ed25519') {
+function createRepository(rootAlgorithm: KeyAlgorithm = 'ed25519') {
   const rootKey = generateKey(rootAlgorithm);
   const targetsKey = generateKey(rootAlgorithm === 'ed25519' ? 'ecdsa' : 'ed25519');
   const root = createRootDocument({
@@ -873,6 +930,67 @@ describe('verifyTufRootMetadata', () => {
           expectedSha256: wrongLength.document_sha256,
           now: NOW,
         }),
+      ).toMatchObject({ valid: false, reason: 'TUF_SIGNATURE_INVALID' });
+    }
+  });
+
+  it('verifies Ed448, RSA-PSS, and ML-DSA-44/87 keys with strict encoding and PQC thresholds', () => {
+    const cases: Array<[KeyAlgorithm, number]> = [
+      ['ed448', 114],
+      ['rsa', 256],
+      ['ml-dsa-44', 2420],
+      ['ml-dsa-87', 4627],
+    ];
+    for (const [algorithm, signatureBytes] of cases) {
+      const rootKey = generateKey(algorithm);
+      const targetsKey = generateKey(algorithm);
+      const root = createRootDocument({ rootKeys: [rootKey], targetsKeys: [targetsKey] });
+      const targets = createTargetsDocument({ root, targetsKeys: [targetsKey] });
+      const rootBytes = Buffer.from(root.text, 'utf8');
+      expect(
+        verifyTufRootMetadata({ root: rootBytes, expectedSha256: root.document_sha256, now: NOW }),
+        algorithm,
+      ).toMatchObject({ valid: true, reason: 'verified' });
+      expect(
+        verifyTufTargetsMetadata({
+          root: rootBytes,
+          targets: Buffer.from(targets.text, 'utf8'),
+          expectedRootSha256: root.document_sha256,
+          now: NOW,
+        }),
+        algorithm,
+      ).toMatchObject({ valid: true, reason: 'verified' });
+
+      const rawDefault = verifyTufRootMetadataRaw({
+        root: rootBytes,
+        expectedSha256: root.document_sha256,
+        now: NOW,
+      });
+      if (algorithm.startsWith('ml-dsa')) {
+        expect(rawDefault, algorithm).toMatchObject({ valid: true, reason: 'verified' });
+      } else {
+        expect(rawDefault, algorithm).toMatchObject({
+          valid: false,
+          reason: 'TUF_PQC_THRESHOLD_NOT_MET',
+        });
+      }
+
+      const wrongLength = serialize({
+        signed: root.signed,
+        signatures: [
+          {
+            keyid: keyId(rootKey.key),
+            sig: '00'.repeat(algorithm === 'rsa' ? signatureBytes - 1 : signatureBytes + 1),
+          },
+        ],
+      });
+      expect(
+        verifyTufRootMetadata({
+          root: Buffer.from(wrongLength.text, 'utf8'),
+          expectedSha256: wrongLength.document_sha256,
+          now: NOW,
+        }),
+        algorithm,
       ).toMatchObject({ valid: false, reason: 'TUF_SIGNATURE_INVALID' });
     }
   });
@@ -1924,7 +2042,7 @@ describe('TUF consistent snapshots and delegation verification', () => {
 });
 
 describe('verifyTufMirrorsMetadata', () => {
-  const createMirrorsRepository = (mirrorAlgorithm: 'ed25519' | 'ecdsa' | 'ecdsa-p384' | 'ml-dsa-65' = 'ed25519') => {
+  const createMirrorsRepository = (mirrorAlgorithm: KeyAlgorithm = 'ed25519') => {
     const rootKey = generateKey('ed25519');
     const targetsKey = generateKey('ecdsa');
     const mirrorsKey = generateKey(mirrorAlgorithm);
@@ -7281,8 +7399,6 @@ describe('refreshTufClient', () => {
 });
 
 describe('PQC-required TUF verification', () => {
-  type KeyAlgorithm = 'ed25519' | 'ecdsa' | 'ecdsa-p384' | 'ml-dsa-65';
-
   const createPqcChain = (input: Partial<{
     root: KeyAlgorithm;
     targets: KeyAlgorithm;

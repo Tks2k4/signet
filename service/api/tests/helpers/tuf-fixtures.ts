@@ -1,4 +1,10 @@
-import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import {
+  constants as cryptoConstants,
+  createHash,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
 
 import type {
   TufDelegations,
@@ -38,12 +44,57 @@ export type TufTestDocument<S> = {
   document_sha256: string;
 };
 
-export function createTufKey(algorithm: 'ed25519' | 'ml-dsa-65' = 'ed25519'): TufTestKey {
-  if (algorithm === 'ml-dsa-65') {
-    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+export type TufTestKeyAlgorithm =
+  | 'ed25519'
+  | 'ed448'
+  | 'ecdsa'
+  | 'ecdsa-p384'
+  | 'rsa'
+  | 'ml-dsa-44'
+  | 'ml-dsa-65'
+  | 'ml-dsa-87';
+
+export function createTufKey(algorithm: TufTestKeyAlgorithm = 'ed25519'): TufTestKey {
+  if (
+    algorithm === 'ml-dsa-44' ||
+    algorithm === 'ml-dsa-65' ||
+    algorithm === 'ml-dsa-87'
+  ) {
+    const { privateKey, publicKey } = generateKeyPairSync(algorithm);
     const key: TufKey = {
-      keytype: 'ml-dsa-65',
-      scheme: 'ml-dsa-65',
+      keytype: algorithm,
+      scheme: algorithm,
+      keyval: { public: publicKey.export({ format: 'pem', type: 'spki' }).toString() },
+    };
+    return { key, keyid: computeTufKeyId(key), privateKey };
+  }
+  if (algorithm === 'ed448') {
+    const { privateKey, publicKey } = generateKeyPairSync('ed448');
+    const publicDer = Buffer.from(publicKey.export({ format: 'der', type: 'spki' }));
+    const key: TufKey = {
+      keytype: 'ed448',
+      scheme: 'ed448',
+      keyval: { public: publicDer.subarray(publicDer.length - 57).toString('hex') },
+    };
+    return { key, keyid: computeTufKeyId(key), privateKey };
+  }
+  if (algorithm === 'rsa') {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const key: TufKey = {
+      keytype: 'rsa',
+      scheme: 'rsassa-pss-sha256',
+      keyval: { public: publicKey.export({ format: 'pem', type: 'spki' }).toString() },
+    };
+    return { key, keyid: computeTufKeyId(key), privateKey };
+  }
+  if (algorithm === 'ecdsa' || algorithm === 'ecdsa-p384') {
+    const p384 = algorithm === 'ecdsa-p384';
+    const { privateKey, publicKey } = generateKeyPairSync('ec', {
+      namedCurve: p384 ? 'P-384' : 'P-256',
+    });
+    const key: TufKey = {
+      keytype: 'ecdsa',
+      scheme: p384 ? 'ecdsa-sha2-nistp384' : 'ecdsa-sha2-nistp256',
       keyval: { public: publicKey.export({ format: 'pem', type: 'spki' }).toString() },
     };
     return { key, keyid: computeTufKeyId(key), privateKey };
@@ -70,12 +121,35 @@ function serializeTufMetadata<S>(envelope: TufEnvelope<S>): TufTestDocument<S> {
 }
 
 function tufSignature(key: TufTestKey, signed: unknown) {
-  const signature =
-    key.key.keytype === 'ed25519' || key.key.keytype === 'ml-dsa-65'
-      ? sign(null, Buffer.from(canonicalJsonString(signed), 'utf8'), key.privateKey)
-      : (() => {
-          throw new Error(`Unsupported TUF fixture key type: ${String(key.key.keytype)}`);
-        })();
+  const bytes = Buffer.from(canonicalJsonString(signed), 'utf8');
+  let signature: Buffer;
+  if (
+    key.key.keytype === 'ed25519' ||
+    key.key.keytype === 'ed448' ||
+    key.key.keytype === 'ml-dsa-44' ||
+    key.key.keytype === 'ml-dsa-65' ||
+    key.key.keytype === 'ml-dsa-87'
+  ) {
+    signature = sign(null, bytes, key.privateKey);
+  } else if (key.key.keytype === 'rsa') {
+    signature = sign(
+      'sha256',
+      bytes,
+      {
+        key: key.privateKey,
+        padding: cryptoConstants.RSA_PKCS1_PSS_PADDING,
+        saltLength: cryptoConstants.RSA_PSS_SALTLEN_DIGEST,
+      },
+    );
+  } else if (key.key.keytype === 'ecdsa') {
+    signature = sign(
+      key.key.scheme === 'ecdsa-sha2-nistp384' ? 'sha384' : 'sha256',
+      bytes,
+      key.privateKey,
+    );
+  } else {
+    throw new Error(`Unsupported TUF fixture key type: ${String(key.key.keytype)}`);
+  }
   return { keyid: key.keyid, sig: signature.toString('hex') };
 }
 

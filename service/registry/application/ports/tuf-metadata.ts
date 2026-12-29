@@ -4,9 +4,28 @@ export const TUF_SPEC_VERSION = '1.0.37' as const;
 export const TUF_ROLES = ['root', 'targets', 'snapshot', 'timestamp', 'mirrors'] as const;
 export type TufRole = (typeof TUF_ROLES)[number];
 
+export type TufKeyType =
+  | 'ed25519'
+  | 'ed448'
+  | 'ecdsa'
+  | 'rsa'
+  | 'ml-dsa-44'
+  | 'ml-dsa-65'
+  | 'ml-dsa-87';
+
+export type TufKeyScheme =
+  | 'ed25519'
+  | 'ed448'
+  | 'ecdsa-sha2-nistp256'
+  | 'ecdsa-sha2-nistp384'
+  | 'rsassa-pss-sha256'
+  | 'ml-dsa-44'
+  | 'ml-dsa-65'
+  | 'ml-dsa-87';
+
 export type TufKey = {
-  keytype: 'ed25519' | 'ecdsa' | 'ml-dsa-65';
-  scheme: 'ed25519' | 'ecdsa-sha2-nistp256' | 'ecdsa-sha2-nistp384' | 'ml-dsa-65';
+  keytype: TufKeyType;
+  scheme: TufKeyScheme;
   keyval: { public: string; [key: string]: unknown };
   [key: string]: unknown;
 };

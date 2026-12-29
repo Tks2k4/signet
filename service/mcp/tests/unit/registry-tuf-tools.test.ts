@@ -692,7 +692,7 @@ describe('RegistryServiceConnector TUF reads', () => {
       coreCode: 'TUF_PQC_THRESHOLD_NOT_MET',
       code: 'TUF_PQC_THRESHOLD_NOT_MET',
       status: 409,
-      safeMessage: 'TUF signature threshold was not met by valid ML-DSA-65 signatures.',
+      safeMessage: 'TUF signature threshold was not met by valid ML-DSA (FIPS 204) signatures.',
     },
     {
       coreCode: 'TUF_TARGETS_ROOT_MISMATCH',

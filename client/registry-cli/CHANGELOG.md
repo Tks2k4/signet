@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.1.18](https://github.com/therandomsecurityguy/signet/compare/registry-cli-v0.1.17...registry-cli-v0.1.18) (2026-12-29)
+
+
+### Features
+
+* **time-aware:** add GC job execution history and replanning ([bccc0a2](https://github.com/therandomsecurityguy/signet/commit/bccc0a2ddff4a1ab612eb5fa6e990ef0eb7553fa))
+* **time-aware:** add GC job execution history and replanning ([a0ad169](https://github.com/therandomsecurityguy/signet/commit/a0ad169b02576a6cf6f8125048649d1d78376556))
+* **time-aware:** add GC reclamation approval read parity ([2c04b24](https://github.com/therandomsecurityguy/signet/commit/2c04b248012d510a273256b2dff8365ed6d38660))
+* **time-aware:** add GC reclamation approval read parity ([cbd13a9](https://github.com/therandomsecurityguy/signet/commit/cbd13a9a7756c553078158325fbcf88f14cbcd5c))
+* **time-aware:** add GC reclamation read parity ([406f0e6](https://github.com/therandomsecurityguy/signet/commit/406f0e6a2a9f5769ec81651800bde8651b9e2c53))
+* **time-aware:** add GC reclamation read parity ([cbd4797](https://github.com/therandomsecurityguy/signet/commit/cbd479730a69323ec2c96f4f5ad51dbad3e15b86))
+* **time-aware:** add mutable ref pointer history ([96abd15](https://github.com/therandomsecurityguy/signet/commit/96abd154bafad813ca3045c40a56603bab08815e))
+* **time-aware:** add mutable ref pointer history ([78108de](https://github.com/therandomsecurityguy/signet/commit/78108de271fa99ae553655b10464bd8099cc985b))
+* **time-aware:** add workspace lifecycle transitions and history ([2e31cd9](https://github.com/therandomsecurityguy/signet/commit/2e31cd932cbda0c1babfac0d2650cffd3699780d))
+* **time-aware:** add workspace lifecycle transitions and history ([2ad8742](https://github.com/therandomsecurityguy/signet/commit/2ad8742126a71285852c2a565dbc118e26e7f524))
+* **tuf:** add bounded client update orchestration ([6a5065a](https://github.com/therandomsecurityguy/signet/commit/6a5065a20fcbc4204cbd7c27d5cbaeb4fd31a640))
+* **tuf:** add bounded client update orchestration ([044ccbf](https://github.com/therandomsecurityguy/signet/commit/044ccbf4f99955c69e56d4059d11087e5075ecc7))
+
+
+### Bug Fixes
+
+* **time-aware:** guard ref moves with CAS and repair baselines ([4533fcc](https://github.com/therandomsecurityguy/signet/commit/4533fcc3fb7e7f5f55955ca8296d431c920b5560))
+* **time-aware:** harden GC execution recovery and history validation ([d0bb4a5](https://github.com/therandomsecurityguy/signet/commit/d0bb4a551a78127a94b6d1a4a9171f017155bba1))
+* **time-aware:** harden workspace lifecycle replay and surface parity ([041e74f](https://github.com/therandomsecurityguy/signet/commit/041e74faa7f0507b5f34737286e1671afa4f970f))
+* **tuf:** tighten update prevalidation and docs ([ca1f9f5](https://github.com/therandomsecurityguy/signet/commit/ca1f9f570580a9862348276cebe3ef7e5983015b))
+
 ## [0.1.17](https://github.com/therandomsecurityguy/signet/compare/registry-cli-v0.1.16...registry-cli-v0.1.17) (2026-12-27)
 
 

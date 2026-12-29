@@ -931,13 +931,17 @@ describe('TUF root/targets profile validation', () => {
     rekeyRoot(wrongRsaScheme, wrongRsaScheme.rootKeys[0]!, wrongRsaScheme.rootKeys[0]!);
     expectCode(() => parseRoot(wrongRsaScheme), 'TUF_KEY_ALGORITHM_INVALID');
 
-    // codeql[js/insufficient-key-size] Intentionally weak key verifies the 2048-bit modulus floor fails closed.
-    const weakRsa = generateKeyPairSync('rsa', { modulusLength: 1024 });
+    // Static 1024-bit public key verifies the 2048-bit modulus floor fails closed.
+    const weakRsaPublicPem = `-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDRR7Pt0ytMX6sKOzxFABqvgyO1
+YIX2yu50lD1ZhMijEMxBVepUhqJWSDgUIJc7rkXR4h/7QVAnmDKghThl3WLDJ0ML
+OUdbgcFK6Vt3alazP3CBVDl2bsXf+NxskPBcTecjIMnVBEJ3N/4Wi/rmyN4jwD6Z
+TynrXE1KxG6x7BB9kQIDAQAB
+-----END PUBLIC KEY-----
+`;
     const weakRsaFixture = makeFixture('rsa', 'rsa');
     const weakRsaId = computeTufKeyId(weakRsaFixture.rootKeys[0]!.key);
-    weakRsaFixture.rootKeys[0]!.key.keyval['public'] = weakRsa.publicKey
-      .export({ format: 'pem', type: 'spki' })
-      .toString();
+    weakRsaFixture.rootKeys[0]!.key.keyval['public'] = weakRsaPublicPem;
     weakRsaFixture.rootSigned.keys[weakRsaId] = weakRsaFixture.rootKeys[0]!.key;
     expectCode(() => parseRoot(weakRsaFixture), 'TUF_KEY_PUBLIC_INVALID');
 

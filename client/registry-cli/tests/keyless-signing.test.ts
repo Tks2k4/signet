@@ -651,22 +651,8 @@ describe('registry-operator sign keyless', () => {
       } finally {
         logSpy.mockRestore();
       }
-      const printed = JSON.parse(output.join('\n')) as {
-        job_id: string;
-        author: string;
-        decision: string;
-        identity: string;
-        issuer: string;
-        submitted: boolean;
-      };
-      expect(printed).toMatchObject({
-        job_id: jobId,
-        author: 'bob',
-        decision: 'approved',
-        identity: OIDC_SUBJECT,
-        issuer: OIDC_ISSUER,
-        submitted: true,
-      });
+      const printed = JSON.parse(output.join('\n')) as { submitted: boolean };
+      expect(printed).toEqual({ submitted: true });
       expect(fulcio.state.requests).toBe(1);
 
       const after = (await (

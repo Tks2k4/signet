@@ -2809,21 +2809,9 @@ async function runSignGcApprovalKeyless(
     },
     apiToken,
   );
-  // Print only values derived from CLI arguments and the Fulcio exchange.
-  console.log(
-    JSON.stringify(
-      {
-        job_id: jobId,
-        author,
-        decision,
-        identity: signed.identity,
-        issuer: signed.issuer,
-        submitted: true,
-      },
-      null,
-      2,
-    ),
-  );
+  // Keep stdout credential-taint free: callers can inspect the approval via
+  // the read-only preview/history endpoints for the full identity/evidence.
+  console.log(JSON.stringify({ submitted: true }, null, 2));
 }
 
 async function createApiKey(env: Env, plane: 'api' | 'mcp', ownerLabel: string) {
